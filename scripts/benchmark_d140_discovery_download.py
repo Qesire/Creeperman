@@ -140,11 +140,11 @@ def percentiles(values):
             for q, label in ((.5, "p50"), (.95, "p95"), (1, "max"))}
 
 
-def report(frontier, resources, originals, timings, start, feeds, received):
+def report(frontier, resources, originals, timings, start, feeds, received, confirmed):
     with database(frontier.path) as db:
         rows = db.execute("""SELECT t.provider,t.enqueued,a.issued,a.attempt_id,a.started_at,a.reported,d.content,d.bytes
             FROM tasks t JOIN attempts a USING(task_id) JOIN document_receipts d ON d.attempt_id=a.attempt_id
-            WHERE a.outcome='complete' AND a.unknown=0""").fetchall()
+            WHERE a.outcome='complete' AND a.unknown=0 AND a.late=0""").fetchall()
         require(len(rows) == len(originals) == db.execute("SELECT count(*) FROM attempts").fetchone()[0]
                 == db.execute("SELECT count(*) FROM tasks").fetchone()[0], "unfinished or repeated work")
         require(not db.execute("SELECT 1 FROM supply_files WHERE state!='DONE'").fetchone(), "unfinished feeds")
@@ -168,7 +168,7 @@ def report(frontier, resources, originals, timings, start, feeds, received):
             require(row["bytes"] == len(body) and row["provider"] == provider, "receipt mismatch")
             (request,) = timings[key]
             marks = (start, found[2], feeds[provider], row["enqueued"], row["issued"],
-                     received[row["attempt_id"]], *request, row["reported"])
+                     received[row["attempt_id"]], *request, confirmed[row["attempt_id"]])
             require(list(marks) == sorted(marks), "inconsistent stage order")
             samples.append(marks)
         for i, label in enumerate(("discovery", "project_and_seal", "transfer_and_admit", "ready_queue", "dispatch", "pre_get",
@@ -179,12 +179,13 @@ def report(frontier, resources, originals, timings, start, feeds, received):
                                "first_get_ms": round(1000 * (min(m[6] for m in samples)-start), 3),
                                "discovered_to_get_ms": percentiles([m[6] - m[1] for m in samples]),
                                "start_to_body_end_ms": percentiles([m[8] - start for m in samples])}
-    elapsed = max(r["reported"] for r in rows) - start
+    elapsed = max(confirmed.values()) - start
+    download_s = max(timings[k][0][2] for k in originals) - start
     return {"schema": "d140.discovery-download-benchmark.v1", "data_kind": KIND,
             "clock_anomalies": sum(r["started_at"] > r["reported"] for r in rows),
             "input_sha256": fingerprint(sorted(done)), "objects": len(rows), "verified_bytes": sum(r["bytes"] for r in rows),
             "http": {k: {"requests": v[0], "bytes": v[1]} for k, v in costs.items()},
-            "elapsed_s": round(elapsed, 4), "objects_per_second": round(len(rows)/elapsed, 3), "lanes": durations}
+            "last_body_s": round(download_s, 4), "elapsed_s": round(elapsed, 4), "objects_per_second": round(len(rows)/elapsed, 3), "lanes": durations}
 
 
 def benchmark(root, *, count=6, size=16384, lag=0, lists=None, interval_ms=0):
@@ -192,9 +193,9 @@ def benchmark(root, *, count=6, size=16384, lag=0, lists=None, interval_ms=0):
     integer(size, 4096, 512*1024)
     integer(lag, 0, 1000)
     integer(interval_ms, 0, 1000)
-    started = time.monotonic()
+    started = time.perf_counter()
     def clock():
-        return 10000 + time.monotonic() - started
+        return 10000 + (time.perf_counter() - started)
 
     secret = uid() + uid()
     producers, resources, originals = materials(root, count, size, lists, secret)
@@ -207,7 +208,7 @@ def benchmark(root, *, count=6, size=16384, lag=0, lists=None, interval_ms=0):
         workers={**nodes, "seeder": ["discovery"]}, clock=clock, publisher=dict(reserve_bytes=0),
         discovery={"node": "seeder", "low": 1, "high": max(count, len(lists or ())), "pull_sources": True,
                    "providers": {k: {"requests_max": 3, "bytes_max": 3*MIB} for k in providers}})
-    feeds, timings, received = {}, {}, {}
+    feeds, timings, received, confirmed = {}, {}, {}, {}
 
     class TimedOwner(discover.Owner):
         def sealed(self, name, receipt):
@@ -219,6 +220,11 @@ def benchmark(root, *, count=6, size=16384, lag=0, lists=None, interval_ms=0):
             reply = super().claim_batch(node, body)
             for grant in reply.get("tasks", ()):
                 received[grant["attempt_id"]] = clock()
+            return reply
+
+        def report_batch(self, node, body):
+            reply = super().report_batch(node, body)
+            confirmed[body["attempt_id"]] = clock()
             return reply
 
     with ExitStack() as stack:
@@ -244,7 +250,8 @@ def benchmark(root, *, count=6, size=16384, lag=0, lists=None, interval_ms=0):
         # Exercise the actual autonomous cli loops, including the empty queue,
         # the local WAL watcher, idle policy and concurrent grant requests.
         stop = threading.Event()
-        deadline = time.monotonic() + 120
+        # Include the worst serial GET count and its configured pacing.
+        deadline = time.monotonic() + 120 + (3*count + len(originals) + 4) * (lag + interval_ms) / 1000
 
         def run(command, job, goal, changed=None):
             remaining = goal
@@ -286,7 +293,7 @@ def benchmark(root, *, count=6, size=16384, lag=0, lists=None, interval_ms=0):
         jobs.extend(pool.submit(run, "discover", owner.tick, 1) for owner in owners.values())
         for job in jobs:
             job.result()
-        result = report(frontier, resources, originals, timings, start, feeds, received)
+        result = report(frontier, resources, originals, timings, start, feeds, received, confirmed)
         return dict(result, lag_ms=lag, interval_ms=interval_ms, retained_lists=len(lists or ()))
 
 

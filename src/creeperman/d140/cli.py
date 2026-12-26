@@ -562,10 +562,14 @@ def _run(job, args, *, changed=None):
         if args.command == "consume" and result["state"] == "idle":
             _wait_local(job.inbox, until, args.stop_file)
             continue
-        # Quickly catch the discovery receipt in the first second of idle,
-        # then return to the normal local check rate. No extra RPCs.
-        pause = .1 if changed and (result["state"] in ("sources_exhausted", "awaiting_witness")
-                                   or result["state"] == "buffered" and not result.get("shared")) else 1
+        # A second lane often seals just after the first has filled the
+        # buffer. Watch the local directory/WAL closely for two seconds
+        # after an admission, then resume 1 Hz without extra control RPCs.
+        burst = bool(changed and result["state"] == "buffered" and result.get("created"))
+        fresh = result["state"] in ("sources_exhausted", "awaiting_witness") or (
+            result["state"] == "buffered" and not result.get("shared"))
+        pause = .1 if changed and (burst or fresh) else 1
+        fast_until = time.monotonic() + 2 if burst else 0
         while (left := until - time.monotonic()) > 0:
             if args.stop_file and args.stop_file.exists():
                 return
@@ -573,7 +577,7 @@ def _run(job, args, *, changed=None):
                     and changed()):
                 break
             time.sleep(min(left, pause))
-            pause = min(1, pause * 2)
+            pause = min(.2 if fast_until and time.monotonic() < fast_until else 1, pause * 2)
 
 
 def main(argv=None):

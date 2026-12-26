@@ -107,7 +107,7 @@ def test_group_wait_charged_to_deadline_but_not_execution_start(monkeypatch):
         yield SimpleNamespace(length=2, read=lambda: b"{}",
                               getheader=lambda k, default=None: "102" if k == "D140-Epoch" else default)
 
-    monkeypatch.setattr(transport, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(transport, "time", SimpleNamespace(monotonic=lambda: now, perf_counter=lambda: now))
     monkeypatch.setattr(a, "_request", request)
     a._rpc(claim_groups.ROUTE, {}, peers=[b])
     now += .125
@@ -134,6 +134,7 @@ def test_discovery_through_download_with_separate_services_and_continuous_loops(
 
     result = benchmark(tmp_path, count=2, size=4096)
     assert result["objects"] == 4 and result["verified_bytes"] == 4*4096
+    assert 0 < result["last_body_s"] <= result["elapsed_s"]
     assert result["clock_anomalies"] == 0
     assert result["http"]["discovery_attempts"]["requests"] == 4
     assert result["http"]["attempts"]["requests"] == 8
@@ -180,3 +181,27 @@ def test_retained_derivatives_as_payloads_only(tmp_path):
     assert result["objects"] == 10 and result["verified_bytes"] == sum(map(len, lists)) + 5*65536
     assert result["retained_lists"] == 5 and result["clock_anomalies"] == 0
     assert result["http"]["attempts"]["requests"] == 17
+
+
+def test_second_lane_announcement_wakes_buffered_supply_then_returns_to_idle_rate(monkeypatch):
+    from types import SimpleNamespace
+
+    now = 0.
+    calls, waits = [], []
+
+    def sleep(delay):
+        nonlocal now
+        waits.append(delay)
+        now += delay
+
+    def receive():
+        calls.append(now)
+        return {"state": "buffered", "shared": len(calls), "created": 1}
+
+    args = SimpleNamespace(command="supply", continuous=True, pause_file=None,
+                           stop_file=SimpleNamespace(exists=lambda: now >= 6))
+    monkeypatch.setattr(cli, "_log", lambda _: None)
+    monkeypatch.setattr(cli, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now, sleep=sleep))
+    cli._run(receive, args, changed=lambda: len(calls) == 1 and now >= .51)
+    assert len(calls) == 2 and .51 <= calls[1] <= .71
+    assert waits[-1] == 1 and len(waits) < 25

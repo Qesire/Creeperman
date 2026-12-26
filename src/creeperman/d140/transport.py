@@ -163,7 +163,7 @@ class Client:
                     self._server_time = epoch, started
                     # D140-Epoch is sampled *after* any long poll. Charge the
                     # full RTT only to deadlines, never to start telemetry.
-                    self._observed = epoch, time.monotonic()
+                    self._observed = epoch, time.perf_counter()
                     self.slot_claims = response.getheader("D140-Claim-Slots") == claim_groups.VERSION
                     self.slot_releases = response.getheader("D140-Release-Slots") == claim_groups.RELEASE_VERSION
                     for peer in peers:
@@ -184,7 +184,7 @@ class Client:
 
     def observation_time(self):
         epoch, received = self._observed
-        return epoch + time.monotonic() - received
+        return epoch + (time.perf_counter() - received)
 
     def claim_batch(self, node, body):
         return self._rpc("/v1/claim_batch", body)
