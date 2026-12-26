@@ -1,0 +1,29 @@
+{
+  "cleaned": 84,
+  "cleaned_after_paused_tick": [
+    78,
+    84
+  ],
+  "net_eed": null,
+  "network_requests": 0,
+  "post_report_full_buffers": 3,
+  "production": false,
+  "restarts": 1,
+  "stages": [
+    {
+      "acked": 48,
+      "elapsed_s": 8.899,
+      "pending_next": 6
+    },
+    {
+      "acked": 60,
+      "elapsed_s": 4.446,
+      "pending_next": 6
+    },
+    {
+      "acked": 84,
+      "elapsed_s": 5.766,
+      "pending_next": 6
+    }
+  ]
+}

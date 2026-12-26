@@ -2,6 +2,8 @@
 
 `creeperman.d140.publisher_discovery` 将本地已保留的出版方目录、检索结果和刊页整理为下一批网址。它仅读本地原件，输出可交给现有调度器的 URL。请求授权、冷却、认领、采集、逐条证据判定以及最终入账仍由原有服务负责。解析器不访问外站，不生成网络授权，不修改账本，也不改变已冻结的 publisher_directories.py。
 
+要将已见页面接入 Frontier、连续补取检索结果并交给 Worker，参见[持续供给配置与隔离实测](D140_CONTINUOUS_SUPPLY_20261227.md)。独立发现命令的输出仍只用于规划。
+
 ## 从本地接收回执恢复
 
 在安装该版本的 Python 环境中运行以下命令。输入目录的两个子目录分别为 print 和 scout，对应文件为 fingerprint(url).json 回执和 SHA-256.body 原件。回执须绑定原 URL、HTTP 状态、长度和摘要。Scout 若有原有 catalog.json，放在 scout 子目录。

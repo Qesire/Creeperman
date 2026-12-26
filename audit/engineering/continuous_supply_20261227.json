@@ -1,0 +1,884 @@
+{
+  "all": {
+    "bytes": 1462298,
+    "enqueue_to_ack": {
+      "max_ms": 2044.1,
+      "p50_ms": 1073.82,
+      "p95_ms": 1881.15
+    },
+    "pages": 84,
+    "queue": {
+      "max_ms": 1319.89,
+      "p50_ms": 309.87,
+      "p95_ms": 1007.0
+    },
+    "rows": 7792,
+    "selectors": 1410,
+    "unique_delta": 1128,
+    "workers": {
+      "a": 28,
+      "b": 28,
+      "c": 28
+    }
+  },
+  "baseline_delta": null,
+  "budget": {
+    "bytes": 419956,
+    "requests": 37
+  },
+  "comparison": {
+    "best_count": 4,
+    "best_rate": 7,
+    "decisions": 20,
+    "hindsight_keys_per_get_s": 2.4734,
+    "incomplete": 16,
+    "picked_keys_per_get_s": 1.7494,
+    "shadow_changed": [
+      14,
+      15,
+      18,
+      19
+    ],
+    "shadow_keys_per_get_s": 2.0075,
+    "top_two": 14,
+    "uniform_keys_per_get_s": 1.2709
+  },
+  "events": "e78479b2775e02c08ac4ef910eb1106a60a3d816ba2b45c0213f52c822895248",
+  "external": {
+    "bytes": 197212,
+    "enqueue_to_ack": {
+      "max_ms": 1670.67,
+      "p50_ms": 1469.55,
+      "p95_ms": 1670.67
+    },
+    "pages": 12,
+    "physical_requests": 13,
+    "queue": {
+      "max_ms": 929.99,
+      "p50_ms": 585.6,
+      "p95_ms": 929.99
+    },
+    "robots": 1,
+    "rows": 1110,
+    "search_http_s": 91.978599,
+    "selectors": 190,
+    "unique_delta": 182,
+    "workers": {
+      "a": 2,
+      "b": 6,
+      "c": 4
+    }
+  },
+  "fresh": {
+    "bytes": 617168,
+    "enqueue_to_ack": {
+      "max_ms": 1670.67,
+      "p50_ms": 512.64,
+      "p95_ms": 1530.64
+    },
+    "pages": 36,
+    "queue": {
+      "max_ms": 929.99,
+      "p50_ms": 56.35,
+      "p95_ms": 917.27
+    },
+    "rows": 3334,
+    "selectors": 586,
+    "unique_delta": 487,
+    "workers": {
+      "a": 10,
+      "b": 14,
+      "c": 12
+    }
+  },
+  "initial": {
+    "bytes": 205514,
+    "charged_body_bytes": 205514,
+    "enqueue_to_ack": {
+      "max_ms": 908.91,
+      "p50_ms": 488.91,
+      "p95_ms": 908.91
+    },
+    "first_grant_to_last_ack_s": 237.494,
+    "from_grant": {
+      "max_ms": 27333.31,
+      "p50_ms": 15910.5,
+      "p95_ms": 27333.31
+    },
+    "grant_report_to_ack": {
+      "max_ms": 1175.37,
+      "p50_ms": 598.35,
+      "p95_ms": 1175.37
+    },
+    "new_pages_per_min": 3.032,
+    "page_get": {
+      "max_ms": 20206.91,
+      "p50_ms": 7862.3,
+      "p95_ms": 20206.91
+    },
+    "pages": 12,
+    "physical_requests": 24,
+    "probes": 1,
+    "queue": {
+      "max_ms": 97.54,
+      "p50_ms": 50.4,
+      "p95_ms": 97.54
+    },
+    "rechecked_prior": 0,
+    "robots": 12,
+    "robots_http_s": 51.356324,
+    "rows": 1112,
+    "search_http_s": 104.343644,
+    "selectors": 195,
+    "unique_delta": 160,
+    "workers": {
+      "a": 4,
+      "b": 4,
+      "c": 4
+    }
+  },
+  "net_eed": null,
+  "prefix": {
+    "bytes": 845130,
+    "enqueue_to_ack": {
+      "max_ms": 2044.1,
+      "p50_ms": 1393.65,
+      "p95_ms": 1978.51
+    },
+    "pages": 48,
+    "queue": {
+      "max_ms": 1319.89,
+      "p50_ms": 439.79,
+      "p95_ms": 1169.47
+    },
+    "rows": 4458,
+    "selectors": 824,
+    "unique_delta": 641,
+    "workers": {
+      "a": 18,
+      "b": 14,
+      "c": 16
+    }
+  },
+  "production": false,
+  "resumed": {
+    "bytes": 214442,
+    "charged_body_bytes": 214442,
+    "enqueue_to_ack": {
+      "max_ms": 594.4,
+      "p50_ms": 353.75,
+      "p95_ms": 594.4
+    },
+    "first_grant_to_last_ack_s": 158.852,
+    "from_grant": {
+      "max_ms": 19239.6,
+      "p50_ms": 8997.82,
+      "p95_ms": 19239.6
+    },
+    "grant_report_to_ack": {
+      "max_ms": 739.71,
+      "p50_ms": 460.2,
+      "p95_ms": 739.71
+    },
+    "new_pages_per_min": 4.533,
+    "page_get": {
+      "max_ms": 13428.92,
+      "p50_ms": 8350.98,
+      "p95_ms": 13428.92
+    },
+    "pages": 12,
+    "physical_requests": 13,
+    "probes": 2,
+    "queue": {
+      "max_ms": 103.06,
+      "p50_ms": 35.09,
+      "p95_ms": 103.06
+    },
+    "rechecked_prior": 72,
+    "robots": 1,
+    "robots_http_s": 7.340925,
+    "rows": 1112,
+    "search_http_s": 106.66765,
+    "selectors": 201,
+    "unique_delta": 145,
+    "workers": {
+      "a": 4,
+      "b": 4,
+      "c": 4
+    }
+  },
+  "steps": [
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 9,
+        "best_term": "开发区",
+        "best_us": 8082646,
+        "count_best": false,
+        "picked_keys": 17,
+        "picked_us": 7487371,
+        "rank": 2,
+        "shadow_keys": 17,
+        "shadow_term": "校友",
+        "shadow_us": 7487371,
+        "uniform_keys_sum": 98,
+        "uniform_us_sum": 65903525
+      },
+      "entries": 19,
+      "new_keys": 17,
+      "page": 9,
+      "probe": 0,
+      "step": 1,
+      "term": "校友"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 9,
+        "best_term": "开发区",
+        "best_us": 8082646,
+        "count_best": false,
+        "picked_keys": 14,
+        "picked_us": 8091612,
+        "rank": 3,
+        "shadow_keys": 14,
+        "shadow_term": "校友",
+        "shadow_us": 8091612,
+        "uniform_keys_sum": 95,
+        "uniform_us_sum": 66507766
+      },
+      "entries": 16,
+      "new_keys": 14,
+      "page": 10,
+      "probe": 0,
+      "step": 2,
+      "term": "校友"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 9,
+        "best_term": "开发区",
+        "best_us": 8082646,
+        "count_best": false,
+        "picked_keys": 10,
+        "picked_us": 5790213,
+        "rank": 3,
+        "shadow_keys": 10,
+        "shadow_term": "校友",
+        "shadow_us": 5790213,
+        "uniform_keys_sum": 91,
+        "uniform_us_sum": 64206367
+      },
+      "entries": 10,
+      "new_keys": 10,
+      "page": 11,
+      "probe": 0,
+      "step": 3,
+      "term": "校友"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 9,
+        "best_term": "开发区",
+        "best_us": 8082646,
+        "count_best": false,
+        "picked_keys": 7,
+        "picked_us": 6485370,
+        "rank": 4,
+        "shadow_keys": 7,
+        "shadow_term": "校友",
+        "shadow_us": 6485370,
+        "uniform_keys_sum": 88,
+        "uniform_us_sum": 64901524
+      },
+      "entries": 7,
+      "new_keys": 7,
+      "page": 12,
+      "probe": 0,
+      "step": 4,
+      "term": "校友"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 9,
+        "best_term": "开发区",
+        "best_us": 8082646,
+        "count_best": true,
+        "picked_keys": 20,
+        "picked_us": 8082646,
+        "rank": 1,
+        "shadow_keys": 20,
+        "shadow_term": "开发区",
+        "shadow_us": 8082646,
+        "uniform_keys_sum": 87,
+        "uniform_us_sum": 65479373
+      },
+      "entries": 20,
+      "new_keys": 20,
+      "page": 9,
+      "probe": 0,
+      "step": 5,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 10,
+        "best_term": "开发区",
+        "best_us": 7634551,
+        "count_best": true,
+        "picked_keys": 20,
+        "picked_us": 7634551,
+        "rank": 1,
+        "shadow_keys": 20,
+        "shadow_term": "开发区",
+        "shadow_us": 7634551,
+        "uniform_keys_sum": 87,
+        "uniform_us_sum": 65031278
+      },
+      "entries": 20,
+      "new_keys": 20,
+      "page": 10,
+      "probe": 0,
+      "step": 6,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 11,
+        "best_term": "开发区",
+        "best_us": 7710122,
+        "count_best": true,
+        "picked_keys": 20,
+        "picked_us": 7710122,
+        "rank": 1,
+        "shadow_keys": 20,
+        "shadow_term": "开发区",
+        "shadow_us": 7710122,
+        "uniform_keys_sum": 87,
+        "uniform_us_sum": 65106849
+      },
+      "entries": 20,
+      "new_keys": 20,
+      "page": 11,
+      "probe": 0,
+      "step": 7,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 18,
+        "best_page": 8,
+        "best_term": "免费空间",
+        "best_us": 8188611,
+        "count_best": false,
+        "picked_keys": 18,
+        "picked_us": 8188611,
+        "rank": 1,
+        "shadow_keys": 18,
+        "shadow_term": "免费空间",
+        "shadow_us": 8188611,
+        "uniform_keys_sum": 84,
+        "uniform_us_sum": 65306456
+      },
+      "entries": 19,
+      "new_keys": 18,
+      "page": 8,
+      "probe": 1,
+      "step": 8,
+      "term": "免费空间"
+    },
+    {
+      "comparison": {
+        "best_keys": 19,
+        "best_page": 9,
+        "best_term": "免费空间",
+        "best_us": 7913510,
+        "count_best": false,
+        "picked_keys": 17,
+        "picked_us": 7909729,
+        "rank": 2,
+        "shadow_keys": 17,
+        "shadow_term": "开发区",
+        "shadow_us": 7909729,
+        "uniform_keys_sum": 85,
+        "uniform_us_sum": 65031355
+      },
+      "entries": 19,
+      "new_keys": 17,
+      "page": 12,
+      "probe": 0,
+      "step": 9,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 19,
+        "best_page": 9,
+        "best_term": "免费空间",
+        "best_us": 7913510,
+        "count_best": false,
+        "picked_keys": 15,
+        "picked_us": 7681202,
+        "rank": 2,
+        "shadow_keys": 15,
+        "shadow_term": "开发区",
+        "shadow_us": 7681202,
+        "uniform_keys_sum": 83,
+        "uniform_us_sum": 64802828
+      },
+      "entries": 15,
+      "new_keys": 15,
+      "page": 13,
+      "probe": 0,
+      "step": 10,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 19,
+        "best_page": 9,
+        "best_term": "免费空间",
+        "best_us": 7913510,
+        "count_best": false,
+        "picked_keys": 14,
+        "picked_us": 9009227,
+        "rank": 2,
+        "shadow_keys": 14,
+        "shadow_term": "开发区",
+        "shadow_us": 9009227,
+        "uniform_keys_sum": 82,
+        "uniform_us_sum": 66130853
+      },
+      "entries": 14,
+      "new_keys": 14,
+      "page": 14,
+      "probe": 0,
+      "step": 11,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 19,
+        "best_page": 9,
+        "best_term": "免费空间",
+        "best_us": 7913510,
+        "count_best": false,
+        "picked_keys": 10,
+        "picked_us": 7907945,
+        "rank": 2,
+        "shadow_keys": 10,
+        "shadow_term": "开发区",
+        "shadow_us": 7907945,
+        "uniform_keys_sum": 78,
+        "uniform_us_sum": 65029571
+      },
+      "entries": 11,
+      "new_keys": 10,
+      "page": 15,
+      "probe": 0,
+      "step": 12,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 19,
+        "best_page": 9,
+        "best_term": "免费空间",
+        "best_us": 7913510,
+        "count_best": false,
+        "picked_keys": 19,
+        "picked_us": 7913510,
+        "rank": 1,
+        "shadow_keys": 19,
+        "shadow_term": "免费空间",
+        "shadow_us": 7913510,
+        "uniform_keys_sum": 80,
+        "uniform_us_sum": 64932724
+      },
+      "entries": 19,
+      "new_keys": 19,
+      "page": 9,
+      "probe": 0,
+      "step": 13,
+      "term": "免费空间"
+    },
+    {
+      "comparison": {
+        "best_keys": 18,
+        "best_page": 10,
+        "best_term": "免费空间",
+        "best_us": 7108705,
+        "count_best": false,
+        "picked_keys": 12,
+        "picked_us": 7811098,
+        "rank": 2,
+        "shadow_keys": 18,
+        "shadow_term": "免费空间",
+        "shadow_us": 7108705,
+        "uniform_keys_sum": 79,
+        "uniform_us_sum": 64127919
+      },
+      "entries": 12,
+      "new_keys": 12,
+      "page": 16,
+      "probe": 0,
+      "step": 14,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 18,
+        "best_page": 10,
+        "best_term": "免费空间",
+        "best_us": 7108705,
+        "count_best": false,
+        "picked_keys": 6,
+        "picked_us": 7063219,
+        "rank": 6,
+        "shadow_keys": 18,
+        "shadow_term": "免费空间",
+        "shadow_us": 7108705,
+        "uniform_keys_sum": 79,
+        "uniform_us_sum": 64331807
+      },
+      "entries": 8,
+      "new_keys": 6,
+      "page": 13,
+      "probe": 0,
+      "step": 15,
+      "term": "校友"
+    },
+    {
+      "comparison": {
+        "best_keys": 17,
+        "best_page": 10,
+        "best_term": "免费空间",
+        "best_us": 7108705,
+        "count_best": false,
+        "picked_keys": 17,
+        "picked_us": 7108705,
+        "rank": 1,
+        "shadow_keys": 17,
+        "shadow_term": "免费空间",
+        "shadow_us": 7108705,
+        "uniform_keys_sum": 73,
+        "uniform_us_sum": 65276740
+      },
+      "entries": 20,
+      "new_keys": 17,
+      "page": 10,
+      "probe": 0,
+      "step": 16,
+      "term": "免费空间"
+    },
+    {
+      "comparison": {
+        "best_keys": 14,
+        "best_page": 11,
+        "best_term": "免费空间",
+        "best_us": 8305666,
+        "count_best": false,
+        "picked_keys": 14,
+        "picked_us": 8305666,
+        "rank": 1,
+        "shadow_keys": 14,
+        "shadow_term": "免费空间",
+        "shadow_us": 8305666,
+        "uniform_keys_sum": 70,
+        "uniform_us_sum": 66473701
+      },
+      "entries": 20,
+      "new_keys": 14,
+      "page": 11,
+      "probe": 0,
+      "step": 17,
+      "term": "免费空间"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 12,
+        "best_term": "免费空间",
+        "best_us": 6830254,
+        "count_best": false,
+        "picked_keys": 10,
+        "picked_us": 8509064,
+        "rank": 3,
+        "shadow_keys": 20,
+        "shadow_term": "免费空间",
+        "shadow_us": 6830254,
+        "uniform_keys_sum": 76,
+        "uniform_us_sum": 64998289
+      },
+      "entries": 10,
+      "new_keys": 10,
+      "page": 12,
+      "probe": 0,
+      "step": 18,
+      "term": "163"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 12,
+        "best_term": "免费空间",
+        "best_us": 6830254,
+        "count_best": false,
+        "picked_keys": 12,
+        "picked_us": 8014986,
+        "rank": 2,
+        "shadow_keys": 20,
+        "shadow_term": "免费空间",
+        "shadow_us": 6830254,
+        "uniform_keys_sum": 74,
+        "uniform_us_sum": 63983466
+      },
+      "entries": 12,
+      "new_keys": 12,
+      "page": 17,
+      "probe": 0,
+      "step": 19,
+      "term": "开发区"
+    },
+    {
+      "comparison": {
+        "best_keys": 20,
+        "best_page": 12,
+        "best_term": "免费空间",
+        "best_us": 6830254,
+        "count_best": true,
+        "picked_keys": 20,
+        "picked_us": 20206914,
+        "rank": 4,
+        "shadow_keys": 20,
+        "shadow_term": "中学",
+        "shadow_us": 20206914,
+        "uniform_keys_sum": 82,
+        "uniform_us_sum": 67057222
+      },
+      "entries": 24,
+      "new_keys": 20,
+      "page": 8,
+      "probe": 1,
+      "step": 20,
+      "term": "中学"
+    },
+    {
+      "comparison": null,
+      "entries": 20,
+      "new_keys": 20,
+      "page": 12,
+      "probe": 0,
+      "step": 21,
+      "term": "免费空间"
+    },
+    {
+      "comparison": null,
+      "entries": 10,
+      "new_keys": 8,
+      "page": 13,
+      "probe": 0,
+      "step": 22,
+      "term": "163"
+    },
+    {
+      "comparison": null,
+      "entries": 20,
+      "new_keys": 14,
+      "page": 13,
+      "probe": 0,
+      "step": 23,
+      "term": "免费空间"
+    },
+    {
+      "comparison": null,
+      "entries": 20,
+      "new_keys": 8,
+      "page": 14,
+      "probe": 0,
+      "step": 24,
+      "term": "免费空间"
+    },
+    {
+      "comparison": null,
+      "entries": 8,
+      "new_keys": 1,
+      "page": 14,
+      "probe": 0,
+      "step": 25,
+      "term": "校友"
+    },
+    {
+      "comparison": null,
+      "entries": 20,
+      "new_keys": 20,
+      "page": 18,
+      "probe": 0,
+      "step": 26,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 20,
+      "new_keys": 20,
+      "page": 19,
+      "probe": 0,
+      "step": 27,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 10,
+      "new_keys": 5,
+      "page": 14,
+      "probe": 1,
+      "step": 28,
+      "term": "163"
+    },
+    {
+      "comparison": null,
+      "entries": 17,
+      "new_keys": 16,
+      "page": 20,
+      "probe": 0,
+      "step": 29,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 15,
+      "new_keys": 15,
+      "page": 21,
+      "probe": 0,
+      "step": 30,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 13,
+      "new_keys": 10,
+      "page": 22,
+      "probe": 0,
+      "step": 31,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 12,
+      "new_keys": 6,
+      "page": 23,
+      "probe": 0,
+      "step": 32,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 21,
+      "new_keys": 18,
+      "page": 24,
+      "probe": 0,
+      "step": 33,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 21,
+      "new_keys": 11,
+      "page": 25,
+      "probe": 0,
+      "step": 34,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 20,
+      "new_keys": 12,
+      "page": 26,
+      "probe": 0,
+      "step": 35,
+      "term": "开发区"
+    },
+    {
+      "comparison": null,
+      "entries": 24,
+      "new_keys": 11,
+      "page": 8,
+      "probe": 1,
+      "step": 36,
+      "term": "同学录"
+    }
+  ],
+  "stock": {
+    "complete": false,
+    "completed": 0,
+    "known_remaining": 3553,
+    "pages": 84,
+    "pending": 6,
+    "problems": 0,
+    "queries": [
+      {
+        "language": "zh",
+        "pages": 14,
+        "remaining": 36,
+        "rows": 140,
+        "term": "163",
+        "total": 50,
+        "unique": 118
+      },
+      {
+        "language": "zh",
+        "pages": 8,
+        "remaining": 2348,
+        "rows": 80,
+        "term": "中学",
+        "total": 2356,
+        "unique": 80
+      },
+      {
+        "language": "zh",
+        "pages": 14,
+        "remaining": 187,
+        "rows": 140,
+        "term": "免费空间",
+        "total": 201,
+        "unique": 126
+      },
+      {
+        "language": "zh",
+        "pages": 8,
+        "remaining": 474,
+        "rows": 80,
+        "term": "同学录",
+        "total": 482,
+        "unique": 80
+      },
+      {
+        "language": "zh",
+        "pages": 26,
+        "remaining": 449,
+        "rows": 260,
+        "term": "开发区",
+        "total": 475,
+        "unique": 260
+      },
+      {
+        "language": "zh",
+        "pages": 14,
+        "remaining": 59,
+        "rows": 140,
+        "term": "校友",
+        "total": 73,
+        "unique": 127
+      }
+    ],
+    "rows": 840,
+    "unique_ids": 718,
+    "unmeasured": 0,
+    "years": {}
+  }
+}
