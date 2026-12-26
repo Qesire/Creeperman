@@ -6,6 +6,8 @@
 
 [弹性节点与 STOP 试点](D140_ELASTIC.md)补充可信登记、资源画像、动态取件、软亲和、同盘恢复、可逆传件和成本核查。切换前请核对实际角色配置、持久卷与发布摘要。
 
+[生产链路核查与升级](D140_PRODUCTION_WIRING_20261226.md)说明只读健康检查、派发与回传积压定位、发布切换和 D139 固定版本的离线对照。
+
 ## 1. 在新目录演练
 
 ```sh
@@ -13,8 +15,7 @@ python -m pip install -e ".[test,source,d140,linear,local]"
 python examples/d140_fixture.py work/d140-demo --run
 python -m creeperman.d140 --config work/d140-demo/frontier.json status
 python -m creeperman.d140 --config work/d140-demo/consumer.json status
-python scripts/d139/verify.py
-python -B -m pytest -q scripts/d139/autosupply61
+python -B -m pytest -q scripts/d139/autosupply61 tests/test_d140_periodical.py
 python -m pytest -q tests/test_d140_dual_pipeline.py tests/test_d140_discovery.py tests/test_d140_documents.py tests/test_d140_local.py
 ```
 

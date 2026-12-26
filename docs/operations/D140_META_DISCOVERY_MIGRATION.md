@@ -108,7 +108,7 @@ A、B 的仓库代码已接通，C 已完成合成整链演练。现场验收必
 D112 已包含选源质量改进能力，尤其是 query-level 续页选择，而非仅靠系列评分。原始 merit112 定义：n>=80、成功率至少89%、正反馈率至少30%、positive>=16、units>=6000*n、耗时正值；两半各 n>=40、成功率>=80%、正反馈率>=20%、units>=4000*n。通过后以 success=(ok+72)/(n+80)、value=(units/10000+40)/(n+80)、duration=clip(ms/n/1000,12,24) 计算 success^3 * value^0.65 * (16/duration)^0.22；续页还使用 remaining 和 added 的有界因子。固定 REFERENCE112 来自 10 个已有查询摘要，不能当作覆盖所有新查询的实时学习。保留原函数/参数和冻结对照；后续把新 cohort 的真实反馈接入相同接口，再检验是否值得重标定。当前不开发新的在线模型。
 
 以下步骤可用于复核实施和交接。
-1. 导入固定版本与测试到 D140（只读基线；不启动其 main、timer、独立 registry）。先核对公开模块 pin；有原部署根时另验证生产 SHA-256。运行 `python scripts/d139/verify.py` 与 `python -B -m pytest -q scripts/d139/autosupply61`（如选择仅导入相关目录，则相应复用其离线测试、校验器，不依赖未迁入的旧 verify 版本）。旧测试使用合成目录页和模拟反馈，不能替代生产验收。
+1. 导入固定版本与测试到 D140（只读基线；不启动其 main、timer、独立 registry）。先核对公开模块 pin；有原部署根时另验证生产 SHA-256。按[固定版本复核](D140_PRODUCTION_WIRING_20261226.md#离线验证)在 D139 工作树运行校验器，在当前工作树执行 `python -B -m pytest -q scripts/d139/autosupply61`（如选择仅导入相关目录，则相应复用其离线测试、校验器，不依赖未迁入的旧 verify 版本）。旧测试使用合成目录页和模拟反馈，不能替代生产验收。
 2. 提取最薄的 adapter：读取受控 query history/seed/feedback 快照，调用现有 chooser、候选解析、排序，返回 (topic,query/page,receipt,edition descriptors)。同一原始页固定输入、seed、时间和反馈对照旧输出，保持合法筛选与序列一致；不直接执行旧 publish/route 作为新生产调度。
 3. 由 D140 唯一合法 provider 授权执行实际目录请求，保留有限响应/摘要/原始页行定位。用既有 Supply 的封存 feed 发布有出处的版次；不再分别分配 win64/editions。D140 以兼容能力和空间发任务，Windows 可选作为执行节点仅在明确启用时领取；本机结算职责保持独立。旧 aliases、已完成 item ID、查询/cursor 与负结果以精确身份导入，历史未结算待审不迁移。发布失败可重放同页与 cursor，不提前推进。
 4. 保留生成器可长期独立于 Windows 运行的能力，使用 D140 实际水位和有界候选暂存。先排空一页 staged descriptors，再请求下一页；Windows 关机不靠过期 pulse 阻塞云端。对 IA 可变 offset 分页记录 query/page、获取时点、返回实际 ID 和重复；不将 numFound 或 page 完成当整个馆藏已穷尽。
@@ -128,7 +128,7 @@ D112 已包含选源质量改进能力，尤其是 query-level 续页选择，�
 
 `tick(request, demand=缺口, stock=按系列可领数)` 先发暂存，最多取一页。调用方提供唯一授权的 `request(url)`，成功返回最多 2 MiB 原始字节，发出前未获授权返回 `None`，已发失败抛异常，可附 `request.receipt` 成本。Supply 以 `periodical_pages=producer.pages` 对照 `state/pages/<query_sha256>.json` 和 `<query_receipt>.receipt.json`。缺旧暂存原页时返回 `missing_page`，按摘要补原件，不能拿当前同页替代。
 
-**离线对照。** 在仓库根执行 `python scripts/d139/verify.py` 和 `python -B -m pytest -q scripts/d139/autosupply61 tests/test_d140_periodical.py`。以下合成示例在临时目录分两次封存同一页，预期只有一条检索回执 `[('ok', 2, 2, 2)]`，不访问 IA。
+**离线对照。** 按[固定版本复核](D140_PRODUCTION_WIRING_20261226.md#离线验证)验证历史发布，再在当前仓库根执行 `python -B -m pytest -q scripts/d139/autosupply61 tests/test_d140_periodical.py`。以下合成示例在临时目录分两次封存同一页，预期只有一条检索回执 `[('ok', 2, 2, 2)]`，不访问 IA。
 
 ```python
 from pathlib import Path
