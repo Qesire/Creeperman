@@ -54,7 +54,7 @@ python -m creeperman.d140.custodian_awards --config controller.json enable --pro
 python -m pytest -q tests/test_d140_custodian_rules.py tests/test_d140_custodian_awards.py
 ```
 
-`disable` 和 `enable` 省略 profile 时适用于全部五类。停用保留排队和已发布收据。
+`disable` 和 `enable` 省略 profile 时适用于当前注册的全部 12 类。停用保留排队和已发布收据。
 
 ## 来源约束与大件
 
@@ -68,3 +68,34 @@ python -m creeperman.d140.custodian_awards --config controller.json compile --pr
 python -m creeperman.d140.custodian_awards --config controller.json preview --proposal selected.json
 python -m creeperman.d140.custodian_awards --config controller.json approve --proposal selected.json --expected APPROVAL_SHA256 --receipt acquisition.json --certificate cert.json
 ```
+
+## JISC 大图的本地取行
+
+[英国图书馆说明](https://britishlibrary.github.io/data.bl.uk/ukwa.ds.2/host-linkage/)给出的整包约 19 GB，指向 [UK Web Archive 数据目录](https://www.webarchive.org.uk/datasets/ukwa.ds.2/linkage/)。说明页给出了列语义和示例文件名。检查时数据目录未呈现可核验的文件清单，因此未验证当前整包能否下载或其摘要。规则允许核对数据目录下的指定文件名与既有馆方路径。它不构造下载请求，也不按目录名推算图谱版本。分类表、年度统计、介绍页不提供逐项主机年。
+
+已有授权原件且有待查的精确主机年时，先在原件所在的可信节点运行第一步。原始 URL、HTTP 200、压缩长度和 SHA-256 取自独立获取回执。选键文件格式同 DRUM。命令按原始 TSV 顺序取每键第一条可解析匹配。发现匹配后仍校验剩余 gzip 内容、尾部和压缩摘要。只支持完整 gzip，不使用截断前缀。单行上限 4,096 字节，键数和提取证明大小还需符合控制端限制。
+
+```sh
+python -m creeperman.d140.custodian_awards extract-jisc \
+  --source host-linkage.tsv.gz --receipt acquisition.json --selection keys.json \
+  --out selected-rows.json --certificate operator-cert.json
+python -m creeperman.d140.custodian_awards --config controller.json compile \
+  --profile jisc --source selected-rows.json --receipt acquisition.json \
+  --certificate operator-cert.json --reviewer operator --out selection-plan.json
+python -m creeperman.d140.custodian_awards --config controller.json preview --proposal selection-plan.json
+```
+
+控制端从原行重新解析两端主机、来源抓取年、方向和链接页面计数。证据中的行号从 1 开始，偏移是解压后的字节偏移，从 0 开始。年度只取 1996–2001。链接图的目标端证明被当年页面链接，不声称目标服务器有成功响应。来源控制不能依赖普通客户端给出的原件摘要和自制证书。操作方必须独立核实提取证书及原取件回执，再按上面的批准流程交付已确认的摘要和证书。编制、预览不写 A。
+
+此入口针对已知待查键。它没有发现未知端点的全库自动结算能力。大图应先按完整版本、原有覆盖和已知差集筛出值得复核的选择集，同一批一次扫完，避免逐站重读。未命中选中键时整批不发证明，不能把缺失当作网站不存在。
+
+### 本地读取成本
+
+[合成实验与全部测量值](../../audit/engineering/d140_material_routes_20261227.json)使用 Linux、Python 3.12，三轮交替顺序，以下为中位数。计时包含读取、解压、选行、摘要校验及证明生成，不含文件生成、远程下载、独立批准和结算。每份证明使用压缩原件的摘要和解压后原始行的十六进制字节。大小为紧凑 JSON 字节数，不含换行、整个提案或 HTTP 头。
+
+| 合成边数 | 压缩字节 | 只取首行，秒 | 取首尾行，秒 | 首尾行证明 / 独立证书，字节 |
+|---:|---:|---:|---:|---:|
+| 1,000,000 | 10,296,188 | 0.145 | 1.696 | 343 / 353 |
+| 2,000,000 | 20,648,048 | 0.304 | 3.608 | 349 / 353 |
+
+第二组超过默认 16 MiB 证据包限制。命中全部选键后改为分块读完其余数据，不再逐行解析。测试数据的重复度、压缩比和磁盘缓存与真实图谱可能差异很大。另有[隔离测试](../../tests/test_d140_jisc_awards.py)以 4 KiB 的包上限跑通超限原件到独立授权和发布，比较小图与大图的角色、行号、主机、年份和计数，并覆盖损坏尾部与篡改。

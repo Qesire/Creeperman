@@ -1,0 +1,202 @@
+{
+  "inputs": {
+    "completed_jobs": {
+      "groups": [
+        {
+          "count": 1,
+          "recipes": [
+            "luckman-v1.2-1996-pubfiles-review-homepages"
+          ],
+          "state": "pin_match"
+        },
+        {
+          "count": 4,
+          "recipes": [],
+          "state": "unmapped"
+        }
+      ],
+      "rows": 5,
+      "states": {
+        "pin_match": 1,
+        "unmapped": 4
+      },
+      "unmapped_checks": {
+        "dated_media_directory": 3,
+        "dated_pdf_directory": 1
+      }
+    },
+    "historical_queue": {
+      "deferred": {
+        "coverage": {
+          "groups": [
+            {
+              "count": 7,
+              "recipes": [],
+              "state": "unmapped"
+            }
+          ],
+          "rows": 7,
+          "states": {
+            "unmapped": 7
+          },
+          "unmapped_checks": {}
+        },
+        "kind": {
+          "catalog_record": 4,
+          "collection_listing": 3
+        }
+      },
+      "pending": {
+        "coverage": {
+          "groups": [
+            {
+              "count": 13,
+              "recipes": [],
+              "state": "unmapped"
+            }
+          ],
+          "rows": 13,
+          "states": {
+            "unmapped": 13
+          },
+          "unmapped_checks": {}
+        },
+        "kind": {
+          "catalog_record": 9,
+          "collection_listing": 3,
+          "source_file": 1
+        }
+      }
+    }
+  },
+  "net_eed": null,
+  "pins": {
+    "adopted-media": 3,
+    "archive95": 1,
+    "boardwatch": 1,
+    "consultants": 3,
+    "published-directories": 5
+  },
+  "production": false,
+  "python": "3.12.16",
+  "recipes": {
+    "A1": [],
+    "A2": [
+      "boardwatch",
+      "consultants"
+    ],
+    "A3": [
+      "pandora"
+    ],
+    "A4": [
+      "pastinter-v1",
+      "powerplay-rated-sites-v1"
+    ],
+    "A5": [
+      "scout-v1"
+    ],
+    "A6": [
+      "harley-hahn-1997-harlnet-typed-web-entries",
+      "luckman-v1.2-1996-pubfiles-review-homepages",
+      "new-riders-summer-fall-1996-html-directory-entries",
+      "published-directories"
+    ],
+    "A7": [
+      "retained-directory-v1"
+    ],
+    "A8": [],
+    "B1": [],
+    "B2": [],
+    "B3": [
+      "drum",
+      "jisc"
+    ],
+    "B4": [],
+    "B5": [],
+    "B6": [],
+    "C": [],
+    "R": [
+      "archive95",
+      "arquivo",
+      "ia-cdx",
+      "ia-cdx-response",
+      "ia-wayback",
+      "lsm-site-v2",
+      "webkb"
+    ]
+  },
+  "schema": "d140.material-audit.v1",
+  "synthetic_graphs": [
+    {
+      "expanded_bytes": 54777780,
+      "gzip_bytes": 10296188,
+      "packet_limit": 16777216,
+      "rows": 1000000,
+      "samples": {
+        "first": {
+          "certificate_bytes": 353,
+          "lines": [
+            1
+          ],
+          "median_s": 0.144774,
+          "proof_bytes": 170,
+          "timings_s": [
+            0.165429,
+            0.144774,
+            0.125196
+          ]
+        },
+        "first_and_last": {
+          "certificate_bytes": 353,
+          "lines": [
+            1,
+            1000000
+          ],
+          "median_s": 1.696238,
+          "proof_bytes": 343,
+          "timings_s": [
+            1.47397,
+            2.084724,
+            1.696238
+          ]
+        }
+      }
+    },
+    {
+      "expanded_bytes": 111777780,
+      "gzip_bytes": 20648048,
+      "packet_limit": 16777216,
+      "rows": 2000000,
+      "samples": {
+        "first": {
+          "certificate_bytes": 353,
+          "lines": [
+            1
+          ],
+          "median_s": 0.304237,
+          "proof_bytes": 171,
+          "timings_s": [
+            0.307607,
+            0.304237,
+            0.302929
+          ]
+        },
+        "first_and_last": {
+          "certificate_bytes": 353,
+          "lines": [
+            1,
+            2000000
+          ],
+          "median_s": 3.607835,
+          "proof_bytes": 349,
+          "timings_s": [
+            2.877329,
+            4.200722,
+            3.607835
+          ]
+        }
+      }
+    }
+  ],
+  "system": "Linux"
+}

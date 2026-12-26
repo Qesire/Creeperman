@@ -56,3 +56,28 @@ python scripts/audit_publisher_directories.py --root ../observatories --review "
 本地有原件时，`periodical_lists.inspect(edition, metadata_bytes, body, source_file, index=index, prior=prior, records=records)` 复核原件、出版年份、单条栏目结构及原有解析位置。若该主机首次出现在正文，旧版只留下正文位置，不能把该位置套在随后出现的正式目录行。返回的 gaps 只供复核，entries 是拟审条目。接入前需验证控制器能从受信 OCR 记录生成同一字节位置 selector。
 
 真实样例 powerplaymagazine-1996-13 含网站评分专栏，规则定位 27 个结构化字段，其中 12 个匹配名称，1 个为未知顶级域。馆藏标题和刊内特别号年份有冲突，全部止于复核。钱币目录的展示广告、署名、正文引用及无标题网址不满足此项规则。将 D140_RETAINED_PERIODICALS 指向本地保留 .ocr 和 .meta 的目录后运行 `python -m pytest -q tests/test_d140_periodical_lists.py` 可重放混年反例。当前没有同一类完整、日期无冲突且合格的独立实物正例，不应自动放量。
+
+## 从发现检查点送到逐项复核
+
+参考[来源选择与覆盖检查](D140_DIRECT_MATERIAL_ROUTES_20261227.md)。`publisher_stream.project_retained` 用本地检查点核对每页原收据、检索表单、父页、分页链接与内容摘要。检索页出现过的详情 ID 只用于寻找既有详情原件。重复 ID 只取一份，未见父页的孤立详情不参与投影。缺件不自动重抓。
+
+当存在多个来源都能证明同一主机年时，先匹配真实解析行，再在可用的证据中选取。网页 URL、摘要、长度、选择器与验收状态必须一致，歧义行不参与送审。审核端调用以下接口，输入为已配置的本地审核上下文、只读基线对象、受信任的规则采纳记录和处理完成的批次。
+
+```python
+from creeperman.d140 import publisher_stream
+
+result = publisher_stream.compile_retained(
+    cache_path, root=observatory_root, state=verified_checkpoint,
+    inbox=inbox, batches=[(b["batch_id"], b["review_version"]) for b in processed_batches],
+    context=coordinator.review, index=coordinator._baseline(),
+    history=adoption_history, registry=approved_registry, reviewer=reviewer_id,
+)
+```
+
+- `active` 给出在当前权威身份和审核策略下生效的规则。无采纳、已回滚或缺少匹配批次时，相应原件不生成计划。版本失效、原件被改或解析段摘要变化会停止该次处理。
+- `unmatched` 是扣除给定历史排除集后，当前没有唯一可用解析行的 B 外候选。检查原始批次、解析位置和授权记录。仅保存于私有审核端。普通 `project_retained` 若没有传入 `slices`，只提供初筛，不代表已匹配解析行。
+- `credits` 延续首次出现的页级候选统计，供既有检索分区排序使用。每个主机年计一次。其单位为候选，不能当作已发布净 EED。
+- `plans` 是供审核人确认的计划。每份计划重读已处理的 Inbox 段并实测逐项审核耗时。投影库按完整草稿摘要保存首次审核毫秒值，计时向上取整到毫秒。复跑同一批次要沿用同一个私有投影库和已保存的批准计划，以免重新计时改变批准摘要。该步骤没有写入生产待办或 A。仅对批准的计划使用原有 `edition_awards` 单写者。规划和发布之间，A 可能已经更新。
+- 该接口需要保留经校验的书目及原始页面。普通 Worker 回报只含解析段时，单凭一个 URL 无法复原书目和条目关系。用现有留存件，原件释放遵循原有保留策略。
+
+[集成回归](../../tests/test_d140_publisher_handoff.py)将合成检索及详情页经真实的本地 Worker、Outbox、Inbox、审核、批准、结算和门户对账。只有检索页批次时一个年份通过、另一个待补。详情页批次齐全时两个年份均可核实。重放沿用原费用，重复批准不再计入。替换解析原文后必须拒绝。
