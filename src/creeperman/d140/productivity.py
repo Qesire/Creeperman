@@ -64,19 +64,51 @@ def attribution(node, source, route):
     return route or "other"
 
 
+def _direct_credits(db, revision):
+    """Resolve only published direct batches. No raw URL or free-form label becomes a material key."""
+    def columns(table):
+        return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+
+    details = {}
+    for table, route, field in (("d140_edition_credit", "directory", "trial"),
+                                ("d140_custodian_credit", "archive", "profile")):
+        fields = columns(table)
+        if "batch_id" not in fields:
+            continue
+        source = "d.source" if "source" in fields else "NULL"
+        label = "d." + field if field in fields else "NULL"
+        join, url = "", "NULL"
+        if field == "trial" and field in fields and {"id", "url"} <= columns("discovery_nodes"):
+            join, url = "LEFT JOIN discovery_nodes n ON n.id=b.node_id", "n.url"
+        for batch, name, tag, original in db.execute(f"""
+                SELECT d.batch_id,{source},{label},{url} FROM {table} d
+                JOIN discovery_batches b ON b.id=d.batch_id
+                JOIN source_reviewed_publication_batches j ON j.batch_id=b.id
+                {join} WHERE b.prior=0 AND j.revision<=?""", (revision,)):
+            require(batch not in details, "overlapping direct credit")
+            if field == "profile":
+                from .custodian_awards import PROFILES
+                material = tag if tag in PROFILES else "custodian-other"
+            else:
+                material = "edition-other"
+                if isinstance(original, str) and isinstance(tag, str):
+                    from .material_routes import edition
+                    material = edition(original, tag) or material
+            details[batch] = name if isinstance(name, str) else None, route, material
+    return details
+
+
 def ledger(db, now):
     """Use a single snapshot and integer 1/10000 EED, including the old ledger only in totals."""
     bounds = clock_bounds(now)
     totals = {k: [0, 0] for k in (*bounds, "prior", "line", "all")}
     hourly = [[0, 0] for _ in range(24)]
     years = {str(y): [0, 0] for y in YEARS}
-    awards = defaultdict(lambda: {key: [0, 0, 0] for key in (*bounds, "line")})
-    details = {}
-    for name, key in (("d140_edition_credit", "directory"), ("d140_custodian_credit", "archive")):
-        if has(db, name):
-            for batch, source in db.execute(f"SELECT batch_id,source FROM {name} WHERE batch_id IS NOT NULL"):
-                require(batch not in details, "overlapping direct credit")
-                details[batch] = source, key
+
+    def windows():
+        return {key: [0, 0, 0] for key in (*bounds, "line")}
+
+    awards, materials = defaultdict(windows), defaultdict(windows)
 
     def add(pair, n, gain):
         pair[0] += n
@@ -88,6 +120,7 @@ def ledger(db, now):
         WHERE created<=? ORDER BY revision DESC LIMIT 1""", (now,)).fetchone()
     if not last:
         return None
+    details = _direct_credits(db, last[0])
     for y, prior, count, score in db.execute("""SELECT s.year,s.prior,count(*),
            sum(CAST(round(CAST(s.weight AS REAL)*10000) AS INTEGER)) FROM discovery_seen s
            JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch
@@ -102,7 +135,10 @@ def ledger(db, now):
         FROM discovery_batches b JOIN source_reviewed_publication_batches j ON b.id=j.batch_id
         JOIN source_reviewed_publications p ON p.revision=j.revision
         WHERE b.prior=0 AND p.revision<=? ORDER BY p.revision""", (last[0],)):
-        key = attribution(node, *details.get(batch, (None, None)))
+        source, route, material = details.get(batch, (None, None, None))
+        groups = [awards[attribution(node, source, route)]]
+        if material:
+            groups.append(materials[material])
         score = units(weight)
         if n:
             if latest is None or latest["at"] != published:
@@ -114,16 +150,18 @@ def ledger(db, now):
                 continue
             if name != "line":
                 add(totals[name], n, score)
-            record = awards[key][name]
-            add(record, n, score)
-            record[2] += qualified or 0
+            for group in groups:
+                record = group[name]
+                add(record, n, score)
+                record[2] += qualified or 0
         if published >= now-DAY:
             add(hourly[min(23, int((published-(now-DAY))//HOUR))], n, score)
     for name in ("line", *bounds):
         require(totals[name] == [sum(row[name][j] for row in awards.values()) for j in (0, 1)],
                 "source assignment does not reconcile to ledger")
-    return dict(totals=totals, hours=hourly, years=years, sources=dict(awards), last=latest,
-                revision=last[0], published=last[2], target=TARGET, since=bounds)
+    return dict(totals=totals, hours=hourly, years=years, sources=dict(awards),
+                materials=dict(materials), last=latest, revision=last[0], published=last[2],
+                target=TARGET, since=bounds)
 
 
 class Hour:

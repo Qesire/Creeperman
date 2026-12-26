@@ -250,6 +250,11 @@ th .sort:hover{background:#e4eee8}
 <div id="prod-nav" class="row section-head"><h2>来源生产率</h2><select id="range" aria-label="结算统计范围"><option value="hour">近 1 小时</option><option value="quarter">近 15 分钟</option><option value="today">今日</option><option value="day">近 24 小时</option><option value="line">新线累计</option></select></div>
 <div id="product-table" class="sheet tablebox"></div>
 <p id="source-explain" class="note"></p><p id="return-note" class="supplement"></p>
+<section aria-labelledby="material-title" id="material-panel" hidden>
+<div class="row detail-head adapt"><h2 id="material-title">直接结算材料明细</h2><p id="material-window"></p></div>
+<div id="material-table" class="sheet tablebox"></div>
+<p class="note">这些材料的净贡献已计入上方来源表。送账主机年按批次统计，跨批可能重复。</p>
+</section>
 <div class="row detail-head adapt"><h2 id="rank">派发顺序</h2><select id="group" aria-label="按来源大类筛选"></select></div>
 <div id="supply-lanes" class="sheet tablebox"></div><p class="note" id="supply-note"></p>
 <div class="row detail-head adapt"><h2>处理速度</h2><p id="pressure"></p></div>
@@ -456,6 +461,15 @@ if(!view.production?.totals)for(const p of view.providers){
 }
 const prod=view.production, emptyGain=[0,0,0];
 const statsName={print:"印刷黄页",lsm:"软件目录",ocr:"期刊 OCR",member:"光盘与压缩包",cdx:"逐年 CDX",capture:"原始索引",archive:"馆藏索引",directory:"专题目录",text:"文本与网页",other:"其他"};
+const materialName={
+  "pastinter-v1":"Pastinter 印刷黄页","scout-v1":"The Scout Report","lsm-site-v2":"Linux 软件地图",
+  "powerplay-rated-sites-v1":"Power Play 网站评分栏","retained-directory-v1":"留存目录快照",
+  "published-directories":"出版网站名录","consultants":"Linux 顾问名录","archive95":"Archive95 页面存档",
+  "boardwatch":"Boardwatch 服务商名录","ia-cdx":"IA 原始 CDX 索引","ia-cdx-response":"IA 全响应 CDX 索引",
+  "ia-wayback":"Wayback 单网址快照","pandora":"PANDORA 馆藏","arquivo":"Arquivo.pt 抓取记录",
+  "webkb":"WebKB 网页","jisc":"JISC 主机链接图","drum":"DRUM 链接图",
+  "edition-other":"其他目录与刊物","custodian-other":"其他馆藏材料"
+};
 const coverage={platform:"托管平台",local:"ISP 与地方",archive:"独立馆藏",print:"黄页与门户",retained:"留存复用",research:"研究探索",control:"自动供给"};
 const motives={trusted:"已互证，待转正",credited:"已有净入账",dated:"可定年且 B 外",explicit:"明确网址待补证",leads:"有补证线索",faults:"失败成本较高",awaiting:"等待补证结果",low_return:"实测回报低",related:"同系列有历史",explore:"新子类试探"};
 const roles={ocr:"期刊线索",member:"文本成员",index:"目录成员",directory:"受审目录","archive-index":"抓取索引","software-index":"软件名录","software-text":"软件说明",metadata:"元数据",reference:"正文引用"};
@@ -606,6 +620,18 @@ function production(p){
     }
     accountTable($("product-table"),"分来源账本净贡献",["来源","净 EED","净主机年","EED 占比","合格键",
       ...(perHour?["完成件","每千件 EED","观察记录","重试","请求","读取","现待领"]:[])],items,1);
+    const materials=Object.entries(p.materials||{}),detail=[];
+    for(const [key,windows] of materials){
+      const [count,value,qualified]=windows[span]||emptyGain;
+      if(count||value||qualified)detail.push([literal(materialName[key]||"其他材料"),
+        metric(value,e4(value),"",value?"hot":""),quant(count),quant(qualified)]);
+    }
+    $("material-panel").hidden=!materials.length;
+    $("material-window").textContent=$("range").selectedOptions[0].textContent+(detail.length?"":" · 暂无直接结算");
+    $("material-table").hidden=!detail.length;
+    if(detail.length)accountTable($("material-table"),"直接结算材料明细",
+      ["材料","净 EED","净主机年","送账主机年"],detail,1);
+    else $("material-table").replaceChildren();
     $("source-explain").textContent="按账本首次发布归因。"+(perHour?"处理量按同一时段内的 Worker 回报统计，每千件为窗口比值，跨期结算会影响该比值。留存材料的前期采集与 CDX 补证请求另计。":"切回近 1 小时可查看完成量、请求与重试。")+"表头可排序，横向滚动可看全部列。";
   }
   $("range").value=getPref("range","hour");if(!$("range").value)$("range").value="hour";
