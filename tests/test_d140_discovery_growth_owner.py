@@ -133,29 +133,23 @@ def test_active_scope_admits_native_detail_until_path_is_withdrawn(tmp_path):
                         search_providers=[], detail_providers=["zenodo"]) is None
 
 
-@pytest.mark.parametrize("lane", ["pages", "catalog"])
-@pytest.mark.parametrize("denial", ["no_grant", "retry_after"])
-@pytest.mark.parametrize("growth", [False, True])
-def test_owner_journal_preserves_grant_and_real_cooldown(tmp_path, lane, denial, growth):
+def _journal_owner(tmp_path, p, lane, *, denials=(), throttled=0, hosts=HOSTS):
     import time
 
     from d140_support import responses
     from creeperman.d140.discover import Owner
 
-    p = make(tmp_path)
-    if growth:
-        policy(p)
     calls, reports = [], []
 
     class Control:
         def claim_batch(self, node, request):
             url = request["discovery"].get("url")
             if not url:
-                return dict(demand=1, page_hosts=list(HOSTS))
+                return dict(demand=1, page_hosts=list(hosts))
             host = urlsplit(url).netloc
             calls.append(host)
-            if denial == "no_grant" and len(calls) == 1:
-                return dict(state="cooldown", retry_after_s=90)
+            if len(calls) <= len(denials):
+                return dict(state="cooldown", retry_after_s=denials[len(calls)-1])
             return dict(state="granted", grant=dict(
                 source_url=url, provider=HOSTS[host], interval_s=0, expires_at=time.time() + 300,
                 requests_max=1, bytes_max=65536, attempt_id=str(len(calls)), grant_id="fixture"))
@@ -167,10 +161,24 @@ def test_owner_journal_preserves_grant_and_real_cooldown(tmp_path, lane, denial,
 
     data = (b"User-agent: *\nAllow: /\n" if lane == "pages" else b'{"data":[],"hits":{"hits":[],"total":0}}')
     replies = [(200, {}, data)]
-    if denial == "retry_after":
-        replies.insert(0, (429, {"Retry-After": "90"}, b""))
+    if throttled:
+        replies.insert(0, (429, {"Retry-After": str(throttled)}, b""))
     actual = Owner(tmp_path / "journal", Control(), p, node="fixture", kind=p.kind,
                    lane=lane, opener=responses(*replies))
+    return actual, calls, reports
+
+
+@pytest.mark.parametrize("lane", ["pages", "catalog"])
+@pytest.mark.parametrize("denial", ["no_grant", "retry_after"])
+@pytest.mark.parametrize("growth", [False, True])
+def test_owner_journal_preserves_grant_and_real_cooldown(tmp_path, lane, denial, growth):
+    import time
+
+    p = make(tmp_path)
+    if growth:
+        policy(p)
+    actual, calls, reports = _journal_owner(tmp_path, p, lane, denials=(90,) if denial == "no_grant" else (),
+                                           throttled=90 if denial == "retry_after" else 0)
     first = actual.tick()
     assert first["requested"] and len(reports) == 1 and not actual.journal.exists()
     assert HOSTS[calls[0]] in p._waits[lane]
@@ -192,9 +200,55 @@ def test_owner_journal_preserves_grant_and_real_cooldown(tmp_path, lane, denial,
     assert bool(p._growth.driver) == growth
     with p.snapshot() as db:
         table = "attempts" if lane == "catalog" else "page_requests"
-        assert db.execute("SELECT count(*) FROM " + table).fetchone()[0] == len(replies)
+        assert db.execute("SELECT count(*) FROM " + table).fetchone()[0] == len(reports)
     assert all(event["cost"]["requests"] == 1 for event in reports)
     assert reports[-1]["cost"]["last_status"] == 200
+
+
+@pytest.mark.parametrize("lane", ["pages", "catalog"])
+@pytest.mark.parametrize("first_wait", [5, 120])
+def test_idle_owner_observes_short_opening_but_keeps_polling_for_new_supply(tmp_path, monkeypatch, lane, first_wait):
+    from types import SimpleNamespace
+    from creeperman.d140 import cli
+
+    now = 100
+    monkeypatch.setattr(catalog, "time", SimpleNamespace(monotonic=lambda: now))
+    p = make(tmp_path)
+    actual, calls, reports = _journal_owner(tmp_path, p, lane, denials=(first_wait,), throttled=180,
+                                           hosts=["lab.kb.nl", "netpreserve.org"])
+    assert actual.tick()["requested"]
+    assert len(calls) == 2 and calls[0] != calls[1]
+    assert reports[0]["cost"]["retry_after_s"] >= 180
+    now += 2
+    idle = actual.tick()
+    assert len(calls) == 2 and len(reports) == 1 and not actual.journal.exists()
+    delay = cli._delay("discover", idle)
+    if first_wait == 5:
+        assert idle["state"] == "cooldown" and 3 <= delay <= 4
+    else:
+        assert 30 <= delay <= 40
+    now = 100 + first_wait
+    assert actual.tick()["requested"]
+    assert len(calls) == 3 and calls[-1] == calls[0] and len(reports) == 2
+    assert reports[1]["cost"]["last_status"] == 200
+
+
+def test_long_denials_do_not_postpone_a_newly_permitted_host(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from creeperman.d140 import cli
+
+    now = 100
+    monkeypatch.setattr(catalog, "time", SimpleNamespace(monotonic=lambda: now))
+    hosts = ["lab.kb.nl", "netpreserve.org"]
+    p = make(tmp_path)
+    actual, calls, reports = _journal_owner(tmp_path, p, "pages", denials=(120, 180), hosts=hosts)
+    delay = cli._delay("discover", actual.tick())
+    assert 30 <= delay <= 40 and len(calls) == 2 and not reports
+    assert sorted(v[0] for v in p._waits["pages"].values()) == [220, 280]
+    now += delay
+    hosts.append("webarchiv.cz")
+    assert actual.tick()["requested"]
+    assert len(calls) == 3 and calls[-1] == hosts[-1] and len(reports) == 1
 
 
 @pytest.mark.parametrize("dated", [True, False])

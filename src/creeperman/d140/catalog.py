@@ -54,6 +54,9 @@ from .common import (
 )
 
 FORMATS = ("text", "html", "cdx", "cdxj", "json-metadata", "tei", "urls", "hosts")
+# The discover loop polls an idle lane after 30 s plus jitter. A provider
+# deadline may shorten that poll but cannot delay newly available sources.
+_IDLE_POLL = 30
 # Keep the parser's original identities and qualifiers. Local cache paths,
 # duplicate relevance evidence and research notes stay in the discovery file.
 _FIELDS = ("source_id", "candidate_id", "source_url", "origin_family", "source_role",
@@ -75,6 +78,15 @@ class _Rotate:
     skipped = frozenset()
     transport = None
     eligible_providers = frozenset()
+
+    def next_opening(self):
+        # Capture before native selection. All providers can already be
+        # cooling down, in which case no fresh grant refusal reaches run().
+        if not self.waits:
+            return None
+        now = time.monotonic()
+        return min((due for key, (due, cooldown) in self.waits.items()
+                    if key in self.eligible_providers and cooldown and due > now), default=None)
 
     def run(self, *args, **kwargs):
         if self.waits is None or len(self.eligible_providers) < 2:
@@ -104,7 +116,7 @@ class _Rotate:
             # A provider skipped at the start of this turn can reopen
             # sooner than the one just refused. Wake for the first opening.
             due, cooldown = min(self.waits[k] for k in self.skipped)
-            delay = max(0, due - time.monotonic())
+            delay = min(_IDLE_POLL, max(0, due - time.monotonic()))
             if journal and hasattr(owner, "wait"):
                 owner.wait, owner.cooldown = delay, cooldown
             raise NotReady(delay)
@@ -615,8 +627,9 @@ class Producer:
             pages.eligible_providers = {r["provider"] for h, r in self.routes.items()
                                         if pages.permitted_hosts is None or h in pages.permitted_hosts}
             pages.recover(self.bounds["max_children"])
-            return source_pages.watch_tick(pages, **options, user_agent=self.user_agent, max_local_pages=self.page,
-                max_depth=self.bounds["max_depth"], max_children=self.bounds["max_children"])
+            due = pages.next_opening()
+            return due, source_pages.watch_tick(pages, **options, user_agent=self.user_agent,
+                max_local_pages=self.page, max_depth=self.bounds["max_depth"], max_children=self.bounds["max_children"])
         require(self.seeds, "catalog requires seeds")
         frontier.waits, frontier.transport = waits, fetch
         frontier.eligible_providers = set(self.providers) | set(self.details)
@@ -624,7 +637,8 @@ class Producer:
         # transport. No transport owned by this module ever dispatches a GET.
         with closing(source_frontier.http_fetcher(self.user_agent)) as defaults:
             get.catalog_limits = defaults.catalog_limits
-        return source_watch.tick(frontier, providers=self.providers, detail_providers=self.details,
+        due = frontier.next_opening()
+        return due, source_watch.tick(frontier, providers=self.providers, detail_providers=self.details,
             **self._setup, **self.bounds, **options, nonblocking=True, refresh=self.refresh,
             scan_limit=self.page, max_bytes=self.max_bytes)
 
@@ -645,8 +659,15 @@ class Producer:
                     return {**release, "work": {"reason": "refresh_discovery_snapshot"}, **details}
                 if lane == "project" or release["decisions"]:
                     return {**release, "work": {}, **details}
-                work = self._turn(frontier, lane, fetch, transport_window=transport_window)
-                return {**self._project(frontier.db, sealed), "work": work, **details}
+                due, work = self._turn(frontier, lane, fetch, transport_window=transport_window)
+                release = self._project(frontier.db, sealed)
+                if (due is not None and not release["decisions"] and not release["feed"]
+                        and not work.get("attempted") and not work.get("attempted_this_run")
+                        and getattr(fetch, "receipt", None) is None):
+                    delay = max(0, due - time.monotonic())
+                    if delay < _IDLE_POLL:
+                        release.update(state="cooldown", retry_after_s=delay)
+                return {**release, "work": work, **details}
 
 
 def _unspent(frontier, lane, url):

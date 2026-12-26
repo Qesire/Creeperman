@@ -297,3 +297,38 @@ def test_unfinished_attempt_does_not_hide_a_later_delivery_and_reuse_is_detected
         db.execute("UPDATE attempts SET attempt_id='reused' WHERE rowid=1")
     with pytest.raises(ValueError, match="pending attempt history"):
         fy.refresh(*args, now=now+1)
+
+
+def test_frontier_commit_crossing_expiry_keeps_on_time_report_and_drops_replaced_lease(tmp_path):
+    from test_d140_series_yield import make
+    args, now = make(tmp_path)
+    cache, _, _, front = args[:4]
+    deadline = now + 1
+    with database(front, write=True) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        for name in ("finishing", "abandoned"):
+            db.execute("""INSERT INTO tasks(task_id,description,state,attempt_id,lease_until,enqueued,parser_version)
+                          SELECT ?,description,'LEASED',?,?,?,parser_version FROM tasks LIMIT 1""",
+                       (name, name, deadline, now))
+            db.execute("INSERT INTO attempts(attempt_id,task_id,issued,expires) VALUES(?,?,?,?)",
+                       (name, name, now, deadline))
+    assert fy.refresh(*args, now=now)["awaiting_report"] == 2
+    with database(front, write=True) as db:
+        # Frontier accepted the request just before expiry. The feedback
+        # reader sees the previous committed snapshot until this block exits.
+        db.execute("""UPDATE attempts SET reported=?,outcome='retry',elapsed_ms=500,unknown=0,late=0
+                      WHERE attempt_id='finishing'""", (deadline-.01,))
+        db.execute("""UPDATE tasks SET state='DEFERRED',attempt_id=NULL,lease_until=NULL
+                      WHERE task_id='finishing'""")
+        observed = fy.refresh(*args, now=deadline+.01)
+        assert observed["awaiting_report"] == 2 and not observed["pending"]
+    with database(front, write=True) as db:
+        db.execute("""UPDATE tasks SET attempt_id='replacement',lease_until=?
+                      WHERE task_id='abandoned'""", (deadline+60,))
+        db.execute("""INSERT INTO attempts(attempt_id,task_id,issued,expires)
+                      VALUES('replacement','abandoned',?,?)""", (deadline+1, deadline+60))
+    for offset in (2, 3):
+        assert fy.refresh(*args, now=deadline+offset)["awaiting_report"] == 1
+        with database(cache) as db:
+            assert db.execute("SELECT attempt FROM series_waiting").fetchone()[0] == "replacement"
+            assert db.execute("SELECT seconds FROM trials WHERE id='finishing'").fetchone()[0] == .5

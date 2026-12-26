@@ -101,7 +101,7 @@ def _review(queue, front, row, kind):
 
 _ATTEMPT = """
     SELECT a.rowid seq,a.attempt_id,a.task_id,a.reported,a.outcome,a.unknown,a.late,a.elapsed_ms,
-           t.description, t.state='LEASED' AND t.attempt_id=a.attempt_id AND t.lease_until>? AS live
+           t.description, t.state='LEASED' AND t.attempt_id=a.attempt_id AS owned
     FROM attempts a CROSS JOIN tasks t ON t.task_id=a.task_id
 """
 
@@ -112,7 +112,7 @@ def _waiting(cache, limit):
         "SELECT seq,attempt,turn FROM series_waiting ORDER BY turn,seq LIMIT ?", (min(limit,256),))]
 
 
-def _attempts(front, previous, guard, limit, now, waiting):
+def _attempts(front, previous, guard, limit, waiting):
     if previous:
         item = front.execute("SELECT attempt_id FROM attempts WHERE rowid=?", (previous,)).fetchone()
         require(item and item[0] == guard, "different frontier history")
@@ -121,9 +121,9 @@ def _attempts(front, previous, guard, limit, now, waiting):
 
     def stage(row):
         if row["reported"] is None:
-            # Renewal updates the task deadline, not the initial grant.
-            # Once ownership lapses, a subsequent report can only be late.
-            if row["live"] and decode(row["description"])["format"] == "periodical":
+            # An on-time report or renewal can commit after the deadline.
+            # Only a committed release or reassignment rules it out.
+            if row["owned"] and decode(row["description"])["format"] == "periodical":
                 pending.append((row["seq"],row["attempt_id"]))
             return
         if row["late"] or row["unknown"] or row["elapsed_ms"] is None:
@@ -140,17 +140,17 @@ def _attempts(front, previous, guard, limit, now, waiting):
     if waiting:
         expected = {seq: attempt for seq,attempt,_ in waiting}
         marks = ",".join("?" for _ in expected)
-        for row in front.execute(_ATTEMPT + f" WHERE a.rowid IN ({marks})", (now,*expected)):
+        for row in front.execute(_ATTEMPT + f" WHERE a.rowid IN ({marks})", tuple(expected)):
             require(expected.pop(row["seq"]) == row["attempt_id"], "different pending attempt history")
             stage(row)
         require(not expected, "missing pending attempt history")
-    for row in front.execute(_ATTEMPT + " WHERE a.rowid>? ORDER BY a.rowid LIMIT ?", (now,previous,limit)):
+    for row in front.execute(_ATTEMPT + " WHERE a.rowid>? ORDER BY a.rowid LIMIT ?", (previous,limit)):
         last, token = row["seq"],row["attempt_id"]
         stage(row)
     return last, token, trials, pending
 
 
-def _changes(root, followup, frontier, owner, kind, position, now, limit, waiting):
+def _changes(root, followup, frontier, owner, kind, position, limit, waiting):
     """Stage only compact, verified deltas, never entire OCR or review payloads."""
     last, old, cost, token = position
     with portal.readonly(followup) as queue:
@@ -172,7 +172,7 @@ def _changes(root, followup, frontier, owner, kind, position, now, limit, waitin
                 current = row["seq"]
             require(current == edge or current > last,"missing review prefix")
             cursor = checkpoint._anchor(box,current)
-            stop, stamp, trials, pending = _attempts(front,cost,token,limit*2,now,waiting)
+            stop, stamp, trials, pending = _attempts(front,cost,token,limit*2,waiting)
         # The two hot read views have closed before the follow-up point lookup.
         for i, (bid, issue) in enumerate(changes):
             if issue:
@@ -196,7 +196,7 @@ def project(path, root, followup, frontier, owner, kind, *, now, limit=1024):
         previous = _position(cache)
         waiting = _waiting(cache, limit)
         position, edge, changes, trials, pending = _changes(
-            root, followup, frontier, owner, kind, previous, now, limit, waiting)
+            root, followup, frontier, owner, kind, previous, limit, waiting)
         # No other database remains pinned while SQLite updates the private
         # cache's task/edition indices. Recheck the prefix under the write lock.
         cache.execute("BEGIN IMMEDIATE")
