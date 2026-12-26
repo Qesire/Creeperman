@@ -1,0 +1,1455 @@
+{
+  "all_new_vs_prefix": {
+    "keys": 463,
+    "keys_per_s": 1.203127,
+    "seconds": 384.830387,
+    "terms": [
+      "163",
+      "中学",
+      "开发区",
+      "校友",
+      "免费空间",
+      "同学录",
+      "中学",
+      "开发区",
+      "校友",
+      "免费空间",
+      "同学录",
+      "163",
+      "开发区",
+      "校友",
+      "免费空间",
+      "同学录",
+      "163",
+      "中学",
+      "校友",
+      "免费空间",
+      "同学录",
+      "163",
+      "中学",
+      "开发区",
+      "校友",
+      "免费空间",
+      "开发区",
+      "163",
+      "同学录",
+      "中学",
+      "校友",
+      "中学",
+      "免费空间",
+      "开发区",
+      "163",
+      "同学录"
+    ]
+  },
+  "body_bytes": 633515,
+  "by_term_vs_prefix": {
+    "163": {
+      "keys": 24,
+      "keys_per_s": 0.838683,
+      "seconds": 28.616303
+    },
+    "中学": {
+      "keys": 78,
+      "keys_per_s": 0.914516,
+      "seconds": 85.291053
+    },
+    "免费空间": {
+      "keys": 60,
+      "keys_per_s": 1.673535,
+      "seconds": 35.852254
+    },
+    "同学录": {
+      "keys": 58,
+      "keys_per_s": 1.057871,
+      "seconds": 54.827112
+    },
+    "开发区": {
+      "keys": 42,
+      "keys_per_s": 1.175118,
+      "seconds": 35.741077
+    },
+    "校友": {
+      "keys": 67,
+      "keys_per_s": 2.318954,
+      "seconds": 28.892333
+    }
+  },
+  "dominance": {
+    "gap_0s": {
+      "average_extra_keys": 26.9859,
+      "duration_us": 269220132,
+      "split_us": {
+        "loss": 26443641,
+        "tie": 4872342,
+        "win": 237904149
+      }
+    },
+    "gap_3s": {
+      "average_extra_keys": 18.7752,
+      "duration_us": 338220132,
+      "split_us": {
+        "loss": 54117987,
+        "tie": 7779464,
+        "win": 276322681
+      }
+    },
+    "request_caps": {
+      "loss": 21,
+      "tie": 1,
+      "win": 2
+    }
+  },
+  "historical_keys": 178,
+  "inputs": "7b1d499d4896bffaaa2ace2bb6fba3e147ca9ac97bdb73c03b967db23b4651a8",
+  "later_rolling_replay": {
+    "dominance": {
+      "gap_0s": {
+        "average_extra_keys": 29.3294,
+        "duration_us": 115610255,
+        "split_us": {
+          "loss": 0,
+          "tie": 7436362,
+          "win": 108173893
+        }
+      },
+      "gap_3s": {
+        "average_extra_keys": 23.3818,
+        "duration_us": 148610255,
+        "split_us": {
+          "loss": 0,
+          "tie": 7436362,
+          "win": 141173893
+        }
+      },
+      "request_caps": {
+        "loss": 5,
+        "tie": 1,
+        "win": 6
+      }
+    },
+    "sequential": {
+      "per_page": {
+        "probes": 0,
+        "service_plus_3s_gaps": {
+          "60": {
+            "keys": 46,
+            "pages": 3
+          },
+          "120": {
+            "keys": 114,
+            "pages": 9
+          },
+          "180": {
+            "keys": 164,
+            "pages": 12
+          }
+        },
+        "service_s": {
+          "60": {
+            "keys": 79,
+            "pages": 5
+          },
+          "120": {
+            "keys": 164,
+            "pages": 12
+          },
+          "180": {
+            "keys": 164,
+            "pages": 12
+          }
+        },
+        "steps": [
+          {
+            "elapsed_us": 19468725,
+            "keys": 16,
+            "page": 6,
+            "probe": false,
+            "step": 1,
+            "term": "中学"
+          },
+          {
+            "elapsed_us": 38331172,
+            "keys": 36,
+            "page": 7,
+            "probe": false,
+            "step": 2,
+            "term": "中学"
+          },
+          {
+            "elapsed_us": 45767534,
+            "keys": 46,
+            "page": 7,
+            "probe": false,
+            "step": 3,
+            "term": "校友"
+          },
+          {
+            "elapsed_us": 51296909,
+            "keys": 69,
+            "page": 8,
+            "probe": false,
+            "step": 4,
+            "term": "校友"
+          },
+          {
+            "elapsed_us": 57544084,
+            "keys": 79,
+            "page": 6,
+            "probe": false,
+            "step": 5,
+            "term": "免费空间"
+          },
+          {
+            "elapsed_us": 64521784,
+            "keys": 91,
+            "page": 7,
+            "probe": false,
+            "step": 6,
+            "term": "免费空间"
+          },
+          {
+            "elapsed_us": 76082199,
+            "keys": 96,
+            "page": 6,
+            "probe": false,
+            "step": 7,
+            "term": "同学录"
+          },
+          {
+            "elapsed_us": 88520266,
+            "keys": 105,
+            "page": 7,
+            "probe": false,
+            "step": 8,
+            "term": "同学录"
+          },
+          {
+            "elapsed_us": 94499076,
+            "keys": 114,
+            "page": 10,
+            "probe": false,
+            "step": 9,
+            "term": "163"
+          },
+          {
+            "elapsed_us": 99997971,
+            "keys": 124,
+            "page": 11,
+            "probe": false,
+            "step": 10,
+            "term": "163"
+          },
+          {
+            "elapsed_us": 107258605,
+            "keys": 144,
+            "page": 7,
+            "probe": false,
+            "step": 11,
+            "term": "开发区"
+          },
+          {
+            "elapsed_us": 115610255,
+            "keys": 164,
+            "page": 8,
+            "probe": false,
+            "step": 12,
+            "term": "开发区"
+          }
+        ]
+      },
+      "per_second": {
+        "probes": 1,
+        "service_plus_3s_gaps": {
+          "60": {
+            "keys": 95,
+            "pages": 6
+          },
+          "120": {
+            "keys": 137,
+            "pages": 10
+          },
+          "180": {
+            "keys": 164,
+            "pages": 12
+          }
+        },
+        "service_s": {
+          "60": {
+            "keys": 104,
+            "pages": 7
+          },
+          "120": {
+            "keys": 164,
+            "pages": 12
+          },
+          "180": {
+            "keys": 164,
+            "pages": 12
+          }
+        },
+        "steps": [
+          {
+            "elapsed_us": 7436362,
+            "keys": 10,
+            "page": 7,
+            "probe": false,
+            "step": 1,
+            "term": "校友"
+          },
+          {
+            "elapsed_us": 12965737,
+            "keys": 33,
+            "page": 8,
+            "probe": false,
+            "step": 2,
+            "term": "校友"
+          },
+          {
+            "elapsed_us": 19212912,
+            "keys": 43,
+            "page": 6,
+            "probe": false,
+            "step": 3,
+            "term": "免费空间"
+          },
+          {
+            "elapsed_us": 26190612,
+            "keys": 55,
+            "page": 7,
+            "probe": false,
+            "step": 4,
+            "term": "免费空间"
+          },
+          {
+            "elapsed_us": 33451246,
+            "keys": 75,
+            "page": 7,
+            "probe": false,
+            "step": 5,
+            "term": "开发区"
+          },
+          {
+            "elapsed_us": 41802896,
+            "keys": 95,
+            "page": 8,
+            "probe": false,
+            "step": 6,
+            "term": "开发区"
+          },
+          {
+            "elapsed_us": 47781706,
+            "keys": 104,
+            "page": 10,
+            "probe": false,
+            "step": 7,
+            "term": "163"
+          },
+          {
+            "elapsed_us": 67250431,
+            "keys": 120,
+            "page": 6,
+            "probe": true,
+            "step": 8,
+            "term": "中学"
+          },
+          {
+            "elapsed_us": 72749326,
+            "keys": 130,
+            "page": 11,
+            "probe": false,
+            "step": 9,
+            "term": "163"
+          },
+          {
+            "elapsed_us": 84309741,
+            "keys": 137,
+            "page": 6,
+            "probe": false,
+            "step": 10,
+            "term": "同学录"
+          },
+          {
+            "elapsed_us": 96747808,
+            "keys": 146,
+            "page": 7,
+            "probe": false,
+            "step": 11,
+            "term": "同学录"
+          },
+          {
+            "elapsed_us": 115610255,
+            "keys": 164,
+            "page": 7,
+            "probe": false,
+            "step": 12,
+            "term": "中学"
+          }
+        ]
+      }
+    }
+  },
+  "matched": {
+    "1": {
+      "hindsight": {
+        "best": 4,
+        "keys": 69,
+        "keys_per_s": 2.400496,
+        "seconds": 28.744063
+      },
+      "per_page": {
+        "best": 0,
+        "keys": 65,
+        "keys_per_s": 0.762096,
+        "seconds": 85.291053
+      },
+      "per_second": {
+        "best": 3,
+        "keys": 57,
+        "keys_per_s": 2.121573,
+        "seconds": 26.866857
+      }
+    },
+    "2": {
+      "hindsight": {
+        "best": 4,
+        "keys": 122,
+        "keys_per_s": 2.01956,
+        "seconds": 60.4092
+      },
+      "per_page": {
+        "best": 0,
+        "keys": 133,
+        "keys_per_s": 1.11103,
+        "seconds": 119.708706
+      },
+      "per_second": {
+        "best": 1,
+        "keys": 102,
+        "keys_per_s": 1.617112,
+        "seconds": 63.075395
+      }
+    }
+  },
+  "net_eed": null,
+  "new_vs_prefix": {
+    "keys": 299,
+    "keys_per_s": 1.110615,
+    "seconds": 269.220132,
+    "terms": [
+      "163",
+      "中学",
+      "开发区",
+      "校友",
+      "免费空间",
+      "同学录",
+      "中学",
+      "开发区",
+      "校友",
+      "免费空间",
+      "同学录",
+      "163",
+      "开发区",
+      "校友",
+      "免费空间",
+      "同学录",
+      "163",
+      "中学",
+      "校友",
+      "免费空间",
+      "同学录",
+      "163",
+      "中学",
+      "开发区"
+    ]
+  },
+  "offline_window": {
+    "cache": [
+      {
+        "parsed": 36
+      },
+      {
+        "hits": 36,
+        "parsed": 6
+      },
+      {
+        "hits": 42,
+        "parsed": 6
+      }
+    ],
+    "local_keys": [
+      477,
+      549,
+      641
+    ],
+    "network_calls": 0,
+    "receipts_replayed": 12,
+    "waves": [
+      {
+        "failed_pages": 0,
+        "probes": 0,
+        "received_pages": 6
+      },
+      {
+        "failed_pages": 0,
+        "probes": 1,
+        "received_pages": 6
+      }
+    ]
+  },
+  "prefix": {
+    "163": 5,
+    "中学": 1,
+    "免费空间": 1,
+    "同学录": 1,
+    "开发区": 2,
+    "校友": 2
+  },
+  "production": false,
+  "prospective": {
+    "new_vs_matched": {
+      "keys": 164,
+      "keys_per_s": 1.418559,
+      "seconds": 115.610255,
+      "terms": [
+        "校友",
+        "免费空间",
+        "开发区",
+        "163",
+        "同学录",
+        "中学",
+        "校友",
+        "中学",
+        "免费空间",
+        "开发区",
+        "163",
+        "同学录"
+      ]
+    },
+    "rounds": [
+      {
+        "estimates": {
+          "1": {
+            "hindsight": {
+              "keys": 20,
+              "keys_per_s": 2.75458,
+              "seconds": 7.260634,
+              "terms": [
+                "开发区"
+              ]
+            },
+            "per_page": {
+              "keys": 16,
+              "keys_per_s": 0.821831,
+              "seconds": 19.468725,
+              "terms": [
+                "中学"
+              ]
+            },
+            "per_second": {
+              "keys": 10,
+              "keys_per_s": 1.344744,
+              "seconds": 7.436362,
+              "terms": [
+                "校友"
+              ]
+            }
+          },
+          "2": {
+            "hindsight": {
+              "keys": 30,
+              "keys_per_s": 2.220938,
+              "seconds": 13.507809,
+              "terms": [
+                "免费空间",
+                "开发区"
+              ]
+            },
+            "per_page": {
+              "keys": 26,
+              "keys_per_s": 0.96636,
+              "seconds": 26.905087,
+              "terms": [
+                "中学",
+                "校友"
+              ]
+            },
+            "per_second": {
+              "keys": 20,
+              "keys_per_s": 1.46161,
+              "seconds": 13.683537,
+              "terms": [
+                "校友",
+                "免费空间"
+              ]
+            }
+          }
+        },
+        "probes": 0,
+        "realized": {
+          "keys": 72,
+          "keys_per_s": 1.242405,
+          "seconds": 57.952121,
+          "terms": [
+            "校友",
+            "免费空间",
+            "开发区",
+            "163",
+            "同学录",
+            "中学"
+          ]
+        }
+      },
+      {
+        "estimates": {
+          "1": {
+            "hindsight": {
+              "keys": 23,
+              "keys_per_s": 4.159602,
+              "seconds": 5.529375,
+              "terms": [
+                "校友"
+              ]
+            },
+            "per_page": {
+              "keys": 18,
+              "keys_per_s": 0.954277,
+              "seconds": 18.862447,
+              "terms": [
+                "中学"
+              ]
+            },
+            "per_second": {
+              "keys": 23,
+              "keys_per_s": 4.159602,
+              "seconds": 5.529375,
+              "terms": [
+                "校友"
+              ]
+            }
+          },
+          "2": {
+            "hindsight": {
+              "keys": 43,
+              "keys_per_s": 3.097754,
+              "seconds": 13.881025,
+              "terms": [
+                "校友",
+                "开发区"
+              ]
+            },
+            "per_page": {
+              "keys": 41,
+              "keys_per_s": 1.680891,
+              "seconds": 24.391822,
+              "terms": [
+                "中学",
+                "校友"
+              ]
+            },
+            "per_second": {
+              "keys": 41,
+              "keys_per_s": 1.680891,
+              "seconds": 24.391822,
+              "terms": [
+                "校友",
+                "中学"
+              ]
+            }
+          }
+        },
+        "probes": 1,
+        "realized": {
+          "keys": 92,
+          "keys_per_s": 1.595612,
+          "seconds": 57.658134,
+          "terms": [
+            "校友",
+            "中学",
+            "免费空间",
+            "开发区",
+            "163",
+            "同学录"
+          ]
+        }
+      }
+    ]
+  },
+  "reachable": {
+    "bounds": [
+      {
+        "depths": {
+          "163": 0,
+          "中学": 0,
+          "免费空间": 3,
+          "同学录": 0,
+          "开发区": 0,
+          "校友": 4
+        },
+        "gap_seconds": 0,
+        "keys": 112,
+        "seconds": 60,
+        "service_with_gap_us": 56700904
+      },
+      {
+        "depths": {
+          "163": 0,
+          "中学": 0,
+          "免费空间": 4,
+          "同学录": 4,
+          "开发区": 0,
+          "校友": 4
+        },
+        "gap_seconds": 0,
+        "keys": 182,
+        "seconds": 120,
+        "service_with_gap_us": 119571699
+      },
+      {
+        "depths": {
+          "163": 3,
+          "中学": 0,
+          "免费空间": 4,
+          "同学录": 4,
+          "开发区": 4,
+          "校友": 4
+        },
+        "gap_seconds": 0,
+        "keys": 238,
+        "seconds": 180,
+        "service_with_gap_us": 177246899
+      },
+      {
+        "depths": {
+          "163": 0,
+          "中学": 0,
+          "免费空间": 2,
+          "同学录": 0,
+          "开发区": 0,
+          "校友": 4
+        },
+        "gap_seconds": 3,
+        "keys": 97,
+        "seconds": 60,
+        "service_with_gap_us": 58340681
+      },
+      {
+        "depths": {
+          "163": 1,
+          "中学": 0,
+          "免费空间": 4,
+          "同学录": 0,
+          "开发区": 2,
+          "校友": 4
+        },
+        "gap_seconds": 3,
+        "keys": 149,
+        "seconds": 120,
+        "service_with_gap_us": 117834007
+      },
+      {
+        "depths": {
+          "163": 0,
+          "中学": 0,
+          "免费空间": 4,
+          "同学录": 4,
+          "开发区": 2,
+          "校友": 4
+        },
+        "gap_seconds": 3,
+        "keys": 202,
+        "seconds": 180,
+        "service_with_gap_us": 176788777
+      }
+    ],
+    "combinations": 15625
+  },
+  "recorded": {
+    "acked": 36,
+    "rows": 3358,
+    "selectors": 612
+  },
+  "requests": 36,
+  "rounds": [
+    {
+      "1": {
+        "hindsight": {
+          "keys": 14,
+          "keys_per_s": 2.074213,
+          "seconds": 6.749548,
+          "terms": [
+            "免费空间"
+          ]
+        },
+        "per_page": {
+          "keys": 14,
+          "keys_per_s": 0.664945,
+          "seconds": 21.054371,
+          "terms": [
+            "中学"
+          ]
+        },
+        "per_second": {
+          "keys": 2,
+          "keys_per_s": 0.41048,
+          "seconds": 4.872342,
+          "terms": [
+            "163"
+          ]
+        }
+      },
+      "2": {
+        "hindsight": {
+          "keys": 26,
+          "keys_per_s": 1.90513,
+          "seconds": 13.647366,
+          "terms": [
+            "校友",
+            "免费空间"
+          ]
+        },
+        "per_page": {
+          "keys": 27,
+          "keys_per_s": 0.806512,
+          "seconds": 33.477509,
+          "terms": [
+            "中学",
+            "同学录"
+          ]
+        },
+        "per_second": {
+          "keys": 14,
+          "keys_per_s": 1.189449,
+          "seconds": 11.77016,
+          "terms": [
+            "163",
+            "校友"
+          ]
+        }
+      }
+    },
+    {
+      "1": {
+        "hindsight": {
+          "keys": 16,
+          "keys_per_s": 2.584258,
+          "seconds": 6.191333,
+          "terms": [
+            "校友"
+          ]
+        },
+        "per_page": {
+          "keys": 15,
+          "keys_per_s": 0.675652,
+          "seconds": 22.200764,
+          "terms": [
+            "中学"
+          ]
+        },
+        "per_second": {
+          "keys": 16,
+          "keys_per_s": 2.584258,
+          "seconds": 6.191333,
+          "terms": [
+            "校友"
+          ]
+        }
+      },
+      "2": {
+        "hindsight": {
+          "keys": 32,
+          "keys_per_s": 2.303794,
+          "seconds": 13.890133,
+          "terms": [
+            "校友",
+            "免费空间"
+          ]
+        },
+        "per_page": {
+          "keys": 31,
+          "keys_per_s": 1.091853,
+          "seconds": 28.392097,
+          "terms": [
+            "中学",
+            "校友"
+          ]
+        },
+        "per_second": {
+          "keys": 19,
+          "keys_per_s": 1.347695,
+          "seconds": 14.098147,
+          "terms": [
+            "校友",
+            "163"
+          ]
+        }
+      }
+    },
+    {
+      "1": {
+        "hindsight": {
+          "keys": 21,
+          "keys_per_s": 2.861321,
+          "seconds": 7.339267,
+          "terms": [
+            "校友"
+          ]
+        },
+        "per_page": {
+          "keys": 19,
+          "keys_per_s": 0.9501,
+          "seconds": 19.997894,
+          "terms": [
+            "中学"
+          ]
+        },
+        "per_second": {
+          "keys": 21,
+          "keys_per_s": 2.861321,
+          "seconds": 7.339267,
+          "terms": [
+            "校友"
+          ]
+        }
+      },
+      "2": {
+        "hindsight": {
+          "keys": 31,
+          "keys_per_s": 1.89439,
+          "seconds": 16.364103,
+          "terms": [
+            "开发区",
+            "校友"
+          ]
+        },
+        "per_page": {
+          "keys": 40,
+          "keys_per_s": 1.46321,
+          "seconds": 27.337161,
+          "terms": [
+            "中学",
+            "校友"
+          ]
+        },
+        "per_second": {
+          "keys": 36,
+          "keys_per_s": 1.739173,
+          "seconds": 20.69949,
+          "terms": [
+            "校友",
+            "免费空间"
+          ]
+        }
+      }
+    },
+    {
+      "1": {
+        "hindsight": {
+          "keys": 18,
+          "keys_per_s": 2.126675,
+          "seconds": 8.463915,
+          "terms": [
+            "校友"
+          ]
+        },
+        "per_page": {
+          "keys": 17,
+          "keys_per_s": 0.771394,
+          "seconds": 22.038024,
+          "terms": [
+            "中学"
+          ]
+        },
+        "per_second": {
+          "keys": 18,
+          "keys_per_s": 2.126675,
+          "seconds": 8.463915,
+          "terms": [
+            "校友"
+          ]
+        }
+      },
+      "2": {
+        "hindsight": {
+          "keys": 33,
+          "keys_per_s": 1.999079,
+          "seconds": 16.507598,
+          "terms": [
+            "校友",
+            "免费空间"
+          ]
+        },
+        "per_page": {
+          "keys": 35,
+          "keys_per_s": 1.147468,
+          "seconds": 30.501939,
+          "terms": [
+            "中学",
+            "校友"
+          ]
+        },
+        "per_second": {
+          "keys": 33,
+          "keys_per_s": 1.999079,
+          "seconds": 16.507598,
+          "terms": [
+            "校友",
+            "免费空间"
+          ]
+        }
+      }
+    }
+  ],
+  "sequential": {
+    "per_page": {
+      "probes": 0,
+      "service_plus_3s_gaps": {
+        "60": {
+          "keys": 33,
+          "pages": 2
+        },
+        "120": {
+          "keys": 84,
+          "pages": 6
+        },
+        "180": {
+          "keys": 165,
+          "pages": 12
+        }
+      },
+      "service_s": {
+        "60": {
+          "keys": 33,
+          "pages": 2
+        },
+        "120": {
+          "keys": 96,
+          "pages": 8
+        },
+        "180": {
+          "keys": 211,
+          "pages": 15
+        }
+      },
+      "steps": [
+        {
+          "elapsed_us": 21054371,
+          "keys": 14,
+          "page": 2,
+          "probe": false,
+          "step": 1,
+          "term": "中学"
+        },
+        {
+          "elapsed_us": 43255135,
+          "keys": 33,
+          "page": 3,
+          "probe": false,
+          "step": 2,
+          "term": "中学"
+        },
+        {
+          "elapsed_us": 63253029,
+          "keys": 57,
+          "page": 4,
+          "probe": false,
+          "step": 3,
+          "term": "中学"
+        },
+        {
+          "elapsed_us": 85291053,
+          "keys": 78,
+          "page": 5,
+          "probe": false,
+          "step": 4,
+          "term": "中学"
+        },
+        {
+          "elapsed_us": 97714191,
+          "keys": 82,
+          "page": 2,
+          "probe": false,
+          "step": 5,
+          "term": "同学录"
+        },
+        {
+          "elapsed_us": 102586533,
+          "keys": 84,
+          "page": 6,
+          "probe": false,
+          "step": 6,
+          "term": "163"
+        },
+        {
+          "elapsed_us": 109484351,
+          "keys": 93,
+          "page": 3,
+          "probe": false,
+          "step": 7,
+          "term": "校友"
+        },
+        {
+          "elapsed_us": 117391165,
+          "keys": 96,
+          "page": 7,
+          "probe": false,
+          "step": 8,
+          "term": "163"
+        },
+        {
+          "elapsed_us": 123582498,
+          "keys": 112,
+          "page": 4,
+          "probe": false,
+          "step": 9,
+          "term": "校友"
+        },
+        {
+          "elapsed_us": 130921765,
+          "keys": 133,
+          "page": 5,
+          "probe": false,
+          "step": 10,
+          "term": "校友"
+        },
+        {
+          "elapsed_us": 139385680,
+          "keys": 151,
+          "page": 6,
+          "probe": false,
+          "step": 11,
+          "term": "校友"
+        },
+        {
+          "elapsed_us": 146135228,
+          "keys": 165,
+          "page": 2,
+          "probe": false,
+          "step": 12,
+          "term": "免费空间"
+        },
+        {
+          "elapsed_us": 153834028,
+          "keys": 181,
+          "page": 3,
+          "probe": false,
+          "step": 13,
+          "term": "免费空间"
+        },
+        {
+          "elapsed_us": 167194251,
+          "keys": 196,
+          "page": 4,
+          "probe": false,
+          "step": 14,
+          "term": "免费空间"
+        },
+        {
+          "elapsed_us": 175237934,
+          "keys": 211,
+          "page": 5,
+          "probe": false,
+          "step": 15,
+          "term": "免费空间"
+        },
+        {
+          "elapsed_us": 184392901,
+          "keys": 220,
+          "page": 8,
+          "probe": false,
+          "step": 16,
+          "term": "163"
+        },
+        {
+          "elapsed_us": 191075081,
+          "keys": 230,
+          "page": 9,
+          "probe": false,
+          "step": 17,
+          "term": "163"
+        },
+        {
+          "elapsed_us": 206652941,
+          "keys": 233,
+          "page": 3,
+          "probe": false,
+          "step": 18,
+          "term": "同学录"
+        },
+        {
+          "elapsed_us": 216761096,
+          "keys": 243,
+          "page": 3,
+          "probe": false,
+          "step": 19,
+          "term": "开发区"
+        },
+        {
+          "elapsed_us": 224870019,
+          "keys": 253,
+          "page": 4,
+          "probe": false,
+          "step": 20,
+          "term": "开发区"
+        },
+        {
+          "elapsed_us": 233894855,
+          "keys": 263,
+          "page": 5,
+          "probe": false,
+          "step": 21,
+          "term": "开发区"
+        },
+        {
+          "elapsed_us": 242394018,
+          "keys": 275,
+          "page": 6,
+          "probe": false,
+          "step": 22,
+          "term": "开发区"
+        },
+        {
+          "elapsed_us": 256847600,
+          "keys": 287,
+          "page": 4,
+          "probe": false,
+          "step": 23,
+          "term": "同学录"
+        },
+        {
+          "elapsed_us": 269220132,
+          "keys": 299,
+          "page": 5,
+          "probe": false,
+          "step": 24,
+          "term": "同学录"
+        }
+      ]
+    },
+    "per_second": {
+      "probes": 2,
+      "service_plus_3s_gaps": {
+        "60": {
+          "keys": 72,
+          "pages": 6
+        },
+        "120": {
+          "keys": 131,
+          "pages": 10
+        },
+        "180": {
+          "keys": 174,
+          "pages": 14
+        }
+      },
+      "service_s": {
+        "60": {
+          "keys": 86,
+          "pages": 7
+        },
+        "120": {
+          "keys": 156,
+          "pages": 12
+        },
+        "180": {
+          "keys": 226,
+          "pages": 19
+        }
+      },
+      "steps": [
+        {
+          "elapsed_us": 4872342,
+          "keys": 2,
+          "page": 6,
+          "probe": false,
+          "step": 1,
+          "term": "163"
+        },
+        {
+          "elapsed_us": 11770160,
+          "keys": 14,
+          "page": 3,
+          "probe": false,
+          "step": 2,
+          "term": "校友"
+        },
+        {
+          "elapsed_us": 17961493,
+          "keys": 30,
+          "page": 4,
+          "probe": false,
+          "step": 3,
+          "term": "校友"
+        },
+        {
+          "elapsed_us": 25300760,
+          "keys": 51,
+          "page": 5,
+          "probe": false,
+          "step": 4,
+          "term": "校友"
+        },
+        {
+          "elapsed_us": 33764675,
+          "keys": 69,
+          "page": 6,
+          "probe": false,
+          "step": 5,
+          "term": "校友"
+        },
+        {
+          "elapsed_us": 41671489,
+          "keys": 72,
+          "page": 7,
+          "probe": false,
+          "step": 6,
+          "term": "163"
+        },
+        {
+          "elapsed_us": 48421037,
+          "keys": 86,
+          "page": 2,
+          "probe": false,
+          "step": 7,
+          "term": "免费空间"
+        },
+        {
+          "elapsed_us": 69475408,
+          "keys": 100,
+          "page": 2,
+          "probe": true,
+          "step": 8,
+          "term": "中学"
+        },
+        {
+          "elapsed_us": 77174208,
+          "keys": 116,
+          "page": 3,
+          "probe": false,
+          "step": 9,
+          "term": "免费空间"
+        },
+        {
+          "elapsed_us": 90534431,
+          "keys": 131,
+          "page": 4,
+          "probe": false,
+          "step": 10,
+          "term": "免费空间"
+        },
+        {
+          "elapsed_us": 98578114,
+          "keys": 146,
+          "page": 5,
+          "probe": false,
+          "step": 11,
+          "term": "免费空间"
+        },
+        {
+          "elapsed_us": 111001252,
+          "keys": 156,
+          "page": 2,
+          "probe": false,
+          "step": 12,
+          "term": "同学录"
+        },
+        {
+          "elapsed_us": 120156219,
+          "keys": 165,
+          "page": 8,
+          "probe": false,
+          "step": 13,
+          "term": "163"
+        },
+        {
+          "elapsed_us": 135734079,
+          "keys": 174,
+          "page": 3,
+          "probe": false,
+          "step": 14,
+          "term": "同学录"
+        },
+        {
+          "elapsed_us": 145842234,
+          "keys": 184,
+          "page": 3,
+          "probe": false,
+          "step": 15,
+          "term": "开发区"
+        },
+        {
+          "elapsed_us": 152524414,
+          "keys": 194,
+          "page": 9,
+          "probe": true,
+          "step": 16,
+          "term": "163"
+        },
+        {
+          "elapsed_us": 160633337,
+          "keys": 204,
+          "page": 4,
+          "probe": false,
+          "step": 17,
+          "term": "开发区"
+        },
+        {
+          "elapsed_us": 169658173,
+          "keys": 214,
+          "page": 5,
+          "probe": false,
+          "step": 18,
+          "term": "开发区"
+        },
+        {
+          "elapsed_us": 178157336,
+          "keys": 226,
+          "page": 6,
+          "probe": false,
+          "step": 19,
+          "term": "开发区"
+        },
+        {
+          "elapsed_us": 200358100,
+          "keys": 239,
+          "page": 3,
+          "probe": false,
+          "step": 20,
+          "term": "中学"
+        },
+        {
+          "elapsed_us": 214811682,
+          "keys": 254,
+          "page": 4,
+          "probe": false,
+          "step": 21,
+          "term": "同学录"
+        },
+        {
+          "elapsed_us": 227184214,
+          "keys": 273,
+          "page": 5,
+          "probe": false,
+          "step": 22,
+          "term": "同学录"
+        },
+        {
+          "elapsed_us": 247182108,
+          "keys": 285,
+          "page": 4,
+          "probe": false,
+          "step": 23,
+          "term": "中学"
+        },
+        {
+          "elapsed_us": 269220132,
+          "keys": 299,
+          "page": 5,
+          "probe": false,
+          "step": 24,
+          "term": "中学"
+        }
+      ]
+    }
+  }
+}

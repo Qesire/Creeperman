@@ -1,0 +1,75 @@
+{
+  "address_column": {
+    "diagnostics": {
+      "continued_marker": 2160,
+      "different_visible_copy": 2,
+      "missing_first_row_name": 4,
+      "shifted_column": 1,
+      "valid_with_first_row_name": 4157
+    },
+    "dispositions": {
+      "authority": 90,
+      "characters": 5,
+      "mismatched_copy": 2,
+      "scheme": 1,
+      "valid": 4160
+    },
+    "distinct_hosts": 1650,
+    "distinct_hosts_summed_over_tables": 1673,
+    "distinct_urls": 4144,
+    "explicit_www_and_base_pairs": 4,
+    "hosts_only_in_wrapped_markers": 365,
+    "hosts_with_first_row_name": 1647,
+    "invalid_authority_detail": {
+      "consecutive_dots": 1,
+      "numeric": 69,
+      "other": 5,
+      "single_label": 7,
+      "underscore": 8
+    },
+    "markers": 4258,
+    "tld_list_sha256": "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63",
+    "unknown_tld_hosts": 6,
+    "www_hosts": 980
+  },
+  "baseline_delta": null,
+  "comparison": {
+    "exact_urls_also_in_html": 867,
+    "field_only_hosts": 382,
+    "field_only_unknown_tld_hosts": 1,
+    "gross_host_count_change_percent": 29.717,
+    "html_only_hosts": 4,
+    "named_field_only_hosts": 380,
+    "shared_hosts": 1268
+  },
+  "edition_approval": null,
+  "edition_month": "1997-06",
+  "input": {
+    "bytes": 843652,
+    "sha256": "0ac63e387917606cd243c383541ab3f17467aacc01c7f8e574254ad63d851f97"
+  },
+  "net_eed": null,
+  "ordinary_html": {
+    "distinct_explicit_urls": 1164,
+    "distinct_hosts": 1272,
+    "kinds": {
+      "literal_www": 1347,
+      "text_url": 1357
+    },
+    "stats": {
+      "observations": 2704,
+      "records": 8223,
+      "rejected": 2813,
+      "source_links": 2706
+    }
+  },
+  "organizations": 42,
+  "per_site_capture_year_verified": false,
+  "schema": "d140.gao-directory-audit.v1",
+  "source": "GAO/GGD-97-86S",
+  "tables": 43,
+  "usual_reporting_months": [
+    "1996-11",
+    "1997-04"
+  ]
+}

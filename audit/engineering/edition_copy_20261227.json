@@ -1,0 +1,95 @@
+{
+  "approval": null,
+  "baseline_delta": null,
+  "combined": {
+    "examples_pages_42_to_45": 50,
+    "full_pdf_distinct": 154,
+    "portals_page_41": 20,
+    "sample": {
+      "all": {
+        "missed": 6,
+        "outside_reference": 2,
+        "target": 60,
+        "tp": 54
+      },
+      "hrblind.json": {
+        "missed": 3,
+        "outside_reference": 0,
+        "target": 20,
+        "tp": 17
+      },
+      "hrgold.json": {
+        "missed": 3,
+        "outside_reference": 2,
+        "target": 40,
+        "tp": 37
+      }
+    }
+  },
+  "hearing_to_copy": {
+    "87": 40,
+    "90": 43,
+    "91": 44,
+    "92": 45,
+    "93": 46
+  },
+  "input": {
+    "bytes": 1434931,
+    "sha256": "87409808f8461949acb005e5dae740baf6ef579eb4a0a62bdf1d07e8a291bbc4"
+  },
+  "layout": {
+    "examples_pages_42_to_45": 50,
+    "full_pdf_distinct": 154,
+    "portals_page_41": 20,
+    "sample": {
+      "all": {
+        "missed": 6,
+        "outside_reference": 2,
+        "target": 60,
+        "tp": 54
+      },
+      "hrblind.json": {
+        "missed": 3,
+        "outside_reference": 0,
+        "target": 20,
+        "tp": 17
+      },
+      "hrgold.json": {
+        "missed": 3,
+        "outside_reference": 2,
+        "target": 40,
+        "tp": 37
+      }
+    }
+  },
+  "layout_seconds": 0.5611,
+  "native": {
+    "examples_pages_42_to_45": 50,
+    "full_pdf_distinct": 137,
+    "portals_page_41": 16,
+    "sample": {
+      "all": {
+        "missed": 8,
+        "outside_reference": 2,
+        "target": 60,
+        "tp": 52
+      },
+      "hrblind.json": {
+        "missed": 5,
+        "outside_reference": 0,
+        "target": 20,
+        "tp": 15
+      },
+      "hrgold.json": {
+        "missed": 3,
+        "outside_reference": 2,
+        "target": 40,
+        "tp": 37
+      }
+    }
+  },
+  "native_seconds": 0.9661,
+  "net_eed": null,
+  "pages": 55,
+  "same_work": true
+}

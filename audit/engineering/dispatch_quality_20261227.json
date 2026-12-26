@@ -1,0 +1,167 @@
+{
+  "after": {
+    "accurate_prior": {
+      "before_activation": false,
+      "feedback_every": 8,
+      "issued": "000000010000000100000001",
+      "novel_per_task": [
+        32,
+        4
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 684,
+      "tasks": 24,
+      "total_rows": 768
+    },
+    "delayed": {
+      "before_activation": false,
+      "feedback_every": 8,
+      "issued": "000000011111111011111110",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 516,
+      "tasks": 24,
+      "total_rows": 768
+    },
+    "existing": {
+      "before_activation": true,
+      "feedback_every": 8,
+      "issued": "000000011111111011111110",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 516,
+      "tasks": 24,
+      "total_rows": 768
+    },
+    "frequent": {
+      "before_activation": false,
+      "feedback_every": 1,
+      "issued": "000000011111111011111110",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 516,
+      "tasks": 24,
+      "total_rows": 768
+    },
+    "longer": {
+      "before_activation": false,
+      "feedback_every": 8,
+      "issued": "0000000111111110111111101111111011111110111111101111111011111110",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 2048,
+      "outside_fixture_B": 1656,
+      "tasks": 64,
+      "total_rows": 2048
+    },
+    "static": {
+      "before_activation": false,
+      "feedback_every": 100,
+      "issued": "000000010000000100000001",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 180,
+      "tasks": 24,
+      "total_rows": 768
+    }
+  },
+  "baseline_version": "282e17a",
+  "before": {
+    "accurate_prior": {
+      "before_activation": false,
+      "feedback_every": 8,
+      "issued": "000000001111111100000000",
+      "novel_per_task": [
+        32,
+        4
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 544,
+      "tasks": 24,
+      "total_rows": 768
+    },
+    "delayed": {
+      "before_activation": false,
+      "feedback_every": 8,
+      "issued": "000000001111111111111111",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 544,
+      "tasks": 24,
+      "total_rows": 768
+    },
+    "existing": {
+      "before_activation": true,
+      "feedback_every": 8,
+      "issued": "000000000000000000000000",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 96,
+      "tasks": 24,
+      "total_rows": 768
+    },
+    "frequent": {
+      "before_activation": false,
+      "feedback_every": 1,
+      "issued": "001110101011010101001010",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 432,
+      "tasks": 24,
+      "total_rows": 768
+    },
+    "longer": {
+      "before_activation": false,
+      "feedback_every": 8,
+      "issued": "0000000011111111111111110000000011111111000000001111111100000000",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 2048,
+      "outside_fixture_B": 1152,
+      "tasks": 64,
+      "total_rows": 2048
+    },
+    "static": {
+      "before_activation": false,
+      "feedback_every": 100,
+      "issued": "000000000000000000000000",
+      "novel_per_task": [
+        4,
+        32
+      ],
+      "oracle": 768,
+      "outside_fixture_B": 96,
+      "tasks": 24,
+      "total_rows": 768
+    }
+  },
+  "data_kind": "synthetic_fixture",
+  "net_eed": null,
+  "production": false,
+  "schema": "d140.dispatch-quality.v1"
+}

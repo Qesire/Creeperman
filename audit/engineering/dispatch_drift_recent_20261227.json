@@ -1,0 +1,229 @@
+{
+  "schema": "d140.dispatch-drift.v1",
+  "production": false,
+  "data_kind": "synthetic_fixture",
+  "net_eed": null,
+  "arms": [
+    "geocities",
+    "pandora"
+  ],
+  "candidates_per_arm": [
+    24,
+    64
+  ],
+  "rows_per_task": 32,
+  "outside_fixture_B_per_task": {
+    "weak": 4,
+    "strong": 32
+  },
+  "refresh_every": 8,
+  "fair_every": 8,
+  "first_grant_index": 1,
+  "analytical_outside_B_after": {
+    "always_old": 256,
+    "oracle": 2048,
+    "old_except_every_eighth": 480
+  },
+  "trials": [
+    {
+      "old_best": 0,
+      "gap_seconds": 0,
+      "rotation_after": true,
+      "retained_reports": 24,
+      "issued_before": "000000010000000100000001",
+      "issued_after": "0000000111111110111111101111111011111110111111101111111011111110",
+      "outside_B_before": 684,
+      "outside_B_after": 1656,
+      "regret_after": 392,
+      "new_best_grants": 50,
+      "first_new_best": 8,
+      "first_new_best_ranked": 9,
+      "new_best_ranked_grants": 49,
+      "new_best_per_8": [
+        1,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7
+      ]
+    },
+    {
+      "old_best": 0,
+      "gap_seconds": 0,
+      "rotation_after": false,
+      "retained_reports": 24,
+      "issued_before": "000000010000000100000001",
+      "issued_after": "0000000000000000111111111111111111111111111111111111111111111111",
+      "outside_B_before": 684,
+      "outside_B_after": 1600,
+      "regret_after": 448,
+      "new_best_grants": 48,
+      "first_new_best": 17,
+      "first_new_best_ranked": 17,
+      "new_best_ranked_grants": 48,
+      "new_best_per_8": [
+        0,
+        0,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8
+      ]
+    },
+    {
+      "old_best": 0,
+      "gap_seconds": 86400,
+      "rotation_after": true,
+      "retained_reports": 0,
+      "issued_before": "000000010000000100000001",
+      "issued_after": "0000000111111110111111101111111011111110111111101111111011111110",
+      "outside_B_before": 684,
+      "outside_B_after": 1656,
+      "regret_after": 392,
+      "new_best_grants": 50,
+      "first_new_best": 8,
+      "first_new_best_ranked": 9,
+      "new_best_ranked_grants": 49,
+      "new_best_per_8": [
+        1,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7
+      ]
+    },
+    {
+      "old_best": 0,
+      "gap_seconds": 86400,
+      "rotation_after": false,
+      "retained_reports": 0,
+      "issued_before": "000000010000000100000001",
+      "issued_after": "0000000000000000000000000000000000000000000000000000000000000000",
+      "outside_B_before": 684,
+      "outside_B_after": 256,
+      "regret_after": 1792,
+      "new_best_grants": 0,
+      "first_new_best": null,
+      "first_new_best_ranked": null,
+      "new_best_ranked_grants": 0,
+      "new_best_per_8": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "old_best": 1,
+      "gap_seconds": 0,
+      "rotation_after": true,
+      "retained_reports": 24,
+      "issued_before": "000000011111111011111110",
+      "issued_after": "1111111000000001000000010000000100000001000000010000000100000001",
+      "outside_B_before": 516,
+      "outside_B_after": 1656,
+      "regret_after": 392,
+      "new_best_grants": 50,
+      "first_new_best": 8,
+      "first_new_best_ranked": 9,
+      "new_best_ranked_grants": 49,
+      "new_best_per_8": [
+        1,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7
+      ]
+    },
+    {
+      "old_best": 1,
+      "gap_seconds": 0,
+      "rotation_after": false,
+      "retained_reports": 24,
+      "issued_before": "000000011111111011111110",
+      "issued_after": "1111111100000000000000000000000000000000000000000000000000000000",
+      "outside_B_before": 516,
+      "outside_B_after": 1824,
+      "regret_after": 224,
+      "new_best_grants": 56,
+      "first_new_best": 9,
+      "first_new_best_ranked": 9,
+      "new_best_ranked_grants": 56,
+      "new_best_per_8": [
+        0,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8
+      ]
+    },
+    {
+      "old_best": 1,
+      "gap_seconds": 86400,
+      "rotation_after": true,
+      "retained_reports": 0,
+      "issued_before": "000000011111111011111110",
+      "issued_after": "0000000100000001000000010000000100000001000000010000000100000001",
+      "outside_B_before": 516,
+      "outside_B_after": 1824,
+      "regret_after": 224,
+      "new_best_grants": 56,
+      "first_new_best": 1,
+      "first_new_best_ranked": 1,
+      "new_best_ranked_grants": 56,
+      "new_best_per_8": [
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7
+      ]
+    },
+    {
+      "old_best": 1,
+      "gap_seconds": 86400,
+      "rotation_after": false,
+      "retained_reports": 0,
+      "issued_before": "000000011111111011111110",
+      "issued_after": "0000000000000000000000000000000000000000000000000000000000000000",
+      "outside_B_before": 516,
+      "outside_B_after": 2048,
+      "regret_after": 0,
+      "new_best_grants": 64,
+      "first_new_best": 1,
+      "first_new_best_ranked": 1,
+      "new_best_ranked_grants": 64,
+      "new_best_per_8": [
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8,
+        8
+      ]
+    }
+  ]
+}

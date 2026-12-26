@@ -1,0 +1,505 @@
+{
+  "agreement": 78,
+  "approval": null,
+  "comparison": {
+    "page_order": {
+      "budgets": {
+        "30": {
+          "agreement": 0,
+          "pages": 7,
+          "unique": 1
+        },
+        "60": {
+          "agreement": 0,
+          "pages": 12,
+          "unique": 2
+        },
+        "120": {
+          "agreement": 1,
+          "pages": 20,
+          "unique": 5
+        },
+        "180": {
+          "agreement": 14,
+          "pages": 30,
+          "unique": 46
+        }
+      },
+      "first_agreement_us": 115624480,
+      "first_hit_us": 5700316,
+      "order": [
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111
+      ]
+    },
+    "spread": {
+      "budgets": {
+        "30": {
+          "agreement": 0,
+          "pages": 6,
+          "unique": 3
+        },
+        "60": {
+          "agreement": 31,
+          "pages": 11,
+          "unique": 73
+        },
+        "120": {
+          "agreement": 63,
+          "pages": 23,
+          "unique": 136
+        },
+        "180": {
+          "agreement": 73,
+          "pages": 32,
+          "unique": 169
+        }
+      },
+      "first_agreement_us": 33429186,
+      "first_hit_us": 11220066,
+      "order": [
+        50,
+        111,
+        80,
+        79,
+        78,
+        81,
+        96,
+        95,
+        94,
+        93,
+        92,
+        91,
+        90,
+        97,
+        89,
+        98,
+        99,
+        88,
+        87,
+        64,
+        57,
+        71,
+        105,
+        53,
+        60,
+        67,
+        74,
+        73,
+        72,
+        75,
+        76,
+        77,
+        84,
+        83,
+        82,
+        85,
+        102,
+        108,
+        55,
+        62,
+        69,
+        68,
+        70,
+        51,
+        52,
+        54,
+        56,
+        58,
+        59,
+        61,
+        63,
+        65,
+        66,
+        86,
+        100,
+        101,
+        103,
+        104,
+        106,
+        107,
+        109,
+        110
+      ]
+    }
+  },
+  "initial_s": 1.76136,
+  "net_eed": null,
+  "pages": {
+    "50": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 1438257
+    },
+    "51": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 2173833
+    },
+    "52": {
+      "agreement": 0,
+      "hosts": 1,
+      "us": 2088226
+    },
+    "53": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 4089401
+    },
+    "54": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 4941222
+    },
+    "55": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 6262706
+    },
+    "56": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 4076470
+    },
+    "57": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 5892130
+    },
+    "58": {
+      "agreement": 0,
+      "hosts": 1,
+      "us": 6449670
+    },
+    "59": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 6164610
+    },
+    "60": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 8133887
+    },
+    "61": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 6983468
+    },
+    "62": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 5434774
+    },
+    "63": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 7534240
+    },
+    "64": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 6205296
+    },
+    "65": {
+      "agreement": 0,
+      "hosts": 2,
+      "us": 6395198
+    },
+    "66": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 9372566
+    },
+    "67": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 9027989
+    },
+    "68": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 7511995
+    },
+    "69": {
+      "agreement": 1,
+      "hosts": 1,
+      "us": 5448542
+    },
+    "70": {
+      "agreement": 1,
+      "hosts": 3,
+      "us": 5791835
+    },
+    "71": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 4858948
+    },
+    "72": {
+      "agreement": 0,
+      "hosts": 6,
+      "us": 6989734
+    },
+    "73": {
+      "agreement": 4,
+      "hosts": 10,
+      "us": 6720832
+    },
+    "74": {
+      "agreement": 2,
+      "hosts": 6,
+      "us": 6654471
+    },
+    "75": {
+      "agreement": 1,
+      "hosts": 1,
+      "us": 6480711
+    },
+    "76": {
+      "agreement": 2,
+      "hosts": 6,
+      "us": 7195315
+    },
+    "77": {
+      "agreement": 3,
+      "hosts": 8,
+      "us": 6815788
+    },
+    "78": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 2660215
+    },
+    "79": {
+      "agreement": 0,
+      "hosts": 2,
+      "us": 5291944
+    },
+    "80": {
+      "agreement": 0,
+      "hosts": 1,
+      "us": 7114072
+    },
+    "81": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 8240081
+    },
+    "82": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 6587686
+    },
+    "83": {
+      "agreement": 0,
+      "hosts": 2,
+      "us": 6343932
+    },
+    "84": {
+      "agreement": 2,
+      "hosts": 2,
+      "us": 4439269
+    },
+    "85": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 4408887
+    },
+    "86": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 3704454
+    },
+    "87": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 4665969
+    },
+    "88": {
+      "agreement": 12,
+      "hosts": 18,
+      "us": 5571348
+    },
+    "89": {
+      "agreement": 2,
+      "hosts": 5,
+      "us": 6202899
+    },
+    "90": {
+      "agreement": 4,
+      "hosts": 6,
+      "us": 6973778
+    },
+    "91": {
+      "agreement": 12,
+      "hosts": 23,
+      "us": 5373437
+    },
+    "92": {
+      "agreement": 14,
+      "hosts": 20,
+      "us": 5890872
+    },
+    "93": {
+      "agreement": 6,
+      "hosts": 14,
+      "us": 4143708
+    },
+    "94": {
+      "agreement": 5,
+      "hosts": 18,
+      "us": 4796431
+    },
+    "95": {
+      "agreement": 4,
+      "hosts": 12,
+      "us": 6980226
+    },
+    "96": {
+      "agreement": 4,
+      "hosts": 9,
+      "us": 6016880
+    },
+    "97": {
+      "agreement": 1,
+      "hosts": 6,
+      "us": 5043550
+    },
+    "98": {
+      "agreement": 4,
+      "hosts": 10,
+      "us": 5459214
+    },
+    "99": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 3222674
+    },
+    "100": {
+      "agreement": 1,
+      "hosts": 1,
+      "us": 4459201
+    },
+    "101": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 3710615
+    },
+    "102": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 3151124
+    },
+    "103": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 1398689
+    },
+    "104": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 1966325
+    },
+    "105": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 2158033
+    },
+    "106": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 2903051
+    },
+    "107": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 1869734
+    },
+    "108": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 2826542
+    },
+    "109": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 2510249
+    },
+    "110": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 3781597
+    },
+    "111": {
+      "agreement": 0,
+      "hosts": 0,
+      "us": 2667737
+    }
+  },
+  "production": false,
+  "sha256": "39fcfb7f655ff4510ae78e26f51691bb2f1f2eb3ad5cd87ae91709c80b897cda",
+  "total_us": 319666537,
+  "unique": 179,
+  "used_ocr": true
+}

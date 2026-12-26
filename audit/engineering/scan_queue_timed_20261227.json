@@ -1,0 +1,80 @@
+{
+  "budget_seconds": 120,
+  "comparison": {
+    "page_order": {
+      "agreement": 2,
+      "attempted_unfinished": [
+        73
+      ],
+      "completed": 23,
+      "elapsed_s": 119.468523,
+      "inventory_s": 1.664904,
+      "order": [
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72
+      ],
+      "unique": 13
+    },
+    "spread": {
+      "agreement": 63,
+      "attempted_unfinished": [
+        67
+      ],
+      "completed": 25,
+      "elapsed_s": 119.676801,
+      "inventory_s": 1.497255,
+      "order": [
+        50,
+        111,
+        80,
+        79,
+        78,
+        81,
+        96,
+        95,
+        94,
+        93,
+        92,
+        91,
+        90,
+        97,
+        89,
+        98,
+        99,
+        88,
+        87,
+        64,
+        57,
+        71,
+        105,
+        53,
+        60
+      ],
+      "unique": 136
+    }
+  },
+  "input_sha256": "39fcfb7f655ff4510ae78e26f51691bb2f1f2eb3ad5cd87ae91709c80b897cda",
+  "net_eed": null,
+  "production": false
+}

@@ -1,6 +1,6 @@
 # D140 按来源实绩调整任务顺序
 
-主控的 `Controller.feedback()` 在期刊反馈完成后调用 `report["pricing"] = source_price.tick(self)`。投影文件位于 `controller.status.parent / "source-price.sqlite"`。无需启动额外服务，也不需要访问原件、发起网络请求或改动 Worker。
+主控的 `Controller.feedback()` 在期刊反馈完成后调用 `report["pricing"] = source_price.tick(self)`。投影文件位于 `controller.status.parent / "source-price-v2.sqlite"`。旧投影留给回滚，新投影从已验证的回执重建。无需启动额外服务，也不需要访问原件、发起网络请求或改动 Worker。
 
 | `source_policy.mode` | 作用 |
 | --- | --- |
@@ -24,6 +24,16 @@
 | `series_annual` | 与期刊投影游标和锚点吻合的 `periodical-live.json` 已归因年度补证累计值，单独展示，不再叠加到评分 |
 
 `source_arms.evidence` 保存 `facts`、排除本组后的 `parent` 与 `service`。零值通常省略。评分使用有量纲的原始花费和实绩，结果 `strength` 仅用于排序。各活跃方向按 `portfolio.SHARES` 调节探索份额，网络任务按请求量计服务，本地任务每次至少计一份服务。此策略不会让冷却、资源或能力不符的任务提前获准。
+
+## 2026-12-27 的派发调整
+
+`rank` 模式下，每个 Worker 独立累计成功的非复用授权，第 8、16、24 …… 次优先检查等待最久的合格来源组。其他次数使用评分。领取失败、空查询、同一请求重放和复用原件不消耗轮次。队列顺序与计数随 Frontier 事务保存。资源、能力、冷却、供应方配额、同组优先级和未到期任务的限制继续生效。此处的轮次与出版方搜索窗口各自保存。
+
+带日期、B 外的反馈按每次合格筛查产量计算。记筛查数为 n，计数为 x，均含有限的同系列先验。原来每次的贡献近似 log(1+x)/n，持续等产量也会衰减。现在该项使用 n × log(1+r)，再按原尝试次数、可靠性、实测服务开销归一化。初始 r=x/n。当本组的合格回执超过 8 次，且有最近 8 次有效 CDX/CDXJ 观测时，r 取这 8 次产量之和加一份 x/n 再除以 9。小时桶仍保存实际成本、完整计数和已发布净 EED。
+
+近期样本按授权顺序保留，回填旧记录、重启和晚于新单到达的旧回执不能挤走更新样本。每组至多保留 8 行轻量计数，超窗数据按批清理。核查 `facts.recent_screened` 和 `facts.recent_dated_novel` 可对照近期表现。未取回 B 结果和合格的零收益有不同含义。
+
+每次反馈按主键扫描至多 1024 个已发布任务，每轮最多复核 64 个缺失索引或印刷目录任务。只迁移仍属于旧组且状态为 READY 的旧分类，写锁繁忙时留待后续重试。检查 `slots.scanned`、`slots.installed` 和可选的 `slots.deferred`，区分暂时未索引与确实无可领取任务。[搜索实测、收益反转与局限](D140_OCR_DISPATCH_20261227.md)列出基线、负例和复算方法。
 
 ## 增量与一致性
 

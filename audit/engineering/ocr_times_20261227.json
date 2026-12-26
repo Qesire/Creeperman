@@ -1,0 +1,180 @@
+{
+  "ERIC": [
+    {
+      "adaptive": {
+        "passes": {
+          "11": 4,
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 17.8776
+      },
+      "auto": {
+        "passes": {
+          "11": 4,
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 15.4336
+      },
+      "single": {
+        "passes": {
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 7.9276
+      }
+    },
+    {
+      "adaptive": {
+        "passes": {
+          "11": 4,
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 17.099
+      },
+      "auto": {
+        "passes": {
+          "11": 4,
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 17.3575
+      },
+      "single": {
+        "passes": {
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 8.7146
+      }
+    },
+    {
+      "adaptive": {
+        "passes": {
+          "11": 4,
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 15.3924
+      },
+      "auto": {
+        "passes": {
+          "11": 4,
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 13.8606
+      },
+      "single": {
+        "passes": {
+          "3": 4
+        },
+        "repeated_margin_only": 3,
+        "seconds": 8.2115
+      }
+    }
+  ],
+  "GovInfo": [
+    {
+      "adaptive_2800": {
+        "passes": {
+          "11": 5,
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 39.4806
+      },
+      "auto": {
+        "passes": {
+          "11": 5,
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 50.0363
+      },
+      "lines": {
+        "passes": {
+          "3": 5,
+          "6": 4
+        },
+        "repeated_margin_only": 0,
+        "seconds": 28.2412
+      },
+      "single": {
+        "passes": {
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 25.9423
+      }
+    },
+    {
+      "adaptive_2800": {
+        "passes": {
+          "11": 5,
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 35.4537
+      },
+      "auto": {
+        "passes": {
+          "11": 5,
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 47.7988
+      },
+      "lines": {
+        "passes": {
+          "3": 5,
+          "6": 4
+        },
+        "repeated_margin_only": 0,
+        "seconds": 25.9681
+      },
+      "single": {
+        "passes": {
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 27.3812
+      }
+    },
+    {
+      "adaptive_2800": {
+        "passes": {
+          "11": 5,
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 52.4467
+      },
+      "auto": {
+        "passes": {
+          "11": 5,
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 44.4097
+      },
+      "lines": {
+        "passes": {
+          "3": 5,
+          "6": 4
+        },
+        "repeated_margin_only": 0,
+        "seconds": 25.3665
+      },
+      "single": {
+        "passes": {
+          "3": 5
+        },
+        "repeated_margin_only": 0,
+        "seconds": 23.3841
+      }
+    }
+  ]
+}
