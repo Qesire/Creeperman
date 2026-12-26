@@ -81,6 +81,34 @@ def test_receiver_uses_authenticated_rpc_owner_then_replays_same_request_after_l
         assert len(c.inbox.ready(4)) == 2
 
 
+def test_receiver_counts_durable_progress_across_lost_ack_reply(tmp_path, monkeypatch):
+    with service(tmp_path) as (c, f):
+        c.status = tmp_path
+        c.fence = lambda: None
+        stop = threading.Event()
+        client = c.frontier().client
+        original = client.ack_batch
+        requests = []
+
+        def lost_once(consumer, body):
+            requests.append(wire(body))
+            answer = original(consumer, body)
+            if len(requests) == 1:
+                raise ConnectionResetError()
+            busy = decode((tmp_path/"receiver.json").read_bytes())
+            assert busy["state"] == "busy" and busy["total"] == 2 and busy["acked_total"] == 0
+            stop.set()
+            return answer
+
+        monkeypatch.setattr(client, "ack_batch", lost_once)
+        c.run("receiver", stop)
+        status = decode((tmp_path/"receiver.json").read_bytes())
+        assert len(requests) == 2 and requests[0] == requests[1]
+        assert status["state"] == "received" and status["frames"] == 0
+        assert status["acked"] == status["acked_total"] == status["total"] == 2
+        assert c.run("receiver", threading.Event(), once=True)["acked_total"] == 0
+
+
 def test_bad_pin_wrong_token_and_uncommitted_ack_never_advance_the_receiver(tmp_path, monkeypatch):
     with service(tmp_path) as (c, f):
         client = c.frontier().client

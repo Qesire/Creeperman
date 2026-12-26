@@ -75,6 +75,50 @@ def test_controller_config_is_authoritative_and_service_errors_are_aggregate_onl
         operations.health(Node(path))
 
 
+def test_health_separates_supply_waits_and_does_not_promote_due_tasks(tmp_path):
+    c, _, _, f = setup_controller(tmp_path)
+    now = f.now
+    f.enqueue(name="later", not_before=now+60)
+    f.enqueue(name="due", not_before=now+1)
+    ids = [f.enqueue(name="retry"+str(i), not_before=now+i) for i in (1, 60)]
+    f.central.claim_batch("w", f.claim(limit=0, telemetry={"phase":"outbox_pressure"}))
+    (c.spool/"ready"/"producer"/"NEVER-PUBLISH").mkdir(parents=True)
+    (c.spool/"registered").mkdir()
+    with database(f.central.path, write=True) as db:
+        db.execute("UPDATE tasks SET state='DEFERRED' WHERE task_id IN (?,?)", ids)
+        db.execute("UPDATE providers SET next_epoch=?", (now+60,))
+        db.executemany("INSERT INTO supply_files(name,state) VALUES(?,?)", [
+            ("NEVER-PUBLISH", "QUARANTINED"), ("next", "PENDING"), ("old", "DONE")])
+        db.execute("INSERT INTO worker_status(node,seen,phase,reserve,usable) VALUES(?,?,?,?,?)",
+                   ("peer", now-700, "busy", 0, 1))
+    report = operations.health(c.node, now=now+1)
+    assert b"NEVER-PUBLISH" not in wire(report)
+    assert report["frontier"]["ready"] == report["frontier"]["ready_waiting"] == 1
+    assert report["deposits"] == dict(bound=True, ready=dict(status="ok", count=1),
+                                      registered=dict(status="ok", count=0))
+    assert report["frontier"]["deferred_due"] == report["frontier"]["deferred_waiting"] == 1
+    schedule = report["scheduling"]
+    assert schedule["workers"]["recent"] == schedule["workers"]["outbox_pressure"] == 1
+    assert schedule["pending_files"] == schedule["quarantined_files"] == 1
+    assert schedule["providers_waiting"] == 1
+    later = operations.health(c.node, now=now+601)
+    assert later["frontier"]["deferred_due"] == 2
+    assert later["scheduling"]["workers"]["recent"] == later["scheduling"]["providers_waiting"] == 0
+    with portal.readonly(f.central.path) as db:
+        assert db.execute("SELECT count(*) FROM tasks WHERE state='DEFERRED'").fetchone()[0] == 2
+    c.node.values["controller"]["deposits"] = "unbound"
+    assert operations.health(c.node)["deposits"] == dict(bound=False)
+    assert not (tmp_path/"unbound").exists()
+
+
+def test_deposit_backlog_is_bounded_and_reports_missing_directories(tmp_path):
+    assert operations._deposit_backlog(tmp_path/"missing") == dict(status="missing")
+    for i in range(6):
+        (tmp_path/"node"/str(i)).mkdir(parents=True)
+    assert operations._deposit_backlog(tmp_path, grouped=True, limit=4) == dict(status="truncated", count=3)
+    assert operations._deposit_backlog(tmp_path, grouped=True, limit=7) == dict(status="ok", count=6)
+
+
 def test_feedback_without_optional_annual_lane_and_partial_progress(tmp_path, monkeypatch):
     c, _, _, _ = setup_controller(tmp_path)
     report = c.run("feedback", threading.Event(), once=True)
@@ -84,7 +128,7 @@ def test_feedback_without_optional_annual_lane_and_partial_progress(tmp_path, mo
     results = iter([dict(deposits=2,frames=1,acked=1,errors=[{}]),
                     dict(deposits=0,frames=0,acked=1,errors=[]),
                     dict(deposits=1,frames=0,acked=0,errors=[{}])])
-    monkeypatch.setattr(cloud.direct, "absorb", lambda *args: next(results))
+    monkeypatch.setattr(cloud.direct, "absorb", lambda *args, **kwargs: next(results))
     assert [c.receiver()["state"] for _ in range(3)] == ["partial","received","error"]
 
 

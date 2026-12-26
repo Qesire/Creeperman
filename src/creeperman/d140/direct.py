@@ -221,18 +221,20 @@ class Intake:
                 failure = failure or exc
         with self._reports[actor]:
             for folder in successful:
-                folder.rename(self.queue / folder.name)
-                self._dirty[actor] = True
-        if failure:
-            # The failed deposit stays in ready. No claim may cross this
-            # barrier, even if the other reports committed successfully.
-            raise failure
+                try:
+                    folder.rename(self.queue / folder.name)
+                    self._dirty[actor] = True
+                except OSError as exc:
+                    # Already committed. Replay this same report from ready
+                    # if its directory cannot move yet.
+                    failure = failure or exc
+        return failure
 
     def account(self, actor, *, through=None):
         """Drain a finite snapshot. An explicit call always scans durable state."""
         if actor not in self.nodes:
             return 0
-        count = 0
+        failure = None
         with self._drains[actor]:
             with self._reports[actor]:
                 if through is not None and self._accounted[actor] >= through:
@@ -242,17 +244,20 @@ class Intake:
             width = min(self.frontier.limits.connections, self.frontier.limits.window)
             try:
                 for start in range(0, len(folders), width):
-                    page = folders[start:start+width]
-                    self._register_page(actor, page)
-                    count += len(page)
+                    error = self._register_page(actor, folders[start:start+width])
+                    failure = failure or error
             finally:
                 if self._dirty[actor]:
                     sync_dir(self.queue)
                     sync_dir(self._pending[actor])
                     self._dirty[actor] = False
+            # Later independent reports can reach the Inbox, but a claim
+            # cannot cross the barrier until the whole snapshot is durable.
+            if failure:
+                raise failure
             with self._reports[actor]:
                 self._accounted[actor] = high
-        return count
+        return len(folders)
 
     def _reporter(self):
         while not self._stop.is_set():
@@ -414,7 +419,7 @@ def _registered(queue, inbox, limit):
     return [queue / name for _, name in page[:limit]], bool(row), next_scan
 
 
-def absorb(frontier, root, inbox, *, limit=64):
+def absorb(frontier, root, inbox, *, limit=64, progress=None):
     """Only run locally, never in a request handler. The worker need not be online."""
     from ..locking import CollectorBusy
 
@@ -450,9 +455,12 @@ def absorb(frontier, root, inbox, *, limit=64):
                         break
             if not page:
                 break
-            received += _retire(inbox, page, done, errors)
+            retired = _retire(inbox, page, done, errors)
             sync_dir(done)
             sync_dir(queue)
+            received += retired
+            if progress is not None:
+                progress["frames"] += retired
         # Keep normal FIFO delivery free of extra write transactions.
         if scanning or (errors and next_scan):
             with database(inbox.path, write=True) as db:
@@ -462,4 +470,6 @@ def absorb(frontier, root, inbox, *, limit=64):
                     db.execute("DELETE FROM deposit_scan")
         while n := inbox._ack(frontier):
             acked += n
+            if progress is not None:
+                progress["acked"] += n
     return dict(deposits=len(paths), frames=received, acked=acked, errors=errors)

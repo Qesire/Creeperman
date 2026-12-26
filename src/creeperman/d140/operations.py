@@ -151,7 +151,7 @@ def heartbeat(reports, role, now):
         status = "future" if age < 0 else "stale" if age >= (900 if role == "feedback" else 180) else state
         result = dict(at=stamp, state=state, status=status,
                       ok=status in ("idle","received","consumed","published","rendered","projected","checking"))
-        for key in ("total", "acked", "frames", "batches", "awaiting_report"):
+        for key in ("total", "acked_total", "acked", "frames", "batches", "awaiting_report"):
             value = record.get(key)
             if type(value) is int and value >= 0:
                 result[key] = value
@@ -168,6 +168,55 @@ def heartbeat(reports, role, now):
         return dict(ok=False, status="invalid")
 
 
+def _scheduling(db, cfg, now):
+    """Describe observations, not an estimate of how many tasks can be leased.
+
+    Ignore historical DONE files, processed attempts and receipt payloads.
+    A fresh worker report can come from a paused or draining worker too.
+    """
+    span = seconds((cfg.get("discovery") or {}).get("online_s", 600))
+    phases = dict(db.execute("""SELECT phase,count(*) FROM worker_status
+                              WHERE seen BETWEEN ? AND ? GROUP BY phase""", (now-span, now)))
+    workers = {key: phases.get(key, 0) for key in
+               ("idle", "busy", "reported", "paused", "memory_pressure", "outbox_pressure")}
+    workers.update(window_s=span, recent=sum(phases.values()))
+    waiting = dict(db.execute("""SELECT state,count(*) FROM supply_files
+                               WHERE state IN ('PENDING','QUARANTINED') GROUP BY state"""))
+    providers = db.execute("""SELECT count(*),count(*) FILTER (WHERE busy_until>? OR next_epoch>?)
+                              FROM providers""", (now, now)).fetchone()
+    return dict(workers=workers, pending_files=waiting.get("PENDING", 0),
+                quarantined_files=waiting.get("QUARANTINED", 0),
+                providers=providers[0], providers_waiting=providers[1])
+
+
+def _deposit_backlog(path, *, grouped=False, limit=512):
+    """Count report directories without reading their payloads or disclosing producer IDs."""
+    seen = count = 0
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                if seen >= limit:
+                    return dict(status="truncated", count=count)
+                seen += 1
+                if not entry.is_dir(follow_symlinks=False):
+                    return dict(status="invalid")
+                if grouped:
+                    page = _deposit_backlog(entry.path, limit=limit-seen)
+                    if "count" not in page:
+                        return page
+                    count += page["count"]
+                    seen += page["count"]
+                    if page["status"] == "truncated":
+                        return dict(status="truncated", count=count)
+                else:
+                    count += 1
+    except FileNotFoundError:
+        return dict(status="missing")
+    except OSError:
+        return dict(status="unavailable")
+    return dict(status="ok", count=count)
+
+
 def health(node, *, now=None):
     """Read an existing controller's journals without opening a writer, migrating or contacting peers."""
     from .cli import Node
@@ -182,12 +231,21 @@ def health(node, *, now=None):
             and front.values["frontier"]["consumer_id"] == consumer, "wrong Frontier configuration")
     with portal.readonly(front.root / "frontier.sqlite") as db:
         require(portal.decode_identity(db) == [node.kind, consumer], "wrong Frontier identity")
-        network = dict(ready=db.execute("SELECT count(*) FROM tasks WHERE state='READY'").fetchone()[0],
+        network = dict(ready=db.execute("SELECT count(*) FROM tasks WHERE state='READY' AND not_before<=?",
+                                        (now,)).fetchone()[0],
+                       ready_waiting=db.execute("SELECT count(*) FROM tasks WHERE state='READY' AND not_before>?",
+                                                (now,)).fetchone()[0],
+                       blocked=db.execute("SELECT count(*) FROM tasks WHERE state='BLOCKED'").fetchone()[0],
+                       deferred_due=db.execute("SELECT count(*) FROM tasks WHERE state='DEFERRED' AND not_before<=?",
+                                               (now,)).fetchone()[0],
+                       deferred_waiting=db.execute("SELECT count(*) FROM tasks WHERE state='DEFERRED' AND not_before>?",
+                                                   (now,)).fetchone()[0],
                        leased=db.execute("SELECT count(*) FROM tasks WHERE state='LEASED' AND lease_until>?",
                                          (now,)).fetchone()[0],
                        expired=db.execute("SELECT count(*) FROM tasks WHERE state='LEASED' AND lease_until<=?",
                                           (now,)).fetchone()[0],
                        pending=db.execute("SELECT count(*) FROM batches WHERE state='PENDING' AND lost IS NULL").fetchone()[0])
+        schedule = _scheduling(db, front.values["frontier"], now)
         sample, _ = portal.sample(db, 512, now=now)
     with portal.readonly(node.root / "inbox.sqlite") as db:
         identity = db.execute("SELECT value FROM identity WHERE name='inbox-v1'").fetchone()
@@ -197,8 +255,16 @@ def health(node, *, now=None):
         local["open_round"] = bool(db.execute("SELECT 1 FROM settlement_round").fetchone())
     services = {role: heartbeat(reports, role, time.time() if live else now)
                 for role in ("receiver", "writer", "feedback", "dashboard")}
+    spool = node.path(cfg["deposits"])
+    intake = front.values.get("direct")
+    bound = bool(intake and front.path(intake["root"]) == spool)
+    deposits = dict(bound=bound)
+    if bound:
+        deposits.update(ready=_deposit_backlog(spool / "ready", grouped=True),
+                        registered=_deposit_backlog(spool / "registered"))
     return dict(schema="d140.health.v1", at=now, data_kind=node.kind, frontier=network,
-                inbox=local, services=services, recent=sample["totals"], sample_limit=sample["limit"])
+                scheduling=schedule, deposits=deposits, inbox=local, services=services, recent=sample["totals"],
+                sample_limit=sample["limit"])
 
 
 def period(root, at, *, followup=None, target=300000, cache=None, stage=None):

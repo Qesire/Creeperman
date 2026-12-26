@@ -139,6 +139,8 @@ def doctor(inbox, baseline, meta):
 
 
 class Controller:
+    _receiver_progress = None
+
     def __init__(self, config):
         self.node = Node(config)
         self.cfg = self.node.values["controller"]
@@ -180,7 +182,7 @@ class Controller:
         return self.control
 
     def receiver(self):
-        result = direct.absorb(self.frontier(), self.spool, self.inbox)
+        result = direct.absorb(self.frontier(), self.spool, self.inbox, progress=self._receiver_progress)
         progressed = result["frames"] or result["acked"]
         if result["errors"]:
             state = "partial" if progressed else "error"
@@ -288,6 +290,11 @@ class Controller:
         total = 0
         with collector_lock(self.root / ("service-" + role)), ExitStack() as stack:
             self.fence()
+            if role == "receiver":
+                # One run may have registered a page before a later ACK
+                # lost its reply. Preserve completed pages over busy retries.
+                self._receiver_progress = dict(frames=0, acked=0)
+                stack.callback(setattr, self, "_receiver_progress", None)
             if role == "writer":
                 stack.callback(setattr, self, "review_pool", None)
                 self.review_pool = stack.enter_context(closing(local.ReviewPool()))
@@ -336,7 +343,11 @@ class Controller:
                                   retry_after_s=tick if busy else max(tick, e.delay or 0))
                 now = time.time()
                 state = result["state"]
-                total += result.get("frames", 0) + result.get("batches", 0)
+                if role == "receiver":
+                    total = self._receiver_progress["frames"]
+                    result["acked_total"] = self._receiver_progress["acked"]
+                else:
+                    total += result.get("frames", 0) + result.get("batches", 0)
                 if (once or state != last or state not in ("idle", "checking", "projected", "cooldown", "busy")
                         or now - written >= (10 if role in ("annual", "annualplan") else 30)):
                     result.update(at=now, duration=time.monotonic()-start, total=total,
