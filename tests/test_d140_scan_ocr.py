@@ -198,3 +198,40 @@ def test_actual_render_native_skip_and_tesseract(tmp_path):
     page, = so.scan(path, pages=[1], mode="always", layout="both", **args)["pages"]
     assert len(page["passes"]) == 2 and page["image"]["size_px"][-1] == 2800
     assert "www.example.org" in page["ocr_hosts"]
+
+
+def test_damaged_scheme_requires_whole_observed_host():
+    labels = so.ocr.load_labels()[1]
+    for raw in ("hutp://guide.example.org", "hitps:/ /guide.example.org"):
+        hit, = so._mentions(raw+"/article", labels)
+        assert hit == (0, len(raw), raw, "guide.example.org", None, "damaged-scheme-v1")
+    for invalid in ("htp://x.org@host.com", "hup://x.org . uk", "hup://bad..org/",
+                    "x@hup://x.org", "hup://x.org:pass@host.com", "hup://x.orgjunk",
+                    "hup://x.org中", "hup://x.org\n.uk", "hup://x.org_bad"):
+        assert not list(so._mentions(invalid, labels))
+    assert len(list(so._mentions("hup://www.example.org/a", labels))) == 1
+
+
+def test_second_read_remaps_boxes_to_original_and_rejects_cross_row(tmp_path, monkeypatch):
+    from creeperman.d140 import scan_lines
+    path, args = original(tmp_path)
+    calls = mock_tools(monkeypatch, first=tsv(["hup://guide.org"]), second=tsv(["www.test.org", "www.b.org"]))
+    mapping = [dict(source_box=[30, 10, 70, 30], target_box=[60, 100, 140, 140])]
+    def packed(image, size, lines):
+        assert size == (900, 1200) and len(list(lines)) == 1
+        return image, size, mapping
+    pytest.importorskip("PIL")
+    monkeypatch.setattr(scan_lines, "prepare", packed)
+    page, = so.scan(path, pages=[1], layout="lines", **args)["pages"]
+    assert [p["psm"] for p in page["passes"]] == [3, 6]
+    assert page["passes"][1]["mappings"] == mapping
+    assert page["render_edge"] == 3300 and page["ocr_hosts"] == ["guide.org", "www.test.org"]
+    rec = page["candidates"][1]["record"]
+    assert rec["ocr"]["box_xyxy"] == [35, 10, 67, 20]
+    assert rec["ocr"]["packed_box_xyxy"] == [70, 100, 134, 120]
+    assert rec["ocr"]["packed_sha256"] == page["passes"][1]["image_sha256"]
+    assert rec["pdf_page"] == page["image"] and not rec["year_evidence_for_target"]
+    assert any("-c" in c and "@" in c[-2] for c in calls)
+    monkeypatch.setattr(scan_lines, "prepare", lambda *a: None)
+    page, = so.scan(path, pages=[1], layout="lines", edge=2050, **args)["pages"]
+    assert page["render_edge"] == 2050 and len(page["passes"]) == 1

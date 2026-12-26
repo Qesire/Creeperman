@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import time
 
+from ..core import host
 from ..source_network import public_url
 from ..source_review import directory_entry_selector
 from ..source_text import literal_rows
@@ -28,6 +29,10 @@ SCHEMA = "d140.pdf-scan-ocr.v1"
 MAX_PAGES = 32
 MAX_CANDIDATES = 4096
 MAX_LINE = 8192
+_DAMAGED_SCHEME = re.compile(
+    r"(?:^|(?<=[\s(]))(?:h[ieu]tp|h[ut]p)s?:/ */ *([a-z0-9.-]{1,253})(?=[/?#]|$|\s(?!\s*[.@:]))",
+    re.I | re.ASCII,
+)
 
 
 def _sha(data):
@@ -63,6 +68,7 @@ def _run(args, deadline, *, limit, image=None, version=False):
         raise TimeoutError("OCR deadline")
     # Never buffer arbitrary Poppler diagnostics or unbounded OCR output in RAM.
     # On Linux limit address space and file writes in the child, without preexec_fn.
+    helper = Path(args[0]).name
     if launcher := shutil.which("prlimit"):
         args = [launcher, "--as=" + str(1024*MIB), "--fsize=" + str(limit), "--", *args]
     with tempfile.TemporaryFile() as out:
@@ -73,7 +79,7 @@ def _run(args, deadline, *, limit, image=None, version=False):
                                      env=dict(os.environ, LC_ALL="C", OMP_THREAD_LIMIT="1"))
         except subprocess.TimeoutExpired as exc:
             raise TimeoutError("OCR deadline") from exc
-        require(outcome.returncode == 0, "PDF helper failed")
+        require(outcome.returncode == 0, f"{helper} failed with status {outcome.returncode}")
         require(out.tell() <= limit, "oversize PDF helper response")
         out.seek(0)
         return out.read(limit + 1)
@@ -104,6 +110,17 @@ def _mentions(line, labels):
             if any(i < b and j > a for i, j in starts.items()):
                 continue
         matches.append((start, end, item["raw_reference"], item["hostname"], item["original_url"], None))
+    # A misread protocol can hide an intact non-www authority. Keep the
+    # original spelling, never invent a scheme, suffix, dot or label.
+    for token in _DAMAGED_SCHEME.finditer(line):
+        if any(start < token.end() and end > token.start() for start, end, *_ in matches):
+            continue
+        try:
+            name = host(token[1])
+        except ValueError:
+            continue
+        if name.rsplit(".", 1)[-1].encode("ascii") in labels:
+            matches.append((token.start(), token.end(), token[0], name, None, "damaged-scheme-v1"))
     yield from sorted(matches)
 
 
@@ -204,6 +221,11 @@ def _page(source, ref, source_url, n, deadline, labels, mode, edge, language, re
                                      version=True).decode().splitlines()[0]
         engines["pdftoppm"] = _run(["pdftoppm", "-v"], deadline, limit=65536,
                                     version=True).decode().splitlines()[0]
+    # Avoid throwing away thin strokes on letter-size 300 dpi facsimiles.
+    # Keep the cheaper pass on damaged but partially readable text layers.
+    if edge is None:
+        edge = 3300 if basis in ("native_empty", "native_no_targets", "native_unreadable") else 2800
+    info["render_edge"] = edge
     image = _run(["pdftoppm", "-gray", "-scale-to", str(edge), "-f", str(n), "-l", str(n),
                   "-singlefile", source], deadline, limit=edge*edge+128)
     header = re.match(rb"P5\s+(\d+)\s+(\d+)\s+255\s", image)
@@ -213,11 +235,33 @@ def _page(source, ref, source_url, n, deadline, labels, mode, edge, language, re
     binding = dict(container_input=ref, container_source_url=source_url, page_number=n, page_index=n-1,
                    image_sha256=_sha(image), size_px=[w, h])
     info["image"] = binding
-    for psm in (3, 11):
-        tsv = _run(["tesseract", "stdin", "stdout", "-l", language, "--psm", str(psm), "tsv"],
+    size = (w, h)
+    for psm in ((3, 6) if layout == "lines" else (3, 11)):
+        flags = []
+        audit = dict(psm=psm)
+        if psm == 6:
+            from . import scan_lines
+            packed = scan_lines.prepare(image, size, _lines(tsv, *size))
+            if packed is None:
+                break
+            import PIL
+            engines["pillow"] = PIL.__version__
+            image, size, mappings = packed
+            alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./:~_-@"
+            flags = ["-c", "tessedit_char_whitelist="+alphabet]
+            audit.update(layout="url-lines-v1", image_sha256=_sha(image), size_px=list(size),
+                         mappings=mappings, alphabet=alphabet)
+        tsv = _run(["tesseract", "stdin", "stdout", "-l", language, "--psm", str(psm), *flags, "tsv"],
                    deadline, image=image, limit=4*MIB)
-        info["passes"].append(dict(psm=psm, tsv_sha256=_sha(tsv)))
-        for entry in _candidates(tsv, (w, h), labels, binding, psm):
+        info["passes"].append(dict(audit, tsv_sha256=_sha(tsv)))
+        for entry in _candidates(tsv, size, labels, binding, psm):
+            if psm == 6:
+                witness = entry["record"]["ocr"]
+                src_box = scan_lines.remap(witness["box_xyxy"], mappings)
+                if src_box is None:
+                    continue
+                witness.update(packed_box_xyxy=witness["box_xyxy"], box_xyxy=src_box,
+                               packed_sha256=audit["image_sha256"])
             require(len(info["candidates"]) < remaining, "OCR candidate limit")
             info["candidates"].append(entry)
             name = entry["record"]["hostname"]
@@ -256,14 +300,15 @@ def _margin_hints(pages):
             entry["repeated_margin"] = key[0]
 
 
-def scan(path, *, pages, input_sha256, source_url, mode="auto", language="eng", edge=2800, timeout=90,
+def scan(path, *, pages, input_sha256, source_url, mode="auto", language="eng", edge=None, timeout=90,
          layout="adaptive"):
     """Read only explicitly selected pages. Timeout is shared by the whole batch."""
     deadline = time.monotonic() + integer(timeout, 1, 600)
     require(mode in ("auto", "always") and re.fullmatch(r"[a-zA-Z0-9_]{1,32}(?:\+[a-zA-Z0-9_]{1,32}){0,2}",
                                                          language), "invalid OCR mode or language")
-    require(layout in ("adaptive", "both", "single"), "invalid layout")
-    integer(edge, 800, 4096)
+    require(layout in ("adaptive", "both", "single", "lines"), "invalid layout")
+    if edge is not None:
+        integer(edge, 800, 4096)
     require(isinstance(pages, (list, tuple)) and 1 <= len(pages) <= MAX_PAGES, "select 1 to 32 PDF pages")
     selected = [integer(n, 1, 100000) for n in pages]
     require(len(set(selected)) == len(selected), "duplicate PDF page")
@@ -308,11 +353,11 @@ def main(argv=None):
     choice.add_argument("--gaps", type=Path, help="original PDF parser result JSONL")
     parser.add_argument("--gap-after", type=int, help="resume after this physical page number")
     parser.add_argument("--gap-limit", type=int, help="number of rejected pages in this batch (max 32)")
-    parser.add_argument("--layout", choices=("adaptive", "both", "single"), default="adaptive")
+    parser.add_argument("--layout", choices=("adaptive", "both", "single", "lines"), default="adaptive")
     parser.add_argument("--language", default="eng")
-    parser.add_argument("--edge", type=int, default=2800)
+    parser.add_argument("--edge", type=int, help="override automatic longest edge (800 to 4096 pixels)")
     parser.add_argument("--timeout", type=int, default=90)
-    parser.add_argument("--mode", choices=("auto", "always"), default="auto")
+    parser.add_argument("--mode", choices=("auto", "always"), help="default always for --gaps, auto for --pages")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     ref = dict(bytes=args.source.stat().st_size, sha256=digest(args.sha256))
@@ -331,7 +376,8 @@ def main(argv=None):
     elif args.gap_after is not None or args.gap_limit is not None:
         parser.error("pagination requires --gaps")
     result = scan(args.source, pages=pages, input_sha256=args.sha256, source_url=args.source_url,
-                  mode=args.mode, language=args.language, edge=args.edge, timeout=args.timeout, layout=args.layout)
+                  mode=args.mode or ("always" if cursor else "auto"), language=args.language,
+                  edge=args.edge, timeout=args.timeout, layout=args.layout)
     if cursor:
         result["gaps"] = cursor
     save(args.out, result)

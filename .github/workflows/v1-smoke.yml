@@ -41,7 +41,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -e ".[test,archive,source,parquet,media,transfer,linear]"
+      - run: python -m pip install -e ".[test,archive,source,parquet,media,transfer,linear,scan]"
       - run: python -c "import re2; from creeperman.parser_factory import text_rules; assert text_rules._linear is re2"
       - run: python -m pytest -q --durations=30 tests --ignore=tests/test_temporal.py
         env:
