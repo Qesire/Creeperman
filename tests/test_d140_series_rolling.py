@@ -97,6 +97,26 @@ def test_incremental_random_history_matches_all_outputs_and_heap_ties():
         _verify(db)
 
 
+@contextmanager
+def _vm_budget(db, limit):
+    # A cached SQLite statement can start partway through a progress
+    # interval after the initial rebuild. Count from this point and charge
+    # all statements together, including the retry, triggers and windows.
+    steps = 0
+
+    def count():
+        nonlocal steps
+        steps += 1
+        return steps >= limit
+
+    db.set_progress_handler(count, 1)
+    try:
+        yield
+    finally:
+        db.set_progress_handler(None, 0)
+    assert 0 < steps < limit
+
+
 def test_idle_rollup_reads_only_cached_statistics_and_the_two_windows():
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory = sqlite3.Row
@@ -110,11 +130,10 @@ def test_idle_rollup_reads_only_cached_statistics_and_the_two_windows():
         roll.sync(db)
         # Fewer VM operations than one step per historical trial. Include
         # an appended retry to catch accidental O(n) dirty-edition scans.
-        db.set_progress_handler(lambda: 1, 12000)
-        _trial(db, "retry", "16000", "16000", 10000, 0, "weekly", .5, 1999)
-        roll.sync(db)
-        out = fy._rolling(db, {}, {}, {}, 17000, interval=30, recent=10)
-        db.set_progress_handler(None, 0)
+        with _vm_budget(db, 12000):
+            _trial(db, "retry", "16000", "16000", 10000, 0, "weekly", .5, 1999)
+            roll.sync(db)
+            out = fy._rolling(db, {}, {}, {}, 17000, interval=30, recent=10)
         assert out["successes"] == 16000 and out["sample"] == 10
         assert out["data"]["weekly"]["seconds"] == pytest.approx(3.5)
 
@@ -125,10 +144,9 @@ def test_idle_rollup_reads_only_cached_statistics_and_the_two_windows():
             UPDATE sqlite_stat1 SET stat='16000 16000' WHERE idx='by_issue';
             ANALYZE sqlite_schema;
         """)
-        db.set_progress_handler(lambda: 1, 12000)
-        _trial(db, "old-retry", "1", "1", 0, 0, "weekly", .5, 1999)
-        roll.sync(db)
-        db.set_progress_handler(None, 0)
+        with _vm_budget(db, 12000):
+            _trial(db, "old-retry", "1", "1", 0, 0, "weekly", .5, 1999)
+            roll.sync(db)
         assert db.execute("SELECT seconds FROM closed_editions WHERE edition='1'").fetchone()[0] == pytest.approx(.8)
 
 
