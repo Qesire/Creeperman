@@ -57,6 +57,24 @@ def refresh(db, now):
     hold(db)
 
 
+def next_transition(db, now):
+    """Earliest change in claim eligibility that needs no database commit.
+
+    Both READY.not_before and DEFERRED.not_before are real deadlines.
+    Provider windows, origin pacing and temporary custody can also change
+    without an enqueue. An early recheck never confers a grant.
+    """
+    return db.execute("""SELECT min(due_at) FROM (
+        SELECT min(not_before) due_at FROM tasks WHERE state='READY' AND not_before>:now
+        UNION ALL SELECT min(not_before) FROM tasks WHERE state='DEFERRED' AND not_before>:now
+        UNION ALL SELECT min(lease_until) FROM tasks WHERE state='LEASED' AND lease_until>:now
+        UNION ALL SELECT min(until) FROM held_inputs WHERE until>:now
+        UNION ALL SELECT min(max(busy_until,next_epoch)) FROM providers WHERE max(busy_until,next_epoch)>:now
+        UNION ALL SELECT min((window+1)*json_extract(policy,'$.window_seconds')) FROM providers
+                    WHERE (window+1)*json_extract(policy,'$.window_seconds')>:now
+        )""", {"now": now}).fetchone()[0]
+
+
 def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versions=None, publisher=None, auxiliary=False,
                memory=0, denied=(), fallback=0):
     current = [parser_version()] if versions is None else list(versions)

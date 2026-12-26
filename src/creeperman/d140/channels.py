@@ -396,8 +396,13 @@ def run(node, args, log):
                 # A drained pool has no sibling left to signal a release.
                 due[min(returning, key=due.get)] = now
             group = claim_groups.Group(batches) if batches.enabled and not paused else None
-            for n in sorted(due, key=lambda k: due[k]):
-                if len(running) >= slots or due[n] > now:
+            # One idle slot probes for the entire node. Prefer a due general
+            # slot over however many idle OCR-only slots happen to be older.
+            # Keep recovery, backpressure retries and active work in order.
+            ready = (n for n, when in due.items() if when <= now)
+            for n in sorted(ready, key=lambda k: (k in idle and k not in suspended and general < live[0]
+                                                  and k >= general, due[k])):
+                if len(running) >= slots:
                     break
                 if n not in recovering and n < slots and len(running) >= live[0]:
                     continue
@@ -506,7 +511,8 @@ def run(node, args, log):
                     if reply.get("reason") in ("paused", "memory_pressure") and n < slots:
                         suspended.add(n)
                         idle.add(n)
-                    elif reply.get("reason") in ("no_eligible_task", "provider_forecast", "provider_cooldown") and n < slots:
+                    elif reply.get("reason") in ("no_eligible_task", "provider_forecast", "provider_cooldown",
+                                                  "queue_wait") and n < slots:
                         idle.add(n)
                         cadence = 0.0
                         if reply["reason"] == "provider_forecast" and not control_bound:

@@ -496,10 +496,19 @@ def _wait_local(inbox, until, stop_file):
             time.sleep(min(left, 1))
 
 
-def _delay(command, result):
+_DEMAND_WAIT = ("no_online_capacity", "awaiting_supply", "buffered")
+
+
+def _delay(command, result, *, idle_turns=0):
     retry = result.get("retry_after_s", 0)
     if command == "discover" and "poll_after_s" in result:
         return result["poll_after_s"] * random.uniform(1, 1.08)
+    if command == "discover" and result["state"] in _DEMAND_WAIT and idle_turns < 7:
+        # These are control-only demand checks. Provider authorizations and
+        # cooldowns are resolved separately, on the URL-bound discovery turn.
+        return min(retry or 40, .5 * 2**idle_turns) * random.uniform(1, 1.08)
+    if command == "work" and result.get("reason") == "queue_wait":
+        return max(.1, retry) * random.uniform(1, 1.15)
     if command == "work" and result.get("reason") == "provider_forecast":
         return retry * random.uniform(1, 1.15)
     if command == "work" and result["state"] == "waiting" and result.get("reason") == "provider_cooldown":
@@ -517,7 +526,7 @@ def _run(job, args, *, changed=None):
     from .vault import StoragePressure
     if args.command == "discover":
         from .catalog import ProducerBusy
-    failures = 0
+    failures = idle_turns = 0
     while not (args.stop_file and args.stop_file.exists()):
         started = time.monotonic()
         paused = args.pause_file and args.pause_file.exists()
@@ -548,17 +557,23 @@ def _run(job, args, *, changed=None):
             continue
         if args.command == "consume" and getattr(job, "pool", None):
             job.pool.close()
-        until = time.monotonic() + _delay(args.command, result)
+        until = time.monotonic() + _delay(args.command, result, idle_turns=idle_turns)
+        idle_turns = idle_turns + 1 if result["state"] in _DEMAND_WAIT else 0
         if args.command == "consume" and result["state"] == "idle":
             _wait_local(job.inbox, until, args.stop_file)
             continue
+        # Quickly catch the discovery receipt in the first second of idle,
+        # then return to the normal local check rate. No extra RPCs.
+        pause = .1 if changed and (result["state"] in ("sources_exhausted", "awaiting_witness")
+                                   or result["state"] == "buffered" and not result.get("shared")) else 1
         while (left := until - time.monotonic()) > 0:
             if args.stop_file and args.stop_file.exists():
                 return
             if (changed and result["state"] in ("sources_exhausted", "awaiting_witness", "buffered", "backpressure")
                     and changed()):
                 break
-            time.sleep(min(left, 1))
+            time.sleep(min(left, pause))
+            pause = min(1, pause * 2)
 
 
 def main(argv=None):

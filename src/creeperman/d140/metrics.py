@@ -32,14 +32,15 @@ def _latencies(db, method):
 def _ready_latencies(db):
     result = dict(db.execute("""SELECT count(*) attempts,
         count(*) FILTER(WHERE ready_at IS NULL OR started_at IS NULL) missing,
-        count(*) FILTER(WHERE ready_at IS NOT NULL AND started_at<ready_at) clock_anomalies
+        count(*) FILTER(WHERE ready_at IS NOT NULL AND
+            (started_at<ready_at OR started_at>reported)) clock_anomalies
         FROM attempts""").fetchone())
     count = db.execute("""SELECT count(*) FROM attempts
-        WHERE ready_at IS NOT NULL AND started_at>=ready_at""").fetchone()[0]
+        WHERE ready_at IS NOT NULL AND started_at>=ready_at AND (reported IS NULL OR started_at<=reported)""").fetchone()[0]
     def percentile(p):
         if count:
             return db.execute("""SELECT (started_at-ready_at)*1000 latency FROM attempts
-                WHERE ready_at IS NOT NULL AND started_at>=ready_at
+                WHERE ready_at IS NOT NULL AND started_at>=ready_at AND (reported IS NULL OR started_at<=reported)
                 ORDER BY latency LIMIT 1 OFFSET ?""", (math.ceil(count*p)-1,)).fetchone()[0]
     return {**result, "samples": count, "p50_ms": percentile(.50),
             "p95_ms": percentile(.95), "p99_ms": percentile(.99)}

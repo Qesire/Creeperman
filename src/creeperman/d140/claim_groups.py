@@ -50,11 +50,12 @@ def process(frontier, actor, message, *, release=False):
         require(slot not in slots and rid not in keys, "repeated slot or request")
         slots.add(slot)
         keys.append(rid)
+    waited = None
     if not release:
-        frontier.wait_claim(actor, claims)
+        waited = frontier.wait_claim(actor, claims)
         claims = [{k: v for k, v in body.items() if k != "wait_s"} for body in claims]
     for body in claims:
-        frontier.claim_batch(actor, body, _collect=callbacks)
+        frontier.claim_batch(actor, body, _collect=callbacks, _waited=waited)
     require(len(keys) == len(callbacks), "missing claim callbacks")
     broken = None
 
@@ -212,7 +213,9 @@ class Batches:
             start = time.monotonic()
             result = client.claim_batch(node, body)
             if eligible(node, body):
-                self.rtt = time.monotonic() - start
+                # An empty long poll measures server wait, not network RTT.
+                if not result.get("queue_wait"):
+                    self.rtt = time.monotonic() - start
                 self.enabled = getattr(client, "slot_claims", False)
                 self.release = getattr(client, "slot_releases", False)
             return result
@@ -236,12 +239,14 @@ class Batches:
                             client = page[0].client
                             rpc = client.release_slots if release else client.claim_slots
                             result = rpc([(t.client, t.body) for t in page])
-                            self.rtt = time.monotonic() - start
+                            elapsed = time.monotonic() - start
                         replies = result["replies"]
                         keys = [t.body["request_id"] for t in page]
                         require(result["version"] == version and type(replies) is dict
                                 and set(replies) == set(keys[:len(replies)])
                                 and result["more"] is (len(replies) < len(keys)), "invalid grouped reply")
+                        if release or not any(reply.get("queue_wait") for reply in replies.values()):
+                            self.rtt = elapsed
                         for item in page[:len(replies)]:
                             item.value = replies[item.body["request_id"]]
                     except RemoteError as exc:

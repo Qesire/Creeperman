@@ -37,6 +37,7 @@ class _Progress:
     def __init__(self, worker, lease, cost=None):
         self.worker, self.lease = worker, lease
         self.http_memory = worker.http_memory
+        self.observation_clock = getattr(worker, "observation_clock", worker.clock)
         self.cost, self.local_since, self.released = cost, None, False
         self._schedule(lease["lease_until"])
 
@@ -222,6 +223,7 @@ class Worker:
             require(not is_network_opener(opener), "proxy requires a recorded worker")
         self.agent, self.opener = agent, opener
         self.clock = getattr(frontier, "server_time", clock)
+        self.observation_clock = getattr(frontier, "observation_time", self.clock)
         self.recovered = False
         self.parse_gate, self.parsing, self.on_claim = None, False, None
         self.headroom = 1
@@ -302,7 +304,7 @@ class Worker:
                     raise Stop("original_changed", "blocked") from None
 
     def _execute(self, lease, cost):
-        cost["started_at"] = self.clock()
+        cost["started_at"] = getattr(self, "observation_clock", self.clock)()
         from .local_baseline import EncoderScreen
         self._encoder_screen = (EncoderScreen(self.baseline, self.box.kind)
                                 if getattr(self, 'baseline', None) else None)
@@ -430,6 +432,7 @@ class Worker:
             reason = ("paused" if paused else "memory_pressure" if pressure else
                       "outbox_pressure" if not body["limit"] else
                       result["retry_reason"] if result.get("retry_reason") in ("memory_pressure", "draining") else
+                      "queue_wait" if result.get("queue_wait") else
                       "provider_forecast" if result.get("retry_reason") == "provider_forecast" else
                       "provider_cooldown" if result.get("retry_reason") == "provider_cooldown" else "no_eligible_task")
             return {"state": "waiting", "reason": reason, "retry_after_s": result["retry_after_s"],

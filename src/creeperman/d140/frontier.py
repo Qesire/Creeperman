@@ -358,7 +358,8 @@ class Frontier(ProviderBudget):
             if (self.publisher and method == "claim_batch" and body["limit"]
                     and "discovery" not in body and "renew" not in body):
                 db.execute("INSERT INTO claim_samples VALUES(?,?,?,?,?,?)",
-                           (now, str(actor), len(response["tasks"]), response.get("retry_reason"),
+                           (now, str(actor), len(response["tasks"]),
+                            "queue_wait" if response.get("queue_wait") else response.get("retry_reason"),
                             (time.perf_counter()-started)*1000, queued))
             db.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?)",
                        (actor, rid, method, checksum, payload, now, (time.perf_counter() - started)*1000))
@@ -469,32 +470,40 @@ class Frontier(ProviderBudget):
         requests = wire([body["request_id"] for body in bodies]).decode()
         poll_acks = any(body.get("stream") is None for body in bodies)
         deadline = time.monotonic() + wait
-        while True:
-            now = self.clock()
-            with database(self.path) as db:
-                if db.execute("""SELECT 1 FROM operations WHERE actor=? AND request_id IN
-                                  (SELECT value FROM json_each(?)) LIMIT 1""", (node, requests)).fetchone():
-                    return
-                if poll_acks and db.execute("""SELECT 1 FROM batches WHERE state='RECEIVED'
-                                             AND node_id=? LIMIT 1""", (node,)).fetchone():
-                    return
-                for (versions, capacity, scratch, volume, memory, auxiliary), pins in probes.items():
-                    if dispatch.candidates(db, now, node, capacity, scratch, volume, None,
-                            versions=versions, publisher=self.publisher, auxiliary=auxiliary, memory=memory):
+        # Keep one reader and its statement cache, with no transaction or
+        # cursor across sleeps. Check the version *before* probing so a
+        # concurrent publication cannot be mistaken for the old snapshot.
+        last, due = None, None
+        with database(self.path) as db:
+            while True:
+                now = self.clock()
+                version = db.execute("PRAGMA data_version").fetchone()[0]
+                if version != last or (due is not None and now >= due):
+                    last = version
+                    if db.execute("""SELECT 1 FROM operations WHERE actor=? AND request_id IN
+                                      (SELECT value FROM json_each(?)) LIMIT 1""", (node, requests)).fetchone():
                         return
-                    if db.execute("""SELECT 1 FROM tasks
-                        WHERE ((state='DEFERRED' AND not_before<=?) OR (state='LEASED' AND lease_until<=?))
-                        AND parser_version IN (SELECT value FROM json_each(?))
-                        AND (node IS NULL OR node=?) LIMIT 1""", (now, now, pins, node)).fetchone():
+                    if poll_acks and db.execute("""SELECT 1 FROM batches WHERE state='RECEIVED'
+                                                 AND node_id=? LIMIT 1""", (node,)).fetchone():
                         return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            time.sleep(min(.05, remaining))
+                    for (versions, capacity, scratch, volume, memory, auxiliary), pins in probes.items():
+                        if dispatch.candidates(db, now, node, capacity, scratch, volume, None,
+                                versions=versions, publisher=self.publisher, auxiliary=auxiliary, memory=memory):
+                            return
+                        if db.execute("""SELECT 1 FROM tasks
+                            WHERE ((state='DEFERRED' AND not_before<=?) OR (state='LEASED' AND lease_until<=?))
+                            AND parser_version IN (SELECT value FROM json_each(?))
+                            AND (node IS NULL OR node=?) LIMIT 1""", (now, now, pins, node)).fetchone():
+                            return
+                    due = dispatch.next_transition(db, now)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return wait
+                time.sleep(min(.05, remaining, max(.001, due-now) if due is not None else remaining))
 
-    def claim_batch(self, node, body, *, _collect=None):
+    def claim_batch(self, node, body, *, _collect=None, _waited=None):
         if "wait_s" in body:
-            self.wait_claim(node, [body])
+            _waited = self.wait_claim(node, [body])
             body = {k: v for k, v in body.items() if k != "wait_s"}
         limit = min(self.limits.window, integer(body["limit"], 0, self.limits.page))
         require(body.get("data_kind", self.kind) == self.kind, "worker data kind mismatch")
@@ -671,7 +680,17 @@ class Frontier(ProviderBudget):
                 volume -= required + row["output_max"]
                 if row["reuse"]:
                     break
-            if self.publisher and not result["tasks"] and not result.get("retry_reason") and capacity:
+            retired = cleaned or result.get("unlinked")
+            if ((_waited or retired) and not result["tasks"] and not result.get("retry_reason")
+                    and capacity and soft and not acks):
+                # A successful local deletion confirmation skipped the long
+                # poll; let its next fresh request wait for work. Otherwise
+                # the idle cycle includes the completed wait and lasts at
+                # least one second. Older publishers still see a wake hint.
+                result.update(queue_wait=True, retry_after_s=max(.1, 1. - _waited) if _waited else .1)
+                if self.publisher:
+                    result["retry_reason"] = "provider_forecast"
+            elif self.publisher and not result["tasks"] and not result.get("retry_reason") and capacity:
                 # Avoid the legacy 45 s sleep after an empty poll. This is a
                 # wake hint only, never a provider grant or an earlier cooldown.
                 hint = db.execute("""SELECT min(coalesce(f.duration,f.delay*2) /
@@ -717,7 +736,7 @@ class Frontier(ProviderBudget):
             from . import refill
             refill.validate(self, node, body["room"])
         outcome, reason = body["outcome"], body["reason"]
-        require(outcome in ("complete", "partial", "retry", "blocked", "terminal")
+        require(outcome in ("complete", "partial", "retry", "blocked", "terminal", "failed")
                 and isinstance(reason, str) and 0 < len(reason) <= 256, "invalid outcome")
         cost = body["cost"]
         require(isinstance(cost, dict) and cost.keys() <= {
@@ -734,6 +753,19 @@ class Frontier(ProviderBudget):
         requests = integer(cost["requests"], 0, attempt["requests_max"])
         size = integer(cost["bytes"], 0, attempt["bytes_max"])
         hits = http_memory.validate(db, attempt, task, cost)
+        if outcome == "failed":
+            # Old stream parsers journaled "failed" before the first RPC.
+            # Preserve the original bytes for replay and custody fingerprints.
+            require(document and task["action"] == "consume"
+                    and task["format"] in ("text", "html", "tei", "json-metadata", "urls", "hosts", "cdx")
+                    and body["batches"] == [] and attempt["start"] == 1
+                    and body.get("eof") is False and body.get("empty_input") is False
+                    and reason.isidentifier() and reason.endswith("Error")
+                    and cost["unknown"] is False and "input_verified_bytes" not in cost
+                    and (task["transport"] != "https" or
+                         requests + hits >= native.min_requests(task) and cost.get("last_status") in (200, 206)),
+                    "invalid outcome")
+            outcome = "blocked"
         if "ranges" in cost or (native.ranged(task) and outcome == "complete"):
             covered = native.validate_ranges(task, cost.get("ranges"), complete=outcome == "complete")
             require(requests + hits >= 1 + len(cost["ranges"]) and size >= covered, "missing range costs")
@@ -804,7 +836,7 @@ class Frontier(ProviderBudget):
                     and body["retain_input"] == (prior[0] if prior else attempt["attempt_id"])
                     and verified == task["input"]["bytes"] and not unknown, "unverified temporary input")
         local_baseline.validate(self, task, node, body)
-        return cursor, binding
+        return cursor, binding, outcome
 
     def report_batch(self, node, body, *, deposit=None):
         """Register immutable outputs, reconciling cost even for a stale lease."""
@@ -823,8 +855,8 @@ class Frontier(ProviderBudget):
             task = decode(row["description"])
             late = (row["attempt_id"] != attempt["attempt_id"] or row["state"] != "LEASED"
                     or now >= row["lease_until"])
-            cursor, binding = self.validate_report(db, node, body, attempt, task)
-            outcome, reason, cost = body["outcome"], body["reason"], body["cost"]
+            cursor, binding, outcome = self.validate_report(db, node, body, attempt, task)
+            reason, cost = body["reason"], body["cost"]
             manifests, document = body["batches"], native.is_native(task)
             wait, elapsed = cost.get("retry_after_s", 0), cost["elapsed_ms"]
             requests, size, unknown = cost["requests"], cost["bytes"], cost["unknown"]

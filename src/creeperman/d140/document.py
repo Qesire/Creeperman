@@ -6,7 +6,7 @@ import hashlib
 import io
 import os
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from .. import source_execution as execution
 from ..core import canonical
@@ -276,10 +276,6 @@ def _parse_stream(path, output, task, url, progress, limits, proof):
                 additional_checksums=task["acquisition"]["checksums"], expected_bytes=identity[2])
         except source_stream_parser.InputMismatch as exc:
             raise Stop("source_version_changed", "blocked") from exc
-        except Stop:
-            raise
-        except Exception as exc:
-            raise Stop(type(exc).__name__, "failed") from exc
     proof["inspection"] = None
     proof["parser"] = manifest
     proof["stream"] = {"schema": _STREAM_SCHEMA, "mode": metrics["mode"],
@@ -325,7 +321,8 @@ def process(worker, lease, cost, progress):
     scratch = worker.box.scratch / (lease["attempt_id"] + ".part")
     output = worker.box.scratch / (lease["attempt_id"] + ".result.part")
     try:
-        path, fetched, checks, proof = _input(task, worker, transfer, scratch)
+        with transfer.connections() if transfer else nullcontext():
+            path, fetched, checks, proof = _input(task, worker, transfer, scratch)
         require(not path.is_symlink(), "symlink is not an original")
         with execution._protected_original(path):
             url = fetched[1]["source_url"] if fetched else task["source_url"]
@@ -356,6 +353,12 @@ def process(worker, lease, cost, progress):
         evidence.pack_document(worker, lease, task, output, binding, proof, progress)
         return "complete", "document_verified"
     except ET.ParseError as exc:
+        raise Stop("invalid_source_xml", "blocked") from exc
+    except LookupError as exc:
+        # ElementTree raises a plain LookupError for unknown XML encodings.
+        # Do not hide unrelated KeyError or IndexError failures.
+        if task["format"] != "tei" or type(exc) is not LookupError:
+            raise
         raise Stop("invalid_source_xml", "blocked") from exc
     finally:
         output.unlink(missing_ok=True)

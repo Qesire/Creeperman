@@ -12,6 +12,16 @@ MAX_METADATA = 256 * 1024
 MAX_RETRY_AGE = 4500
 
 
+def _freshness(transfer, headers, charged, start=None):
+    # The lease clock includes the entire claim round trip. Use that upper
+    # bound to subtract age, then anchor the remaining TTL at receipt time.
+    # Otherwise a long poll can put a saved record in the future, causing
+    # another GET on the next short claim and extending the expiry.
+    expires = robots_http.cache_policy(headers, charged, requested_at=start)["expires"]
+    observed = min(charged, transfer.observation_clock())
+    return observed, observed + (expires - charged)
+
+
 class Memory:
     """No redirects, credentials, OCR bodies or previous permission decisions are cached."""
 
@@ -39,7 +49,7 @@ class Memory:
                 or not start <= now < transfer.grant["expires_at"] or "set-cookie" in headers or len(body) > MAX_METADATA
                 or not robots_http.same_variant({"headers": headers, "user_agent": transfer.agent}, transfer.agent)):
             return
-        expiry = robots_http.cache_policy(headers, now, requested_at=start)["expires"]
+        now, expiry = _freshness(transfer, headers, now, start)
         if expiry <= now:
             return
         spec = dict(origin=fingerprint(url), at=now, until=expiry, status=status,
@@ -62,8 +72,10 @@ class Memory:
         now = transfer.clock()
         # The original RetryMetadata allows one re-parse of a small MDAPI response after
         # a body 500. Bound that retry by explicit response expiry as well.
-        expires = robots_http.cache_policy(headers, now)["expires"]
-        if not now < min(transfer.grant["expires_at"], expires) or not robots_http.same_variant(
+        if now >= transfer.grant["expires_at"]:
+            return
+        now, expires = _freshness(transfer, headers, now)
+        if expires <= now or not robots_http.same_variant(
                 {"headers": headers, "user_agent": transfer.agent}, transfer.agent):
             return
         spec = dict(at=now, until=min(expires, now + MAX_RETRY_AGE), sha256=hashlib.sha256(raw).hexdigest())

@@ -161,10 +161,14 @@ class Client:
                     # slow local clock to extend the server's grant.
                     epoch = seconds(float(response.getheader("D140-Epoch", "-1")))
                     self._server_time = epoch, started
+                    # D140-Epoch is sampled *after* any long poll. Charge the
+                    # full RTT only to deadlines, never to start telemetry.
+                    self._observed = epoch, time.monotonic()
                     self.slot_claims = response.getheader("D140-Claim-Slots") == claim_groups.VERSION
                     self.slot_releases = response.getheader("D140-Release-Slots") == claim_groups.RELEASE_VERSION
                     for peer in peers:
-                        peer._server_time = epoch, started
+                        peer._server_time = self._server_time
+                        peer._observed = self._observed
                         peer.slot_claims, peer.slot_releases = self.slot_claims, self.slot_releases
                 completed = True
                 return result
@@ -177,6 +181,10 @@ class Client:
     def server_time(self):
         epoch, started = self._server_time
         return epoch + time.monotonic() - started
+
+    def observation_time(self):
+        epoch, received = self._observed
+        return epoch + time.monotonic() - received
 
     def claim_batch(self, node, body):
         return self._rpc("/v1/claim_batch", body)
