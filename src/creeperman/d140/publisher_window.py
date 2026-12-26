@@ -101,9 +101,17 @@ class Dispatch:
     one queue drains all other tasks are immediately eligible.
     """
 
-    def __init__(self, tasks, chapters, searches, failures, gap=None):
+    def __init__(self, tasks, chapters, searches, failures, gap=None, *, rotation=None):
         positions = {q["url"]: i for i, q in enumerate(searches)}
-        self.pages = deque(t for t in tasks if t["key"] not in chapters)
+        regular = [t for t in tasks if t["key"] not in chapters]
+        # Stable on clean tasks. A repeatedly failing page cannot lead every
+        # limited wave, but is still eligible for a rotating probe.
+        self.pages = deque(sorted(regular, key=lambda t: (t["url"] in failures, failures.get(t["url"], 0))))
+        self.rotation = rotation
+        self.probes = 0
+        if rotation is not None:
+            integer(rotation["starts"], 0, 7)
+            require(isinstance(rotation["cursor"], str), "invalid search rotation")
         self.roots = deque(sorted((t for t in tasks if t["key"] in chapters),
                                   key=lambda t: (t["url"] in failures, failures.get(t["url"], 0),
                                                  positions[t["url"]])))
@@ -118,6 +126,22 @@ class Dispatch:
             return self.roots.popleft()
         if self.gap is not None:
             self.gap += 1
+        if self.rotation is not None:
+            if self.rotation["starts"] == 7 and len(self.pages) > 1:
+                # The cursor addresses a partition, not a page number which
+                # changes after every GET. Skip the ordinary winner this turn.
+                cursor = self.rotation["cursor"]
+                def order(t):
+                    key = fingerprint([t["language"], t["term"]])
+                    return (key <= cursor, key)
+                winner = self.pages.popleft()
+                probe = min(self.pages, key=order)
+                self.pages.remove(probe)
+                self.pages.appendleft(winner)
+                self.rotation.update(starts=0, cursor=order(probe)[1])
+                self.probes += 1
+                return probe
+            self.rotation["starts"] = min(7, self.rotation["starts"] + 1)
         return self.pages.popleft()
 
 
@@ -213,14 +237,19 @@ def timeout_for(samples, *, initial=30):
     return max(initial, math.ceil(min(2 * max(successes), p95 + median(successes))))
 
 
-def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=time, opener=open_source):
+def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=time, opener=open_source,
+            max_starts=None):
     """One asynchronous wave, with congestion feedback and no repeated successful requests.
 
     The first response establishes site rules. Explicit spacing serializes
     subsequent starts. An overload or refusal stops new starts immediately.
     Only completed attempts can change the next window. Recover an interrupted
     receipt publication before scheduling any new outbound operation.
+    max_starts bounds dispatched pages, not robots requests or concurrent
+    sockets. Zero performs a read-free pause. Reconcile and reprice between waves.
     """
+    if max_starts is not None and not integer(max_starts, 0):
+        return dict(state="paused", pages=0, requests=0, bytes=0)
     capacity = parser_slots() if capacity is None else integer(capacity, 1)
     require(agent.strip() and (timeout is None or integer(timeout, 1)), "an identifying user agent and timeout are required")
     root = Path(root)
@@ -255,7 +284,9 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
         if not tasks:
             return dict(state="idle", outstanding=len(outstanding))
         dispatch = Dispatch(tasks, _chapters(root, tasks), state["plan"]["searches"],
-                            failures, old.get("chapter_gap"))
+                            failures, old.get("chapter_gap"),
+                            rotation=old.get("page_rotation", dict(starts=0, cursor="")))
+        limit = len(tasks) if max_starts is None else min(len(tasks), max_starts)
         width = min(capacity, integer(old.get("width", 1), 1))
         active, robots, events = {}, {}, []
         pause, sent = False, 0
@@ -265,9 +296,9 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
             latency = probe["header_ns"]/probe["requests"]/1e9
         window = Window(width, capacity, latency)
         with ThreadPoolExecutor(max_workers=capacity) as pool:
-            while active or (not pause and sent < len(tasks) and clock() >= until):
+            while active or (not pause and sent < limit and clock() >= until):
                 room = 1 if interval or not robots else window.width
-                while not pause and len(active) < room and sent < len(tasks) and clock() >= until:
+                while not pause and len(active) < room and sent < limit and clock() >= until:
                     t = dispatch.take(1 if interval else window.width)
                     job = pool.submit(_one, base, t, agent, dict(robots), interval, timeout, opener, clock)
                     active[job] = t
@@ -296,10 +327,10 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
                         window.response(None, hard=True, started=r["at"], now=r["reported"])
                     save(latest, dict(host=HOST, cost=dict(cost, interval_s=interval), at=clock(), width=window.width,
                                       until=until, header_s=window.latency, origin=state["digest"], attempt=r["attempt"],
-                                      chapter_gap=dispatch.gap), replace=True)
+                                      chapter_gap=dispatch.gap, page_rotation=dispatch.rotation), replace=True)
         return dict(state="incomplete" if pause else "received", pages=len(events), width=window.width,
                     peak=window.peak, timeout=timeout, chapter_starts=dispatch.explored,
-                    remaining=len(tasks)-sent, outstanding=len(outstanding), until=until,
+                    remaining=len(tasks)-sent, outstanding=len(outstanding), until=until, probes=dispatch.probes,
                     requests=sum(r["cost"]["requests"] for r in events),
                     bytes=sum(r["cost"]["bytes"] for r in events),
                     statuses=dict(Counter(str(r.get("error", r["code"])) for r in events)))

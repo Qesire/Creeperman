@@ -9,6 +9,7 @@ identities.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections import deque
 from datetime import date
@@ -17,7 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from ..core import YEARS
-from .common import decode, digest, fingerprint, require, save, seconds
+from .common import decode, digest, fingerprint, integer, require, save, seconds
 from .publisher_directories import PRINT, SCOUT, _Page
 
 SCHEMA = "d140.publisher-discovery.v1"
@@ -147,7 +148,12 @@ def retained_inputs(root, state):
         # Older observation stores lack times. Order those after timed pages,
         # with select() using the URL as the deterministic tie breaker.
         order = ("at" not in receipt, seconds(receipt.get("at", 0)))
-        return order, {k: receipt[k] for k in ("url", "sha256", "bytes")}, raw
+        ref = {k: receipt[k] for k in ("url", "sha256", "bytes")}
+        if receipt.get("seconds") is not None:
+            elapsed = seconds(receipt["seconds"])
+            if elapsed:
+                ref["elapsed_ms"] = math.ceil(elapsed * 1000)
+        return order, ref, raw
 
     for page in state["pages"].values():
         if page["kind"] == "search" and page["number"] == 1:
@@ -476,27 +482,40 @@ def ranked(state, *, site=None, credits=None, reserved=()):
     credits maps URL to {sha256, units}. Supply one metric for the entire run,
     either verified net units or an explicitly labeled offline proxy. Missing
     measurements use the pooled mean. A zero score never suppresses a URL.
+    With elapsed_ms, compare recent marginal units per millisecond. One
+    pooled page regularizes single observations, including an early zero.
+    With no timings, preserve the original per-page ranking exactly.
     """
     verify(state)
     require(site in (None, "print", "scout"), "unknown site")
     reserved = set(reserved)
     credits = credits or {}
-    scores, measured, total = {}, 0, 0
+    samples = {}
     for page in state["pages"].values():
         if page["kind"] != "search" or page["url"] not in credits:
             continue
         credit = credits[page["url"]]
         require(credit["sha256"] == page["sha256"] and type(credit["units"]) is int
                 and credit["units"] >= 0, "foreign or invalid feedback")
+        ms = integer(credit["elapsed_ms"], 1) if "elapsed_ms" in credit else None
         key = page["language"], page["term"]
-        score, n = scores.get(key, (0, 0))
-        scores[key] = (score + credit["units"], n + 1)
-        total += credit["units"]
-        measured += 1
-    mean = Fraction(total, measured or 1)
+        samples.setdefault(key, []).append((page["number"], credit["units"], ms))
+    timed = any(ms is not None for rows in samples.values() for _, _, ms in rows)
+    if timed:
+        # Checkpoints are serialized in hash order. Only the witnessed page
+        # number determines the trailing window, never the mapping order.
+        samples = {k: sorted(rows)[-4:] for k, rows in samples.items()}
+    rows = [v for group in samples.values() for v in group]
+    mean = Fraction(sum(v for _, v, _ in rows), len(rows) or 1)
+    durations = [ms for _, _, ms in rows if ms is not None]
+    cost = Fraction(sum(durations), len(durations)) if durations else Fraction(1)
+    scores = {key: (mean + sum(v for _, v, _ in group)) /
+                   (cost + sum(ms or cost for _, _, ms in group))
+              for key, group in samples.items()}
+
     def order(t):
-        score, n = scores.get((t.get("language"), t.get("term")), (0, 0))
-        return (-(score + mean) / (n + 1), t["number"], t["url"])
+        return (-scores.get((t.get("language"), t.get("term")), mean / cost), t["number"], t["url"])
+
     return sorted((t for t in state["pending"] if t["url"] not in reserved and t["key"] not in reserved
                    and (site is None or t["site"] == site)), key=order)
 
@@ -515,7 +534,7 @@ def main(argv=None):
     parser.add_argument("--terms", type=Path, help="JSON object of language to term lists")
     parser.add_argument("--years", nargs="*", type=int, choices=YEARS, default=YEARS)
     parser.add_argument("--reserved", type=Path, help="JSON list of in-flight URLs or logical keys")
-    parser.add_argument("--credits", type=Path, help="JSON URL to {sha256, units} mapping")
+    parser.add_argument("--credits", type=Path, help="URL to {sha256, units, optional elapsed_ms}")
     args = parser.parse_args(argv)
     require(args.output.resolve() != args.state.resolve(), "output and checkpoint must be distinct")
     previous = restore(args.state, expected=args.expected) if args.state.exists() else None

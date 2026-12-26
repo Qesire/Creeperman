@@ -151,12 +151,29 @@ def classify(task):
             year = _year(years[0]) or year
     if provider == "print" and item.startswith("pastinter-page-") and urlsplit(identity).hostname == "dir.pastinter.net":
         from urllib.parse import parse_qsl
-        args = dict(parse_qsl(urlsplit(identity).query))
-        # Separate term and selected catalogue subset. Page number is a cursor.
-        lot = sorted(k for k in args if k.startswith("lot_"))
+        pairs = parse_qsl(urlsplit(identity).query, keep_blank_values=True)
+        args = dict(pairs)
+        # The publisher adds another lot_ to each book token at every
+        # page turn. Normalize only the validated search scope for pricing.
+        # The immutable task, request URL and award key remain untouched.
         term = args.get("search_text", "")
         cat = label(term) if re.fullmatch(r"[\u3400-\u9fff]{1,12}", term) else "directory"
-        return Leaf("A4", provider, "directory", "pastinter", cat, "zh", year, _part([lot, term]))
+        area, subset = "", _part(identity)
+        if path == "/search" and term.strip():
+            from .publisher_discovery import _LANGS, _scope
+            language = args.get("selected_language")
+            try:
+                lots = _scope(pairs, term, language)
+            except ValueError:
+                # Pre-form inventories sometimes have no language or lot selector.
+                if len(args) == len(pairs) and set(args) <= {"search_text", "page"}:
+                    subset = _part([[], term])
+            else:
+                if lots:
+                    subset = _part([["lot_" + k for k in lots], term])
+                elif language in _LANGS:
+                    area, subset = language, _part([[], term])
+        return Leaf("A4", provider, "directory", "pastinter", cat, area, year, subset)
     if provider == "ibiblio" and contract == "retained-lsm-v1":
         return Leaf("R", provider, "software-index", "lsm", label(fmt), "", year, _part(path))
     words = _words(family+" "+stem+" "+provider)

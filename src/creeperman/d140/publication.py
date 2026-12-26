@@ -80,6 +80,7 @@ def configure(frontier, options):
 
 def initialize(db):
     queue_shapes.initialize(db)
+    potential.initialize(db)
     if not db.execute("SELECT 1 FROM identity WHERE name='edition-counts-v1'").fetchone():
         db.execute("DELETE FROM edition_live")
         db.execute("""INSERT INTO edition_live SELECT task_id,json_extract(description,'$.edition.series')

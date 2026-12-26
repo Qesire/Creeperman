@@ -1,7 +1,7 @@
 """Price runnable source groups from bounded, independently verified observations.
 
-Source scores are disposable. The only Frontier writes compare-and-swap the
-ordering of live arms. This projection can neither approve nor fetch a record.
+Source scores are disposable. Frontier writes repair missing slots and
+compare-and-swap the ordering of live arms. This projection can neither approve nor fetch a record.
 """
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS buckets(
  key TEXT, hour INTEGER, payload BLOB, PRIMARY KEY(key,hour)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS expired ON buckets(hour);
 CREATE TABLE IF NOT EXISTS lane_sample(lane TEXT PRIMARY KEY, arm TEXT);
+CREATE TABLE IF NOT EXISTS slot_cursor(id INTEGER PRIMARY KEY CHECK(id=1), task TEXT);
+INSERT OR IGNORE INTO slot_cursor VALUES(1,'');
 CREATE TABLE IF NOT EXISTS cycle(
  id INTEGER PRIMARY KEY CHECK(id=1), arm TEXT, revision INTEGER);
 INSERT OR IGNORE INTO cycle VALUES(1,'',0);
@@ -369,6 +371,53 @@ def _price(cache, front, first, limit, live, annual, now, stats):
     return changes
 
 
+def _repair(cache, front, frontier, policy, limit):
+    """Pick up pre-activation READY rows without a full NOT EXISTS scan.
+
+    Walk published primary keys, including already indexed ones. New ready
+    rows behind the cursor are visited on the next pass. A scan is bounded
+    by one page of keys and at most one writer slice of missing slots.
+    """
+    if not front.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='published'").fetchone():
+        return dict(scanned=0, installed=0)
+    cursor = cache.execute("SELECT task FROM slot_cursor WHERE id=1").fetchone()[0]
+    slots, scanned, examined = [], 0, 0
+    for task, provider, indexed in front.execute("""SELECT p.task,p.provider,s.arm FROM published p
+            LEFT JOIN source_slots s ON s.task=p.task
+            WHERE p.task>? ORDER BY p.task LIMIT ?""", (cursor,limit)):
+        scanned += 1
+        cursor = task
+        if indexed is None or provider == "print":
+            # Older print slots included the literal, repeated lot_ prefix.
+            # Inspect them on the same bounded pass, including later retries.
+            row = front.execute("""SELECT p.*,t.description FROM published p
+                JOIN tasks t ON t.task_id=p.task WHERE p.task=?""", (task,)).fetchone()
+            slot = potential.prepare_slot(dict(row, old_arm=indexed), source_tree.classify(decode(row["description"])))
+            if indexed != slot[2][0]:
+                slots.append(slot)
+            examined += 1
+            if examined == 64:
+                break
+    if scanned < limit and examined < 64:
+        cursor = ""
+    installed = 0
+    if slots:
+        with database(frontier) as writer:
+            writer.execute("PRAGMA busy_timeout=125")
+            try:
+                writer.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", 0) & 255 != sqlite3.SQLITE_BUSY:
+                    raise
+                return dict(scanned=scanned, installed=0, deferred=len(slots))
+            current = writer.execute("SELECT mode,revision,updated FROM source_policy WHERE id=1").fetchone()
+            if not current or tuple(current) != policy:
+                return dict(scanned=scanned, installed=0, deferred=len(slots))
+            installed = potential.install_slots(writer, slots)
+    cache.execute("UPDATE slot_cursor SET task=? WHERE id=1", (cursor,))
+    return dict(scanned=scanned, installed=installed)
+
+
 def _apply(frontier, policy, changes):
     """Opportunistic CAS only. Foreground claim/release and new supply take priority."""
     if not changes:
@@ -454,6 +503,11 @@ def refresh(path, frontier, owner, kind, *, now, root=None, followup=None, basel
                 _trusted(corroboration.location(followup),book,revision,owner,kind,find,sample,first,live,stats)
         annual = _issues(path.parent,followup,owner,kind,find,sample,first,live,stats)
         _save(cache,bins,first,limit)
+        stats["slots"] = _repair(cache,front,frontier,policy,min(arm_limit,1024))
+        if stats["slots"]["installed"]:
+            # Reprice newly indexed groups in this same feedback call.
+            front = stack.enter_context(portal.readonly(frontier))
+            require(portal.decode_identity(front) == identity, "different pricing frontier")
         changes = _price(cache,front,first,arm_limit,live,annual,now,stats)
     stats["updated"], stats["deferred"] = _apply(frontier, policy, changes)
     stats["conflicts"] = len(changes) - stats["updated"] - stats["deferred"]
@@ -466,7 +520,9 @@ def tick(controller):
     require(node.role == "frontier" and node.kind == controller.node.kind, "wrong frontier")
     opts = node.values["frontier"]
     followup = controller.node.path(controller.cfg["followup"]) if controller.cfg.get("followup") else None
-    return refresh(controller.status.parent/"source-price.sqlite",node.root/"frontier.sqlite",
+    # Keep the former projection for rollback. Rebuild normalized query
+    # families from authoritative attempt and publication receipts.
+    return refresh(controller.status.parent/"source-price-v2.sqlite",node.root/"frontier.sqlite",
                    controller.owner["authority"],node.kind,now=time.time(),root=controller.root,
                    followup=followup,baseline=(opts.get("baseline") or {}).get("authority"),
                    consumer=opts["consumer_id"])

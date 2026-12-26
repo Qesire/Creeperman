@@ -145,6 +145,8 @@ def select(rows, *, prior, settled=(), prefer=(), integrity=None, reserved=(), s
                     listed[key] = rank
                     delivery[key] = (receipt, e, projected["key"])
         credits[url] = dict(sha256=receipt["sha256"], units=units)
+        if "elapsed_ms" in receipt:
+            credits[url]["elapsed_ms"] = integer(receipt["elapsed_ms"], 1)
     result = dict(credits=credits, entries=[delivery[k] for k in sorted(delivery)])
     if matches is not None:
         result["unmatched"] = [list(key) for key in sorted(seen - prior - settled - delivery.keys())]

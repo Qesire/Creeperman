@@ -628,6 +628,8 @@ class Frontier(ProviderBudget):
                     if stream:
                         grant["report_room"] = True
                     publication.turn(db, row["provider"], dispatch.turn_key(task))
+                    if not row["reuse"]:
+                        publication.potential.granted(db, node)
                     grant["features"] = dict(format=task["format"], contract=task["contract"],
                         provider=task["provider"], parser=task["parser_version"], network=bool(grant["requests_max"]),
                         input_bytes=task["input"]["bytes"], scratch_bytes=0 if row["reuse"] else row["scratch"],

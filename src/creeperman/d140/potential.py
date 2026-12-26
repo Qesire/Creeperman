@@ -12,6 +12,10 @@ from math import log1p
 from . import source_tree, portfolio
 from .common import decode, fingerprint, wire, require
 
+# Use an occasional successful non-reuse grant to rotate across live strata.
+# Idle checks, repeated RPCs and failed reservations consume no turns.
+EXPLORE_EVERY = 8
+
 DDL = """
 CREATE TABLE IF NOT EXISTS edition_live(task TEXT PRIMARY KEY, series TEXT) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS edition_live_by_series ON edition_live(series);
@@ -40,6 +44,17 @@ CREATE TABLE IF NOT EXISTS source_arms(
  CHECK (waiting>=0 AND working>=0)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS source_best ON source_arms(
  provider,shape,version,network,strength DESC,sent,id) WHERE waiting>0;
+CREATE TABLE IF NOT EXISTS source_rotation(
+ seq INTEGER PRIMARY KEY,arm TEXT UNIQUE REFERENCES source_arms(id) ON DELETE CASCADE,
+ provider TEXT,shape TEXT,version TEXT,network INTEGER);
+CREATE INDEX IF NOT EXISTS rotation_lane ON source_rotation(provider,shape,version,network,seq);
+CREATE TABLE IF NOT EXISTS source_turns(node TEXT PRIMARY KEY,grants INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS source_requeue AFTER UPDATE OF waiting,sent ON source_arms
+ WHEN (NEW.waiting=0)<>(OLD.waiting=0) OR NEW.sent<>OLD.sent BEGIN
+ DELETE FROM source_rotation WHERE arm=NEW.id;
+ INSERT INTO source_rotation(arm,provider,shape,version,network)
+ SELECT NEW.id,NEW.provider,NEW.shape,NEW.version,NEW.network WHERE NEW.waiting>0;
+END;
 CREATE TABLE IF NOT EXISTS source_slots(
  task TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
  arm TEXT NOT NULL REFERENCES source_arms(id), state TEXT, priority INTEGER, due REAL, created REAL, seq INTEGER
@@ -122,17 +137,41 @@ def rating(leaf, facts, parent=None, service=None):
     # a yet-unverified lead. The ranking distinguishes these even if reported
     # together. A failed lookup shrinks lead utility, not earned value.
     lead = (log1p(outside)+2*log1p(urls))*(1+confirmed)/(1+max(progress, confirmed))
-    qualified = log1p(mixed("dated_novel"))
+    # Dampen the volume of one unusually dense report, not the number
+    # of reports. A stable rate of dated B-outer observations should not
+    # fall as log(n)/n just because that source has been sampled more.
+    screened = mixed("screened")
+    qualified = screened * log1p(mixed("dated_novel") / screened) if screened else 0.
     # Trusted mentions buy exploration, without double-counting accepted EED.
     trust = log1p(mixed("trusted")) + log1p(mixed("trusted_units")/10000)
-    signal = 80*evidence+3*qualified+2*trust+lead
-    merit = (explore+signal)*reliability/((1+den)*average**.65)
+    signal = 80*evidence+2*trust+lead
+    # Keep the established prior for unknown cost. Once screened, scale
+    # the observed rate by measured service cost, not a pseudo-download.
+    measured = max(.1, spent/den) if den and screened else average
+    merit = ((explore+signal)/average**.65 + 3*qualified/measured**.65)*reliability/(1+den)
     reason = ("credited" if f["eed_units"] else "dated" if f["dated_novel"] else
               "trusted" if f["trusted"] else "explicit" if f["explicit"] else "leads" if f["leads"] else
               "faults" if f["failed"]>f["complete"] else
               "awaiting" if f["pending"] else "low_return" if total else
               "related" if parent_n else "explore")
     return max(1, round(100000*merit)), reason
+
+
+def initialize(db):
+    # An existing ranked Frontier already has active arms. Seed one ticket
+    # per waiting arm once, in deterministic order, not one per task.
+    if db.execute("SELECT 1 FROM identity WHERE name='source-rotation-v1'").fetchone():
+        return
+    db.execute("""INSERT OR IGNORE INTO source_rotation(arm,provider,shape,version,network)
+                  SELECT id,provider,shape,version,network FROM source_arms
+                  WHERE waiting>0 ORDER BY sent,id""")
+    db.execute("INSERT INTO identity VALUES('source-rotation-v1',?)", (wire({"schema": 1}),))
+
+
+def granted(db, node):
+    db.execute("""INSERT INTO source_turns(node,grants)
+        SELECT ?,1 FROM source_policy WHERE id=1 AND mode='rank'
+        ON CONFLICT(node) DO UPDATE SET grants=grants+1""", (node,))
 
 
 def enabled(db):
@@ -189,32 +228,61 @@ def unindexed(db, limit):
         yield dict(row), source_tree.classify(decode(row["description"]))
 
 
-def install(db, rows):
+def prepare_slot(row, leaf):
+    signature = (row["provider"], row["shape"], row["version"], row["network"])
+    return row["task"], row["description"], _arm_values(leaf, signature), row.get("old_arm")
+
+
+def install_slots(db, slots):
     applied = 0
-    for row, leaf in rows:
-        fresh = db.execute("""SELECT p.* FROM published p JOIN tasks t ON t.task_id=p.task
-            WHERE p.task=? AND t.description=?""",(row["task"],row["description"])).fetchone()
-        if fresh:
-            applied += _tag(db,fresh,leaf)
+    for task, body, values, old_arm in slots:
+        fresh = db.execute("""SELECT p.provider,p.shape,p.version,p.network
+            FROM published p JOIN tasks t ON t.task_id=p.task
+            WHERE p.task=? AND t.description=?""", (task,body)).fetchone()
+        if fresh and tuple(fresh) == values[3:7]:
+            if old_arm is not None:
+                # Replace only the exact stale READY classification observed
+                # earlier. Never change an in-flight grant or its attempt.
+                moved = db.execute("""DELETE FROM source_slots WHERE task=? AND arm=?
+                                      AND state='READY'""", (task, old_arm))
+                if not moved.rowcount:
+                    continue
+            applied += _place(db, task, values)
     return applied
 
 
+def install(db, rows):
+    return install_slots(db, (prepare_slot(row, leaf) for row, leaf in rows))
+
+
 def claim(db, params, lanes, eligibility, joins):
-    """Find the highest compatible subgroup across all live provider lanes.
+    """Select the highest score or the next fair turn across compatible lanes.
 
     An already-paid input keeps precedence at the caller. Idle domains do not
     become HTTP grants, and a cooling lane cannot block a different provider.
     """
+    turn = db.execute("SELECT grants FROM source_turns WHERE node=?", (params["node"],)).fetchone()
+    explore = turn and (turn[0]+1) % EXPLORE_EVERY == 0
+    if explore:
+        # Rotate the oldest still-eligible arm, even within a provider and
+        # contract. A newly arriving arm cannot jump ahead of a waiting one.
+        columns = "-a.seq,0,a.arm"
+        source = "source_rotation a INDEXED BY rotation_lane"
+        key, ready, order = "a.arm", "", "a.seq"
+    else:
+        columns = "a.strength,a.sent,a.id"
+        source = "source_arms a INDEXED BY source_best"
+        key, ready, order = "a.id", "AND a.waiting>0", "a.strength DESC,a.sent,a.id"
     winner = None
     for provider, shape, version, network in lanes:
         params.update(provider=provider, shape=shape, version=version, network=network)
         # The coverage/resource predicates are identical to unranked publication.
-        row = db.execute(f"""SELECT a.strength,a.sent,a.id FROM source_arms a INDEXED BY source_best
-            CROSS JOIN source_slots m INDEXED BY source_order ON m.arm=a.id AND m.state='READY'
+        row = db.execute(f"""SELECT {columns} FROM {source}
+            CROSS JOIN source_slots m INDEXED BY source_order ON m.arm={key} AND m.state='READY'
             CROSS JOIN tasks t ON t.task_id=m.task {joins}
             WHERE a.provider=:provider AND a.shape=:shape AND a.version=:version
-              AND a.network=:network AND a.waiting>0 AND m.due<=:now AND {eligibility}
-            ORDER BY a.strength DESC,a.sent,a.id LIMIT 1""", params).fetchone()
+              AND a.network=:network {ready} AND m.due<=:now AND {eligibility}
+            ORDER BY {order} LIMIT 1""", params).fetchone()
         if row and (winner is None or (row[0], -row[1])>(winner[0], -winner[1])):
             winner = row
     if not winner:
