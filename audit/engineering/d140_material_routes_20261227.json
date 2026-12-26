@@ -25,6 +25,23 @@
         "dated_pdf_directory": 1
       }
     },
+    "datacite": {
+      "content_urls": 0,
+      "landing_pages": {
+        "groups": [
+          {
+            "count": 20,
+            "recipes": [],
+            "state": "unmapped"
+          }
+        ],
+        "rows": 20,
+        "states": {
+          "unmapped": 20
+        },
+        "unmapped_checks": {}
+      }
+    },
     "historical_queue": {
       "deferred": {
         "coverage": {
@@ -66,6 +83,26 @@
           "collection_listing": 3,
           "source_file": 1
         }
+      }
+    },
+    "references": {
+      "exact_url_timestamp_hints": {
+        "1996": 1,
+        "1997": 1
+      },
+      "locators": {
+        "groups": [
+          {
+            "count": 11,
+            "recipes": [],
+            "state": "unmapped"
+          }
+        ],
+        "rows": 11,
+        "states": {
+          "unmapped": 11
+        },
+        "unmapped_checks": {}
       }
     }
   },

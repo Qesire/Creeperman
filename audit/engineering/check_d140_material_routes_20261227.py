@@ -10,14 +10,49 @@ import platform
 from statistics import median
 from tempfile import TemporaryDirectory
 import time
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
+from creeperman.core import YEARS, timestamp_year, url_host
 from creeperman.d140 import custodian_awards, material_routes
 from creeperman.d140.common import DEFAULT_LIMITS, decode, require, wire
+from creeperman.wiki_references import WAYBACK
+
+
+def reference_hints(rows):
+    """Recheck the locator against the cited URL. No capture fetched or inferred."""
+    years = Counter()
+    for row in rows:
+        archive = urlsplit(row["archive_locator"])
+        match = WAYBACK.fullmatch(archive.path)
+        hint = None
+        if archive.hostname == "web.archive.org" and match:
+            original = match[2] + ("?" + archive.query if archive.query else "")
+            if (original == row["original_url"] == row["url"] and url_host(original) == row["hostname"]
+                    and timestamp_year(match[1]) in YEARS):
+                hint = match[1]
+                years[hint[:4]] += 1
+        require(hint == row["archive_timestamp_hint"], "reference locator mismatch")
+    return dict(years)
 
 
 def retained():
     reports = {}
+    if path := os.environ.get("D140_DISCOVERY_INTAKE"):
+        raw = Path(path).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == "c64b68b59012c78b2091320122e07e500e60ed240368053404d1daa7ce4e891d",
+                "different discovery intake")
+        # source_review_queue.jsonl in this bundle is the same snapshot as below.
+        with ZipFile(BytesIO(raw)) as archive:
+            titles = [decode(line) for line in archive.read("archives_unleashed_datacite.jsonl").splitlines()]
+            refs = [decode(line) for line in archive.read("wikipedia_historical_references.jsonl").splitlines()]
+        require(all(row["historical_year_verified"] is False for row in titles + refs), "unexpected verification")
+        reports["datacite"] = dict(
+            landing_pages=material_routes.audit({"url": row["landing_url"]} for row in titles),
+            content_urls=sum(len(row["publisher_content_urls"]) for row in titles))
+        reports["references"] = dict(
+            locators=material_routes.audit({"url": row["archive_locator"]} for row in refs),
+            exact_url_timestamp_hints=reference_hints(refs))
     if path := os.environ.get("D140_MATERIAL_QUEUE"):
         raw = Path(path).read_bytes()
         require(hashlib.sha256(raw).hexdigest() == "053d96af1b299af45cb9f678ef9569cc2d0a97b8b305841295925c28909e4d7b",

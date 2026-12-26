@@ -16,9 +16,10 @@ Pastinter 历史两批的 B 外密度为 123 / 295 = **0.417 键/页**。另一�
 
 ## 入口实际覆盖
 
-[检查程序](../../audit/engineering/check_d140_material_routes_20261227.py)对两份独立留存件按摘要验真，输出[机器可读汇总](../../audit/engineering/d140_material_routes_20261227.json)。这两个快照均早于本次检查，不能代表当前在线队列。
+[检查程序](../../audit/engineering/check_d140_material_routes_20261227.py)对历史队列、发现包和已完成任务包按摘要验真，输出[机器可读汇总](../../audit/engineering/d140_material_routes_20261227.json)。这些快照均早于本次检查，不能代表当前在线队列。
 
 - 历史发现队列的 13 条 pending 中有 9 条书目、3 条集合页和 1 个文件。另有 7 条 deferred。20 条均未直接匹配专用入口。唯一 pending 文件是 UKWA ds.1 分类表，JISC 规则需要 ds.2 主机链接图。应沿上游记录核验相应原件，不能替换 URL 片段后发请求。
+- 发现包中的队列与上项相同，只统计一次。另查 Archives Unleashed 的 20 条 DataCite 书目，均无出版方提供的内容地址。11 条 Wikipedia 失效链接引用的归档地址均未命中专用入口，其中 2 条的原始网址与目标年时间戳可配对，1996、1997 各一条。先按这两条的原始网址和时间查留存索引或响应回执。只有引用元数据时保留为线索，不能按引用年或回放链接直接入账。
 - 五项已完成任务中只有 Luckman 同时匹配来源、字节数、声明校验值。另有 3 个 ISO 和 1 份 PDF 需要新证据。在带实际回执的审核中，留存解析段还要经过内容摘要、成员位置和条目角色复核。
 - 16 个发现方向中有 8 个映射到具体入口。A1、A8、B1、B2、B4、B5、B6 尚无此表中的专用规则，C 为对照。A1 即使获分配 30% 的平台探索份额，也不能由此推断有对应的直接结算能力。现有份额、生产开关、站点许可及基线策略均保持原状。
 
@@ -72,6 +73,7 @@ python -m creeperman.d140.portfolio_runtime --config "$PRIVATE/frontier.json" pr
 
 ```sh
 export D140_REVIEW_REPLAY="$PRIVATE/creeperman-retained-results-20261206.zip"
+export D140_DISCOVERY_INTAKE="$PRIVATE/Creeperman_discovery_intake.zip"
 export D140_MATERIAL_QUEUE="$PRIVATE/Creeperman_source_review_queue.jsonl"
 PYTHONPATH=src python audit/engineering/check_d140_material_routes_20261227.py
 python -m pytest -q -rs tests/test_d140_material_routes.py tests/test_d140_publisher_handoff.py \
