@@ -1,0 +1,100 @@
+{
+  "approval": null,
+  "bare_input": {
+    "https": "original_purpose_unresolved",
+    "retained": "original_purpose_unresolved"
+  },
+  "baseline_delta": null,
+  "counts": {
+    "blocks": 5067,
+    "invalid_ambiguous_or_out_of_range_date": 33,
+    "missing_date": 12,
+    "missing_or_multiple_titles": 7,
+    "named_site_blocks": 1474,
+    "no_site_field": 189,
+    "typed_dated_appearances": 1997
+  },
+  "date_precision": {
+    "day": 1918,
+    "month": 14,
+    "year": 65
+  },
+  "expanded_bytes": 4134545,
+  "expanded_sha256": "71f4898e6aa5ab3a62e2e9681c8cc1b58f6733e8febd48bc90080d439ba46288",
+  "generic_text": {
+    "by_year": {
+      "1996": 47,
+      "1997": 134,
+      "1998": 248,
+      "1999": 203,
+      "2000": 155,
+      "2001": 169
+    },
+    "distinct_hosts": 824,
+    "exact_host_years": 956,
+    "matches_per_decision": {
+      "0": 85,
+      "1": 1912
+    },
+    "undated_observations": 2518,
+    "unmatched_offsets_rejected_as_ambiguous": 85
+  },
+  "http": {
+    "catalog": {
+      "bytes": 7703,
+      "first_byte_s": 2.838689,
+      "headers_sha256": "6b222c1ac7b558342bed604c071ffc42e6eb5ddbd1eb6233d0a3f2aab82a870e",
+      "sha256": "d3ffd64d58fff089d2f39df5e343e3da9086af8a785fa6f9edb39682179560c1",
+      "status": 200,
+      "total_s": 2.83883
+    },
+    "robots": {
+      "bytes": 702,
+      "first_byte_s": 4.057843,
+      "headers_sha256": "f4316262e3dcdc681e5247884389de7e4308b3230448376cbf39e35d043426b3",
+      "sha256": "73da0fc63a33f74b9c1a336b2bbee540c86dcd7539a8116e499823ada826ba6f",
+      "status": 200,
+      "total_s": 4.057988
+    },
+    "volume": {
+      "bytes": 1228801,
+      "first_byte_s": 6.037539,
+      "headers_sha256": "ce3cc4e69ad82f00b2aa5aaf6e4f3a0779faf411b8c248b9264796a31fadaabb",
+      "sha256": "2431b373204f8a5aedf2100652f60a3e0ec635506638a09a9a3e4cd030c4191d",
+      "status": 200,
+      "total_s": 6.231463
+    }
+  },
+  "implementation": "280a879697c8e6436d35c482154802316b1419f5bbbf45c1c99742271f448bd7",
+  "net_eed": null,
+  "offline_transport_probe": {
+    "content_encoding": "x-gzip",
+    "outcome": "blocked",
+    "reason": "unexpected_encoding",
+    "robots_delay_s": 2.0,
+    "volume_bytes_written": 0
+  },
+  "recipe": "lsm-site-v2",
+  "schema": "d140.live-lsm-audit.v1",
+  "site_observations": {
+    "by_year": {
+      "1996": 48,
+      "1997": 135,
+      "1998": 256,
+      "1999": 214,
+      "2000": 164,
+      "2001": 183
+    },
+    "distinct_hosts": 860,
+    "exact_host_years": 1000,
+    "matches_per_decision": {
+      "1": 1997
+    },
+    "undated_observations": 2056
+  },
+  "site_only_host_years": 44,
+  "status": "diagnostic_only",
+  "total_bytes": 1237206,
+  "total_request_s": 13.128281,
+  "witnessed_blocks": 1422
+}

@@ -1,0 +1,268 @@
+{
+  "approved": null,
+  "baseline_delta": null,
+  "body_bytes": 382956,
+  "books": 13,
+  "by_year": {
+    "1999": 15,
+    "2000": 92,
+    "2001": 122
+  },
+  "capture_fingerprint": "43be945583f46a5a3cc1f58a1d6368e14e79fc221ac6a857e3d1e578c7b67bc4",
+  "delivered_batches": 17,
+  "details": 1,
+  "distinct_hosts": 125,
+  "exact_host_years": 229,
+  "http_200": 24,
+  "literal_hits": 85,
+  "mismatch_seconds": 53.328567,
+  "mismatches": {
+    "\"中学\"": "duplicate_except_generation_time",
+    "\"同学录\"": "duplicate_except_generation_time",
+    "\"校友\"": "duplicate_except_generation_time",
+    "163.net": "zero_results_for_dotless_term",
+    "yeah.net": "zero_results_for_dotless_term"
+  },
+  "net_eed": null,
+  "page_stats": [
+    {
+      "entries": 24,
+      "first_in_sample": 24,
+      "kind": "search",
+      "literal_hits": 1,
+      "number": 1,
+      "results": 23551,
+      "seconds": 20.227504,
+      "term": "中学",
+      "unique_keys": 24,
+      "visible": 10
+    },
+    {
+      "entries": 12,
+      "first_in_sample": 12,
+      "kind": "search",
+      "literal_hits": 0,
+      "number": 1,
+      "results": 2001,
+      "seconds": 7.9901,
+      "term": "免费空间",
+      "unique_keys": 12,
+      "visible": 10
+    },
+    {
+      "entries": 23,
+      "first_in_sample": 16,
+      "kind": "search",
+      "literal_hits": 0,
+      "number": 1,
+      "results": 4815,
+      "seconds": 13.44066,
+      "term": "同学录",
+      "unique_keys": 23,
+      "visible": 10
+    },
+    {
+      "entries": 10,
+      "first_in_sample": 10,
+      "kind": "search",
+      "literal_hits": 10,
+      "number": 1,
+      "results": 4747,
+      "seconds": 7.142297,
+      "term": "开发区",
+      "unique_keys": 10,
+      "visible": 10
+    },
+    {
+      "entries": 18,
+      "first_in_sample": 15,
+      "kind": "search",
+      "literal_hits": 1,
+      "number": 1,
+      "results": 722,
+      "seconds": 4.635443,
+      "term": "校友",
+      "unique_keys": 17,
+      "visible": 10
+    },
+    {
+      "entries": 24,
+      "first_in_sample": 19,
+      "kind": "search",
+      "literal_hits": 1,
+      "number": 1,
+      "results": 13979,
+      "seconds": 15.38531,
+      "term": "校园网",
+      "unique_keys": 24,
+      "visible": 10
+    },
+    {
+      "entries": 1,
+      "first_in_sample": 0,
+      "kind": "detail",
+      "seconds": 3.341952,
+      "unique_keys": 1
+    },
+    {
+      "entries": 10,
+      "first_in_sample": 9,
+      "kind": "search",
+      "literal_hits": 10,
+      "number": 2,
+      "results": 4747,
+      "seconds": 13.38431,
+      "term": "开发区",
+      "unique_keys": 9,
+      "visible": 10
+    },
+    {
+      "entries": 21,
+      "first_in_sample": 15,
+      "kind": "search",
+      "literal_hits": 0,
+      "number": 2,
+      "results": 722,
+      "seconds": 6.430086,
+      "term": "校友",
+      "unique_keys": 21,
+      "visible": 10
+    },
+    {
+      "entries": 20,
+      "first_in_sample": 10,
+      "kind": "search",
+      "literal_hits": 0,
+      "number": 1,
+      "results": 2409,
+      "seconds": 7.794204,
+      "term": "校友会",
+      "unique_keys": 20,
+      "visible": 10
+    },
+    {
+      "entries": 19,
+      "first_in_sample": 18,
+      "kind": "search",
+      "literal_hits": 10,
+      "number": 1,
+      "results": 18222,
+      "seconds": 27.603831,
+      "term": "经济技术开发区",
+      "unique_keys": 19,
+      "visible": 10
+    },
+    {
+      "entries": 19,
+      "first_in_sample": 19,
+      "kind": "search",
+      "literal_hits": 10,
+      "new_non_www_suffix_keys": 0,
+      "number": 1,
+      "results": 497,
+      "seconds": 5.091934,
+      "term": "163",
+      "unique_keys": 19,
+      "visible": 10
+    },
+    {
+      "entries": 4,
+      "first_in_sample": 4,
+      "kind": "search",
+      "literal_hits": 2,
+      "new_non_www_suffix_keys": 0,
+      "number": 1,
+      "results": 2,
+      "seconds": 3.743531,
+      "term": "yeah",
+      "unique_keys": 4,
+      "visible": 2
+    },
+    {
+      "entries": 19,
+      "first_in_sample": 17,
+      "kind": "search",
+      "literal_hits": 10,
+      "new_non_www_suffix_keys": 9,
+      "number": 2,
+      "results": 497,
+      "seconds": 4.675126,
+      "term": "163",
+      "unique_keys": 19,
+      "visible": 10
+    },
+    {
+      "entries": 20,
+      "first_in_sample": 16,
+      "kind": "search",
+      "literal_hits": 10,
+      "new_non_www_suffix_keys": 12,
+      "number": 3,
+      "results": 497,
+      "seconds": 3.979524,
+      "term": "163",
+      "unique_keys": 20,
+      "visible": 10
+    },
+    {
+      "entries": 19,
+      "first_in_sample": 13,
+      "kind": "search",
+      "literal_hits": 10,
+      "new_non_www_suffix_keys": 9,
+      "number": 4,
+      "results": 497,
+      "seconds": 7.021919,
+      "term": "163",
+      "unique_keys": 19,
+      "visible": 10
+    },
+    {
+      "entries": 17,
+      "first_in_sample": 12,
+      "kind": "search",
+      "literal_hits": 10,
+      "new_non_www_suffix_keys": 8,
+      "number": 5,
+      "results": 497,
+      "seconds": 5.908757,
+      "term": "163",
+      "unique_keys": 17,
+      "visible": 10
+    }
+  ],
+  "parser_rows": 1463,
+  "schema": "d140.pastinter-live-audit.v1",
+  "search_pages": 16,
+  "selector_matches": 280,
+  "token_163": {
+    "both_years": 17,
+    "by_publication": {
+      "200012": 19,
+      "200101": 19
+    },
+    "distinct_detail_ids": 41,
+    "non_www_163_net_hosts": 21,
+    "non_www_163_net_keys": 38,
+    "seconds": 26.67726
+  },
+  "token_query_suffixes": {
+    "163.net": {
+      "hosts": 22,
+      "keys": 41,
+      "non_www_keys": 38
+    },
+    "go.163.com": {
+      "hosts": 3,
+      "keys": 6,
+      "non_www_keys": 6
+    },
+    "yeah.net": {
+      "hosts": 1,
+      "keys": 2,
+      "non_www_keys": 0
+    }
+  },
+  "transfer_seconds": 223.693399,
+  "visible": 152
+}
