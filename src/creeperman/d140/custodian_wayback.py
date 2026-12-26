@@ -13,19 +13,25 @@ _LOCATOR = "json:/archived_snapshots/closest"
 _REPLAY = re.compile(r"https?://web[.]archive[.]org/web/([0-9]{14})/(https?://[^\s]+)")
 
 
-def _request(source, response):
+def binding(source):
     parsed = urlsplit(source)
     require((parsed.scheme, parsed.netloc, parsed.path) == ("https", "archive.org", "/wayback/available")
             and not parsed.fragment and not any(c.isspace() for c in source), "unrecognized IA availability URL")
     pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
     query = dict(pairs)
     require(len(query) == len(pairs) and set(query) == {"url", "timestamp"}
-            and re.fullmatch(r"[0-9]{4,14}", query["timestamp"])
-            and response.get("url") == query["url"] and response.get("timestamp") == query["timestamp"],
+            and re.fullmatch(r"[0-9]{4,14}", query["timestamp"]),
             "different IA availability query")
     raw = query["url"]
     require(not any(c.isspace() for c in raw) and "@" not in urlsplit(raw).netloc, "invalid availability target")
-    return url_host(raw)
+    return url_host(raw), query
+
+
+def _request(source, response):
+    root, query = binding(source)
+    require(response.get("url") == query["url"] and response.get("timestamp") == query["timestamp"],
+            "different IA availability query")
+    return root
 
 
 def decisions(data, *, task, context, receipt, location, reviewer):

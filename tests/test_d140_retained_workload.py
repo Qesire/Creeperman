@@ -18,7 +18,7 @@ from test_d140_delivery import serving
 from test_d140_local import start
 
 from creeperman import source_review
-from creeperman.d140 import local, metrics, trial
+from creeperman.d140 import local, material_routes, metrics, trial
 from creeperman.d140.common import uid
 from creeperman.d140.transport import Client
 from creeperman.d140.worker import Worker
@@ -129,6 +129,9 @@ def test_recorded_export_all_jobs_and_verified_review_sidecars():
         bundle.write_bytes(raw)
         jobs = [name[:-8] for name in archive.namelist() if name.endswith("/job.json")]
         assert len(jobs) == 5
+        routing = material_routes.audit(json.loads(archive.read(prefix + "job.json"))["task"] for prefix in jobs)
+        assert routing["states"] == {"pin_match": 1, "unmapped": 4}
+        assert routing["unmapped_checks"] == {"dated_pdf_directory": 1, "dated_media_directory": 3}
         for i, prefix in enumerate(jobs):
             job = json.loads(archive.read(prefix + "job.json"))
             parser = json.loads(archive.read(prefix + "result.manifest.json"))["manifest"]

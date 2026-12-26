@@ -13,7 +13,7 @@ VERSION = "d140.ia-cdx.response.v1"
 _REQUIRED = {"timestamp", "original", "statuscode", "mimetype", "digest"}
 
 
-def _table(data, source):
+def binding(source):
     # Legacy CDX requests sometimes requested a cursor and omitted length.
     # Normalize the transport flag solely for validating common query fields.
     # Keep the authenticated URL, bytes, row ordinals and header unchanged.
@@ -23,7 +23,11 @@ def _table(data, source):
     cursor = [v for k, v in pairs if k == "showResumeKey"]
     require(cursor in ([], ["true"], ["false"]), "invalid CDX cursor mode")
     normalized = parts._replace(query=urlencode([(k, v) for k, v in pairs if k != "showResumeKey"]))
-    root, mode, query = custodian_ia_cdx._binding(normalized.geturl())
+    return (*custodian_ia_cdx._binding(normalized.geturl()), cursor)
+
+
+def _table(data, source):
+    root, mode, query, cursor = binding(source)
     rows = json.loads(data.decode("utf-8"))
     require(isinstance(rows, list) and rows and isinstance(rows[0], list), "missing CDX header")
     names = rows[0]

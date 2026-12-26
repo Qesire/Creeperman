@@ -124,6 +124,9 @@ def update(frontier, queue, source, checksum, *, mode, now=None, resuming=False)
     pending = plan(frontier, queue, source, checksum, now=now) if mode in ("activate", "preview") else []
     out = dict(state=mode, at=now, plan=p.PLAN, discovery_only=True, digest=fingerprint([templates, pending]),
                candidates=dict(Counter(v["ticket"]["rank"] for v in pending)), assigned=0, withdrawn=0)
+    if mode in ("preview", "report"):
+        from . import material_routes
+        out["material_routes"] = material_routes.coverage()
     if mode == "preview":
         return dict(out, directions={v["rank"]: v["dependency"] for v in templates})
     if mode == "activate":
