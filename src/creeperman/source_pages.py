@@ -862,6 +862,7 @@ class PageFrontier:
             has_local = self.index_local_pages()
         expansion=self.refresh_source_expansion(max_local_pages,max_depth,max_children)
         used=0;reused=0;parsed_count=0;excluded=set()
+        robots_ready = False
         ready = list(robots_waits.values()) if defer_wait else None
         while used<limit:
             if has_local and reused < max_local_pages:
@@ -994,6 +995,9 @@ class PageFrontier:
                     self.db.execute("INSERT OR REPLACE INTO page_robots_decisions VALUES(?,?,?,?)",
                         (u,user_agent,checked,canonical(policy).decode()))
                 if used>=limit:
+                    # The one-request owner can resume the already checked
+                    # page next turn. The scheduler still enforces all clocks.
+                    robots_ready = code == 200 and policy["allowed"] and not policy["delay"] and not policy["windows"]
                     break
             if not policy["allowed"]:
                 with self.db:
@@ -1032,6 +1036,7 @@ class PageFrontier:
         from .parser_factory.tasks import summary as parser_task_summary
         return {"attempted_this_run":used,"reused_local_this_run":reused,"excluded_hosts_this_run":sorted(excluded),
                 "pages_parsed_this_run":parsed_count,
+                **({"robots_ready": True} if robots_ready else {}),
                 "source_handoff":handoff, "next_ready_at":min(ready) if ready else None,
                 "robots_waiting":len(robots_waits),
                 "page_relevance":relevance,

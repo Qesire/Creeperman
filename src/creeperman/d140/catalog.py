@@ -376,17 +376,20 @@ class Producer:
         return snapshot(self.path, self.kind)
 
     def _line(self, decision, db, seen):
-        source = _source(decision, self.kind, db, seen)
-        require(source["format"] in self.formats, "unsupported_native_format")
-        parsed = urlsplit(source["source_url"])
+        # A local format or route change replays the feed. Avoid reading
+        # whole metadata bodies for rows this configuration cannot release.
+        task = decision["task"]
+        require(task["format"] in self.formats, "unsupported_native_format")
+        parsed = urlsplit(task["source_url"])
         route = self.routes.get(parsed.hostname)
         require(route and parsed.port is None, "source_route_required")
         if route["transport"] == "https":
             require(parsed.scheme == "https", "https_required")
         else:
-            require(source["checksums"].get("sha256") and source.get("expected_bytes") is not None,
+            require(task["checksums"].get("sha256") and task.get("expected_bytes") is not None,
                     "retained_identity_required")
-        values = {"priority": decision["task"]["priority"], **route, "source": source}
+        source = _source(decision, self.kind, db, seen)
+        values = {"priority": task["priority"], **route, "source": source}
         return wire(_seal(values, decision, self.key) if self.key else values) + b"\n"
 
     def _read(self, db, write):

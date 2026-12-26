@@ -270,6 +270,39 @@ def test_changed_scope_kind_and_route_recheck_the_current_witness_set(tmp_path):
         assert producer.project(other.db)["reset_reason"] == "generation_changed"
 
 
+def test_local_filters_skip_body_reads_but_rebinding_checks_every_publishable_source(tmp_path):
+    from contextlib import closing
+    from creeperman.source_frontier import Frontier
+    from test_source_intake import import_files
+
+    producer = _producer(tmp_path)
+    other = "elsewhere.example.org"
+    with closing(Frontier(producer.path)) as frontier:
+        unsupported = import_files(frontier, {"url": f"https://{HOST}/files/archive.warc.gz"})
+        unrouted = import_files(frontier, {"url": f"https://{other}/files/archive.cdx"})
+        valid = import_files(frontier, {"url": f"https://{HOST}/files/guide.cdx"})
+        reads = []
+
+        def trace(sql):
+            if sql.startswith("SELECT rowid FROM bodies WHERE sha="):
+                reads.append(sql)
+
+        frontier.db.set_trace_callback(trace)
+        first = producer.project(frontier.db)
+        assert first["counts"] == {"consume": 1, "defer": 2}
+        assert len(reads) == 1 and valid in reads[0]
+        with frontier.db:
+            frontier.db.execute("UPDATE bodies SET bytes=? WHERE sha=?", (b"damaged", unrouted))
+        rebound = catalog.Producer(producer.state, producer.directory, data_kind=KIND,
+                                  routes={HOST: ROUTE, other: ROUTE}, formats=["warc", "cdx"])
+        reads.clear()
+        second = rebound.project(frontier.db)
+        assert second["reset_reason"] == "binding_changed"
+        assert second["counts"] == {"consume": 2, "defer": 1}
+        assert any(d["reason"] == "retained metadata digest mismatch" for d in second["decisions"])
+        assert len(reads) == 3 and all(any(key in sql for sql in reads) for key in (unsupported, unrouted, valid))
+
+
 def test_repository_research_operations_restore_without_network(tmp_path):
     config = Path(__file__).resolve().parents[1] / "config"
     producer = catalog.Producer(tmp_path / "owner", tmp_path / "feeds", data_kind="recorded", routes={},

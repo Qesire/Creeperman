@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS supply_files(
  name TEXT PRIMARY KEY, sha TEXT, size INTEGER, state TEXT, turn INTEGER DEFAULT 0,
  position INTEGER DEFAULT 0, line INTEGER DEFAULT 0, error TEXT);
 CREATE INDEX IF NOT EXISTS next_feed ON supply_files(state,turn,name);
+CREATE TABLE IF NOT EXISTS transfer_wait(
+ name TEXT PRIMARY KEY REFERENCES supply_files, until REAL NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS supply_receipts(
  name TEXT REFERENCES supply_files, line INTEGER, checksum TEXT, disposition TEXT,
  task_id TEXT, created INTEGER, existing INTEGER, reason TEXT, PRIMARY KEY(name,line)) WITHOUT ROWID;
@@ -234,6 +236,7 @@ class Supply:
         self.last_version = None
         self.pending_reports = set()
         self.pending_files = set()
+        self.transfer_retries = {}
         self._writes = _WriteWindow()
         self._prepared_grants = None
         self._busy_turns = 0
@@ -246,25 +249,53 @@ class Supply:
         waiting = False
         if self.source_reader is None:
             return waiting
-        for row in db.execute("SELECT * FROM supply_files WHERE state='TRANSFER' ORDER BY name LIMIT 3").fetchall():
+        rows = db.execute("""SELECT f.*,w.until FROM supply_files f LEFT JOIN transfer_wait w USING(name)
+                          WHERE f.state='TRANSFER' ORDER BY f.turn,f.name LIMIT 3""").fetchall()
+        active = {r["name"] for r in rows}
+        for name in self.transfer_retries.keys() - active:
+            del self.transfer_retries[name]
+        for row in rows:
+            name = row["name"]
+            # One broken file must neither hold up other lanes nor be retried
+            # on every hot publisher tick. Keep explicit peer waits on restart.
+            due, delay = self.transfer_retries.get(name, (0, 0))
+            due = max(due, row["until"] or 0)
+            if due > self.frontier.clock():
+                waiting = True
+                self.transfer_retries[name] = due, delay
+                continue
+            until = None
             try:
                 receive(self.source_reader, row, mkdir(self.received), self.periodical_pages,
                         self.frontier.kind, self.source_reserve)
                 status, error = "PENDING", None
-            except (OSError, http.client.HTTPException):
+            except (OSError, http.client.HTTPException) as exc:
                 waiting = True
                 status, error = "TRANSFER", "transfer_unavailable"
+                delay = min(30, max(1, 2 * delay))
+                now = self.frontier.clock()
+                if retry := getattr(exc, "retry_after_s", None):
+                    until = now + retry
+                self.transfer_retries[name] = max(now + delay, until or 0), delay
             except (ValueError, TypeError, KeyError, RecursionError):
                 status, error = "QUARANTINED", "invalid_transfer"
-            if status != row["state"] or error != row["error"]:
+            if status != "TRANSFER":
+                self.transfer_retries.pop(name, None)
+            if status != row["state"] or error != row["error"] or until != row["until"]:
                 with db:
                     db.execute("UPDATE supply_files SET state=?,error=? WHERE name=? AND state='TRANSFER'",
-                               (status, error, row["name"]))
+                               (status, error, name))
+                    if until:
+                        db.execute("INSERT OR REPLACE INTO transfer_wait VALUES(?,?)", (name, until))
+                    elif row["until"] is not None:
+                        db.execute("DELETE FROM transfer_wait WHERE name=?", (name,))
         return waiting
 
     def changed(self, watcher=None):
         """Cheap local wake signal. Only the sealed receipt can authorize an admission."""
         if self.last_scan != _stat(self.directory.stat()):
+            return True
+        if self.transfer_retries and self.frontier.clock() >= min(t for t, _ in self.transfer_retries.values()):
             return True
         # External witnesses need not change the feed directory or the
         # Frontier WAL. Only probe missing, trusted paths from the last page.

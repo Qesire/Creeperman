@@ -83,6 +83,78 @@ def test_pages_to_supply_and_ready_document(tmp_path):
 
 
 @pytest.mark.parametrize("lane", ["pages", "catalog"])
+def test_local_candidate_backlog_reaches_supply_without_network_sleeps(tmp_path, lane):
+    from contextlib import closing
+    from d140_support import cdx
+    from creeperman import source_frontier
+    from creeperman.d140 import cli, publication
+    from test_d140_catalog import HOST
+    from test_source_intake import import_files
+
+    fleet, owner, feeder = factory(tmp_path, lane)
+    front = fleet.central
+    front.publisher = publication.configure(front, dict(reserve_bytes=0))
+    with database(front.path, write=True, schema=publication.DDL) as db:
+        publication.initialize(db)
+    fleet.worker.tick()
+    producer = owner.producer
+    producer.page = 2
+    with closing(source_frontier.Frontier(producer.path)) as ledger:
+        for page_no in (0, 1):
+            import_files(ledger, *[dict(url=f"https://{HOST}/files/part-{page_no}-{i}.warc.gz") for i in range(2)])
+        import_files(ledger, dict(url=f"https://{HOST}/files/guide.cdx"))
+        import_files(ledger, *[dict(url=f"https://{HOST}/files/last-{i}.warc.gz") for i in range(2)])
+        positions = [r[0] for r in ledger.db.execute("SELECT seq FROM source_file_changes ORDER BY seq")]
+    assert len(positions) == 7
+    for through in (positions[1], positions[3]):
+        local = owner.tick()
+        assert local["counts"] == {"defer": 2} and not local["feed"] and not local["requested"]
+        assert decode(producer.cursor.read_bytes())["after"] == through
+        assert cli._delay("discover", local) == 0
+    released = owner.tick()
+    assert released["feed"] and released["counts"] == {"consume": 1, "defer": 1}
+    assert "poll_after_s" not in released
+    assert owner.tick()["state"] == "awaiting_supply"
+    assert feeder.tick()["rows"] == {"ADMITTED": 1}
+    with database(front.path) as db:
+        assert db.execute("SELECT count(*) FROM published").fetchone()[0] == 1
+        assert not db.execute("SELECT 1 FROM discovery_attempts").fetchone()
+        assert not db.execute("SELECT 1 FROM attempts").fetchone()
+    fleet.central.discovery.update(low=2, high=3)
+    last = owner.tick()
+    assert last["counts"] == {"defer": 1} and "poll_after_s" not in last
+    assert len(list(producer.directory.glob("*.receipt.json"))) == 1
+    raw = cdx()
+    result = fleet.collect(raw)
+    assert result["state"] == "complete" and result["cost"]["input_verified_bytes"] == len(raw)
+
+
+def test_candidate_backlog_preserves_http_pacing_and_rechecks_worker_demand(tmp_path):
+    from creeperman.d140 import cli
+    from test_d140_catalog import _landing_page
+
+    listing = _landing_page({f"archive-{i}.warc.gz": None for i in range(3)})
+    fleet, owner, _ = factory(tmp_path, "pages", opener=responses(
+        (200, {}, b"User-agent: *\nAllow: /\n"), (200, {"Content-Type": "text/html"}, listing)))
+    fleet.worker.tick()
+    owner.producer.page = 1
+    assert owner.tick()["requested"]  # robots
+    fetched = owner.tick()
+    assert fetched["requested"] and fetched["counts"] == {"defer": 1}
+    assert cli._delay("discover", fetched) >= 1
+    assert cli._delay("discover", owner.tick()) == 0
+    cursor = owner.producer.cursor.read_bytes()
+    fleet.worker.tick(paused=True)
+    assert owner.tick()["state"] == "no_online_capacity"
+    assert owner.producer.cursor.read_bytes() == cursor
+    fleet.worker.tick()
+    final = owner.tick()
+    assert final["counts"] == {"defer": 1} and not final["requested"] and "poll_after_s" not in final
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("lane", ["pages", "catalog"])
 @pytest.mark.parametrize("interval", [12, 120])
 def test_idle_publisher_observes_the_native_metadata_interval_after_restart(tmp_path, lane, interval):
     from creeperman.d140 import catalog, cli, publication

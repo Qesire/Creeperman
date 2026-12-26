@@ -144,7 +144,8 @@ class Owner:
         try:
             stream = io.BytesIO()
             transfer = Acquisition({"grant": grant}, cost, persist, agent=self.agent, timeout=self.limits.timeout,
-                                   opener=self.opener, clock=self.clock)
+                                   opener=self.opener, clock=self.clock,
+                                   observation_clock=getattr(self.control, "observation_time", None))
             if is_periodical:
                 transfer.read(url, stream, 2 * MIB, redirects=False)
                 result = stream.getvalue()
@@ -205,11 +206,27 @@ class Owner:
             if name and room.get("pull_sources"):
                 self.control.claim_batch(self.node, self._request())
             state = result.get("state", "published" if name else "metadata")
-            return {"state": "cooldown" if self.cooldown and state == "provider_wait" else state,
-                    "feed": name, "requested": self.receipt is not None, "decisions": len(result["decisions"]) if "decisions" in result else result["created"],
-                    "remaining": result.get("remaining"), "counts": result.get("counts"),
-                    "reason": (result.get("work") or {}).get("reason"),
-                    "retry_after_s": max(self.wait, result.get("retry_after_s") or 0)}
+            report = {"state": "cooldown" if self.cooldown and state == "provider_wait" else state,
+                      "feed": name, "requested": self.receipt is not None,
+                      "decisions": len(result["decisions"]) if "decisions" in result else result["created"],
+                      "remaining": result.get("remaining"), "counts": result.get("counts"),
+                      "reason": (result.get("work") or {}).get("reason"),
+                      "retry_after_s": max(self.wait, result.get("retry_after_s") or 0)}
+            # A committed local page can contain only deferred candidates.
+            # Release the owner lock and check demand again without sleeping
+            # while more of this same snapshot is known to be available.
+            if (self.lane != "periodical" and state == "metadata" and not name
+                    and not report["requested"] and not report["retry_after_s"] and not result.get("work")
+                    and result.get("more") and not result["reset"] and result["through"] > result["after"]):
+                report["poll_after_s"] = 0
+            # An allowed robots response can occupy the entire one-GET turn.
+            # Ask for fresh demand immediately, never coalesce the two grants.
+            if (self.lane == "pages" and state == "metadata" and not name and not report["decisions"]
+                    and not report["retry_after_s"] and result["work"].get("robots_ready")
+                    and self.receipt and self.receipt.get("last_status") == 200
+                    and not self.receipt.get("interval_s") and not self.receipt["unknown"]):
+                report["poll_after_s"] = 0
+            return report
 
 
 def _empty():
