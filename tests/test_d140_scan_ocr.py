@@ -235,3 +235,50 @@ def test_second_read_remaps_boxes_to_original_and_rejects_cross_row(tmp_path, mo
     monkeypatch.setattr(scan_lines, "prepare", lambda *a: None)
     page, = so.scan(path, pages=[1], layout="lines", edge=2050, **args)["pages"]
     assert page["render_edge"] == 2050 and len(page["passes"]) == 1
+
+
+def test_image_gap_selection_honors_physical_pages_seen_urls_and_text_density(tmp_path, monkeypatch):
+    path, args = original(tmp_path)
+    ref = dict(sha256=args["input_sha256"], bytes=path.stat().st_size)
+    table = (b"page num type width height color\n---\n"
+             b"1 0 image 1500 2000 gray\n2 1 image 1500 2000 gray\n"
+             b"3 2 image 1500 2000 gray\n4 3 image 300 320 gray\n5 4 mask 2000 2000 gray\n")
+    texts = [b"page 1", b"printed 2000", b"x"*257, b"page 4", b"page 5"]
+    def run(argv, deadline, **opts):
+        if argv[0] == "pdfimages":
+            return table
+        if argv[0] == "pdfinfo":
+            return b"Pages: 5\nEncrypted: no\n"
+        assert argv[0] == "pdftotext"
+        return b"\f".join(texts) + b"\f"
+    monkeypatch.setattr(so, "_run", run)
+    assert so.image_gaps(path, ref, {1}, 100) == [2]
+    texts.pop()
+    with pytest.raises(ValueError, match="text inventory"):
+        so.image_gaps(path, ref, {1}, 100)
+    with pytest.raises(ValueError, match="digest"):
+        so.image_gaps(path, dict(ref, sha256="0"*64), set(), 100)
+
+
+def test_gap_cli_recovers_only_unobserved_scan_pages_when_opted_in(tmp_path, monkeypatch):
+    data = review_pdf(printed="http://www.example.org/", uri="http://www.example.org/")
+    path, args = original(tmp_path, data)
+    task = bound_task(data)
+    _, payload = parse_bytes(task, data)
+    gaps = tmp_path / "source.jsonl"
+    gaps.write_bytes(payload)
+    mock_tools(monkeypatch, text=b"print stamp", first=tsv(["www.example.com"]))
+    def extra(source, ref, observed, deadline):
+        assert observed == {1} and ref == task["input"]
+        return [2, 3]
+    monkeypatch.setattr(so, "image_gaps", extra)
+    argv = ["--source", str(path), "--sha256", args["input_sha256"], "--source-url", task["source_url"],
+            "--gaps", str(gaps), "--gap-limit", "1", "--out", str(tmp_path/"result.json")]
+    with pytest.raises(SystemExit):
+        so.main(argv)
+    so.main(argv+["--image-gaps"])
+    result = decode((tmp_path/"result.json").read_bytes())
+    assert result["gaps"] == dict(total=2, after=0, remaining=1, next_after=2,
+                                  image_gaps=2, selected_image_gaps=[2])
+    page, = result["pages"]
+    assert page["page_number"] == 2 and page["ocr_hosts"] == ["www.example.com"]

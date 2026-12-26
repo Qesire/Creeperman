@@ -39,7 +39,7 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def gap_pages(path, *, ref, source_url):
+def gap_pages(path, *, ref, source_url, observed=None):
     """Read the ordinary standalone PDF parser's rejected rows, not media members."""
     selected = set()
     with Path(path).open("rb") as stream:
@@ -47,6 +47,11 @@ def gap_pages(path, *, ref, source_url):
             require(len(line) <= MIB, "oversize parser row")
             row = decode(line)
             require(row["input"] == ref and row["source_url"] == source_url, "different PDF parser input")
+            if observed is not None and row["record_type"] == "observation":
+                binding = row["record"]["pdf_page"]
+                require(binding["container_input"] == ref and binding["container_source_url"] == source_url
+                        and binding.get("member_locator") is None, "unbound PDF observation")
+                observed.add(integer(binding["page_number"], 1, 100000))
             if row["record_type"] != "rejection":
                 continue
             record = row["record"]
@@ -60,6 +65,41 @@ def gap_pages(path, *, ref, source_url):
                     and record["ocr_performed"] is False, "unbound PDF gap")
             selected.add(n)
     return sorted(selected)
+
+
+def _page_count(source, deadline):
+    header = _run(["pdfinfo", source], deadline, limit=128*1024)
+    counts = re.findall(rb"(?m)^Pages:[ \t]+(\d+)[ \t]*\r?$", header)
+    require(re.findall(rb"(?m)^Encrypted:[ \t]+(\w+)", header) == [b"no"]
+            and len(counts) == 1, "encrypted PDF or invalid page")
+    return int(counts[0])
+
+
+def image_gaps(path, ref, observed, deadline):
+    """Optional sparse text + large raster probe, including pages with printer slugs."""
+    path = Path(path).absolute()
+    checked(path, integer(ref["bytes"], 1, 256*MIB), digest(ref["sha256"]))
+    source = str(path)
+    count = integer(_page_count(source, deadline), 1, 100000)
+    inventory = _run(["pdfimages", "-list", source], deadline, limit=4*MIB)
+    lines = inventory.splitlines()
+    require(lines and lines[0].split()[:5] == [b"page", b"num", b"type", b"width", b"height"],
+            "invalid PDF image inventory")
+    large = set()
+    for line in lines[2:]:
+        row = line.split()
+        require(len(row) >= 5, "invalid PDF image row")
+        if row[2] == b"image" and int(row[3])*int(row[4]) >= 1_000_000:
+            large.add(integer(int(row[0]), 1, count))
+    large.difference_update(observed)
+    if not large:
+        return []
+    # Poppler emits one form feed per physical page, including blanks.
+    # Reject a different page count instead of shifting the OCR locators.
+    raw = _run(["pdftotext", "-enc", "UTF-8", "-layout", source, "-"], deadline, limit=8*MIB)
+    pages = raw.decode("utf-8").split("\f")
+    require(len(pages) == count+1 and not pages[-1].strip(), "unbound PDF text inventory")
+    return sorted(n for n in large if sum(not c.isspace() for c in pages[n-1]) <= 256)
 
 
 def _run(args, deadline, *, limit, image=None, version=False):
@@ -301,9 +341,10 @@ def _margin_hints(pages):
 
 
 def scan(path, *, pages, input_sha256, source_url, mode="auto", language="eng", edge=None, timeout=90,
-         layout="adaptive"):
+         layout="adaptive", deadline=None):
     """Read only explicitly selected pages. Timeout is shared by the whole batch."""
-    deadline = time.monotonic() + integer(timeout, 1, 600)
+    end = time.monotonic() + integer(timeout, 1, 600)
+    deadline = end if deadline is None else min(end, deadline)
     require(mode in ("auto", "always") and re.fullmatch(r"[a-zA-Z0-9_]{1,32}(?:\+[a-zA-Z0-9_]{1,32}){0,2}",
                                                          language), "invalid OCR mode or language")
     require(layout in ("adaptive", "both", "single", "lines"), "invalid layout")
@@ -320,10 +361,7 @@ def scan(path, *, pages, input_sha256, source_url, mode="auto", language="eng", 
     with path.open("rb") as stream:
         require(stream.read(5) == b"%PDF-", "not a PDF")
     label_hash, labels = ocr.load_labels()
-    header = _run(["pdfinfo", str(path)], deadline, limit=128*1024)
-    counts = re.findall(rb"(?m)^Pages:[ \t]+(\d+)[ \t]*\r?$", header)
-    require(re.findall(rb"(?m)^Encrypted:[ \t]+(\w+)", header) == [b"no"]
-            and len(counts) == 1 and max(selected) <= int(counts[0]), "encrypted PDF or invalid page")
+    require(max(selected) <= _page_count(str(path), deadline), "encrypted PDF or invalid page")
     engines = dict(pdfinfo=_run(["pdfinfo", "-v"], deadline, limit=65536,
                                 version=True).decode().splitlines()[0])
     if shutil.which("pdftotext"):
@@ -351,6 +389,8 @@ def main(argv=None):
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--pages", type=int, nargs="+")
     choice.add_argument("--gaps", type=Path, help="original PDF parser result JSONL")
+    parser.add_argument("--image-gaps", action="store_true",
+                        help="with --gaps include large scans containing only sparse print metadata")
     parser.add_argument("--gap-after", type=int, help="resume after this physical page number")
     parser.add_argument("--gap-limit", type=int, help="number of rejected pages in this batch (max 32)")
     parser.add_argument("--layout", choices=("adaptive", "both", "single", "lines"), default="adaptive")
@@ -360,24 +400,32 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("auto", "always"), help="default always for --gaps, auto for --pages")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    deadline = time.monotonic() + integer(args.timeout, 1, 600)
     ref = dict(bytes=args.source.stat().st_size, sha256=digest(args.sha256))
     cursor = None
     pages = args.pages
     if args.gaps:
         after = integer(args.gap_after if args.gap_after is not None else 0, 0, 100000)
         limit = integer(args.gap_limit if args.gap_limit is not None else MAX_PAGES, 1, MAX_PAGES)
-        gaps = gap_pages(args.gaps, ref=ref, source_url=args.source_url)
+        observed = set() if args.image_gaps else None
+        gaps = gap_pages(args.gaps, ref=ref, source_url=args.source_url, observed=observed)
+        if args.image_gaps:
+            additional = set(image_gaps(args.source, ref, observed, deadline)).difference(gaps)
+            gaps = sorted(set(gaps) | additional)
         available = [n for n in gaps if n > after]
         pages = available[:limit]
         if not pages:
-            parser.error("no remaining PDF gaps")
+            parser.error("no remaining PDF gaps" + ("" if args.image_gaps else
+                         " (use --image-gaps to also check image pages with sparse text)"))
         cursor = dict(total=len(gaps), after=after, remaining=len(available)-len(pages),
                       next_after=pages[-1] if len(available) > len(pages) else None)
-    elif args.gap_after is not None or args.gap_limit is not None:
-        parser.error("pagination requires --gaps")
+        if args.image_gaps:
+            cursor.update(image_gaps=len(additional), selected_image_gaps=sorted(additional.intersection(pages)))
+    elif args.gap_after is not None or args.gap_limit is not None or args.image_gaps:
+        parser.error("pagination and image gap detection require --gaps")
     result = scan(args.source, pages=pages, input_sha256=args.sha256, source_url=args.source_url,
                   mode=args.mode or ("always" if cursor else "auto"), language=args.language,
-                  edge=args.edge, timeout=args.timeout, layout=args.layout)
+                  edge=args.edge, timeout=args.timeout, layout=args.layout, deadline=deadline)
     if cursor:
         result["gaps"] = cursor
     save(args.out, result)
