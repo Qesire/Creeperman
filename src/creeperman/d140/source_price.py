@@ -28,6 +28,9 @@ CREATE INDEX IF NOT EXISTS waiting_hour ON waiting(hour);
 CREATE TABLE IF NOT EXISTS buckets(
  key TEXT, hour INTEGER, payload BLOB, PRIMARY KEY(key,hour)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS expired ON buckets(hour);
+CREATE TABLE IF NOT EXISTS recent_screened(
+ leaf TEXT, seq INTEGER, hour INTEGER, novel INTEGER, PRIMARY KEY(leaf,seq)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS recent_expired ON recent_screened(hour);
 CREATE TABLE IF NOT EXISTS lane_sample(lane TEXT PRIMARY KEY, arm TEXT);
 CREATE TABLE IF NOT EXISTS slot_cursor(id INTEGER PRIMARY KEY CHECK(id=1), task TEXT);
 INSERT OR IGNORE INTO slot_cursor VALUES(1,'');
@@ -102,6 +105,8 @@ def _add(target, leaf, values):
 
 
 def _attempts(front, cache, kind, baseline, limit, now, first, bins, stats):
+    recent = set()
+
     def apply(row, waiting=False):
         hour = int(seconds(row["issued"])//3600)
         if hour < first:
@@ -135,6 +140,12 @@ def _attempts(front, cache, kind, baseline, limit, now, first, bins, stats):
                     require(row["format"] == task["format"] and outside <= dated <= n-missing and
                             (not dated or task["format"] in ("cdx","cdxj")), "invalid source baseline report")
                     data.update(screened=1,records=n,dated=dated,dated_novel=outside,undated=missing)
+                    if task["format"] in ("cdx","cdxj"):
+                        # Order by grant, not by arrival of a delayed report or
+                        # by the direction of the cold-start history scan.
+                        cache.execute("INSERT INTO recent_screened VALUES(?,?,?,?)",
+                                      (leaf.key,row["seq"],hour,outside))
+                        recent.add(leaf.key)
             elif row["outcome"] == "partial":
                 data["partial"] = 1
             else:
@@ -152,6 +163,11 @@ def _attempts(front, cache, kind, baseline, limit, now, first, bins, stats):
         apply(row,True)
     for row in _stream(front,cache,"attempts",limit,stats):
         apply(row)
+    cache.executemany("""DELETE FROM recent_screened WHERE leaf=? AND seq<=(
+        SELECT seq FROM recent_screened WHERE leaf=? ORDER BY seq DESC LIMIT 1 OFFSET ?)""",
+        ((key, key, potential.RECENT_SCREENED) for key in recent))
+    cache.execute("""DELETE FROM recent_screened WHERE (leaf,seq) IN (
+        SELECT leaf,seq FROM recent_screened WHERE hour<? ORDER BY hour LIMIT ?)""", (first,limit))
     stats["attempts"]["revisited"] = len(due)
 
 
@@ -359,6 +375,11 @@ def _price(cache, front, first, limit, live, annual, now, stats):
         key, family = _keys(leaf)
         facts = _seconds(total(key).copy())
         parent = _seconds(total(family) - total(key))
+        if facts.get("screened", 0) > potential.RECENT_SCREENED:
+            count, novel = cache.execute("""SELECT count(*),sum(novel) FROM recent_screened
+                WHERE leaf=? AND hour>=?""", (key,first)).fetchone()
+            if count == potential.RECENT_SCREENED:
+                facts.update(recent_screened=count, recent_dated_novel=novel)
         score, reason = potential.rating(leaf,facts,parent,service)
         reasons[reason] += 1
         evidence = dict(schema=SCHEMA,facts=dict(facts),parent=dict(parent),service=service)

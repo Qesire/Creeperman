@@ -130,3 +130,46 @@ def test_print_reclassification_only_moves_stale_ready_projection(tmp_path):
         assert db.execute("SELECT description FROM tasks WHERE task_id=?", (task,)).fetchone()[0] == old
         assert db.execute("SELECT leaf FROM source_arms").fetchone()[0] == source_tree.classify(decode(old)).key
         assert db.execute("SELECT count(*) FROM source_rotation").fetchone()[0] == 1
+
+
+def test_recent_screened_reports_follow_grant_order_not_backfill_or_delayed_arrival(tmp_path):
+    from test_d140_source_price import fixture
+    f, task, _ = fixture(tmp_path)
+    with database(f.central.path, write=True) as db:
+        attempt(db, task, "pending", state=None)
+        for i in range(12):
+            name = f"scheduled-{i}"
+            attempt(db, task, name)
+            baseline(db, name)
+            db.execute("UPDATE baseline_reports SET novel_vs_b_count=? WHERE attempt_id=?", (i, name))
+        attempt(db, task, "ineligible")
+        baseline(db, "ineligible", eligible=0)
+    for _ in range(5):
+        refresh(f, limit=3)
+    facts = read(f.central.path, task)[1]["facts"]
+    assert facts["recent_screened"] == 8 and facts["recent_dated_novel"] == sum(range(4, 12))
+    assert facts["screened"] == 12 and facts["dated_novel"] == sum(range(12))
+    with database(f.central.path, write=True) as db:
+        db.execute("UPDATE attempts SET reported=10002,outcome='complete' WHERE attempt_id='pending'")
+        baseline(db, "pending")
+    f.now += 3
+    refresh(f)
+    facts = read(f.central.path, task)[1]["facts"]
+    assert facts["screened"] == 13 and facts["recent_dated_novel"] == sum(range(4, 12))
+    assert refresh(f)["updated"] == 0
+    with database(f.root/"price.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM recent_screened").fetchone()[0] == 8
+    f.now += 86400
+    refresh(f)
+    assert not read(f.central.path, task)[1]["facts"]
+    with database(f.root/"price.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM recent_screened").fetchone()[0] == 0
+
+
+def test_reversal_changes_priority_without_replacing_all_day_evidence():
+    leaf = source_tree.classify(dict(provider="ia", format="cdxj", source_url="https://example.org/b"))
+    all_day = dict(attempts=64, complete=64, seconds=64, screened=64, dated_novel=64*20)
+    def score(n):
+        return potential.rating(leaf, dict(all_day, recent_screened=8, recent_dated_novel=n*8))[0]
+    assert score(20) == potential.rating(leaf, all_day)[0]
+    assert score(32) > score(20) > score(4) > score(0)

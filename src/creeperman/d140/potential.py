@@ -15,6 +15,7 @@ from .common import decode, fingerprint, wire, require
 # Use an occasional successful non-reuse grant to rotate across live strata.
 # Idle checks, repeated RPCs and failed reservations consume no turns.
 EXPLORE_EVERY = 8
+RECENT_SCREENED = 8
 
 DDL = """
 CREATE TABLE IF NOT EXISTS edition_live(task TEXT PRIMARY KEY, series TEXT) WITHOUT ROWID;
@@ -141,7 +142,12 @@ def rating(leaf, facts, parent=None, service=None):
     # of reports. A stable rate of dated B-outer observations should not
     # fall as log(n)/n just because that source has been sampled more.
     screened = mixed("screened")
-    qualified = screened * log1p(mixed("dated_novel") / screened) if screened else 0.
+    rate = mixed("dated_novel") / screened if screened else 0.
+    if f["recent_screened"] == RECENT_SCREENED and f["screened"] > RECENT_SCREENED:
+        # The previous pooled estimate contributes one pseudo-observation.
+        # Keep the 24 h sample size, costs and actual published EED intact.
+        rate = (f["recent_dated_novel"] + rate) / (RECENT_SCREENED + 1)
+    qualified = screened * log1p(rate)
     # Trusted mentions buy exploration, without double-counting accepted EED.
     trust = log1p(mixed("trusted")) + log1p(mixed("trusted_units")/10000)
     signal = 80*evidence+2*trust+lead
