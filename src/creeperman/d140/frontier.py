@@ -1011,6 +1011,10 @@ class Frontier(ProviderBudget):
                        (task, now, row["reason"], reason, node, maximum))
             db.execute("""UPDATE tasks SET state='READY',reason='operator_resume',node=?,output_max=?,ready_at=?
                           WHERE task_id=?""", (node, maximum, max(now, row["not_before"]), task))
+            # BLOCKED retirement dropped its ranked slot. Register it in the
+            # same transaction, before a continuous supply can outrank it.
+            if self.publisher and publication.potential.enabled(db) != "off":
+                publication.potential.register(db, decode(row["description"]))
             return {"state": "READY", "task_id": task, "cursor": row["cursor"],
                     "not_before": row["not_before"], "output_max_bytes": maximum}
 
@@ -1048,6 +1052,8 @@ class Frontier(ProviderBudget):
                  now, batch, now, row["task_id"]))
             if repair.rowcount:
                 continuation.register(db, task)
+                if self.publisher and publication.potential.enabled(db) != "off":
+                    publication.potential.register(db, task)
                 db.execute("INSERT INTO working_sets SELECT ?,bytes FROM working_sets WHERE task_id=?",
                            (task["task_id"], row["task_id"]))
             return task["task_id"]

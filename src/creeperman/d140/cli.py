@@ -343,6 +343,17 @@ class Node:
         if cmd == "seal-sources":
             from .supply import seal
             return seal(args.source, self.kind)
+        if cmd == "publisher-feed":
+            from .publisher_feed import Feed
+            from .history import inventory_databases
+            frontier = self.frontier()
+            opts = dict(cfg["publisher_feed"])
+            history = cfg.get("supply", {}).get("history")
+            with inventory_databases(self.path(history) if history else None,
+                                     kind=self.kind) as (_, queue, _):
+                feeder = Feed(frontier, self.path(opts.pop("root")), history=queue,
+                              acquire=args.acquire, **opts)
+                return _run(feeder.tick, args)
         if cmd == "supply":
             from .history import inventory_databases, seed_provider_history
             from .supply import Supply
@@ -501,6 +512,8 @@ _DEMAND_WAIT = ("no_online_capacity", "awaiting_supply", "buffered")
 
 def _delay(command, result, *, idle_turns=0):
     retry = result.get("retry_after_s", 0)
+    if command == "publisher-feed" and "poll_after_s" in result:
+        return max(.1, result["poll_after_s"])
     if command == "discover" and "poll_after_s" in result:
         return result["poll_after_s"] * random.uniform(1, 1.08)
     if command == "discover" and result["state"] in _DEMAND_WAIT and idle_turns < 7:
@@ -552,7 +565,8 @@ def _run(job, args, *, changed=None):
         if not args.continuous:
             return
         if result["state"] in ("replenishing", "consumed", "complete", "partial", "blocked", "terminal", "retry"):
-            continue
+            if args.command != "publisher-feed" or not result.get("wave"):
+                continue
         if result["state"] == "pull" and result["acked"] or result.get("freed_bytes"):
             continue
         if args.command == "consume" and getattr(job, "pool", None):
@@ -596,10 +610,12 @@ def main(argv=None):
         sources.add_argument("--" + key, required=True)
     sources.add_argument("--output-max-bytes", type=int, required=True)
     commands.add_parser("seal-sources").add_argument("source")
-    for cmd in ("work", "pull", "consume", "supply", "discover"):
+    for cmd in ("work", "pull", "consume", "supply", "discover", "publisher-feed"):
         sub = commands.add_parser(cmd)
         if cmd == "work":
             sub.add_argument("--baseline-index", type=Path, help="directory containing frozen baseline.json and prepared B index")
+        if cmd == "publisher-feed":
+            sub.add_argument("--acquire", action="store_true", help="request witnessed Next pages under Frontier grants")
         if cmd == "discover":
             sub.add_argument("--lane", choices=("periodical", "catalog", "pages"), required=True)
         sub.add_argument("--continuous", action="store_true")

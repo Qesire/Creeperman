@@ -135,6 +135,18 @@ def retained(root):
     return load
 
 
+def retained_record(receipt, raw):
+    # Older observation stores lack times. Order those after timed pages,
+    # with select() using the URL as the deterministic tie breaker.
+    order = ("at" not in receipt, seconds(receipt.get("at", 0)))
+    ref = {k: receipt[k] for k in ("url", "sha256", "bytes")}
+    if receipt.get("seconds") is not None:
+        elapsed = seconds(receipt["seconds"])
+        if elapsed:
+            ref["elapsed_ms"] = math.ceil(elapsed * 1000)
+    return order, ref, raw
+
+
 def retained_inputs(root, state):
     """Replay witnessed issues, search pages and already retained detail originals.
 
@@ -143,17 +155,6 @@ def retained_inputs(root, state):
     """
     verify(state)
     details = set()
-
-    def record(receipt, raw):
-        # Older observation stores lack times. Order those after timed pages,
-        # with select() using the URL as the deterministic tie breaker.
-        order = ("at" not in receipt, seconds(receipt.get("at", 0)))
-        ref = {k: receipt[k] for k in ("url", "sha256", "bytes")}
-        if receipt.get("seconds") is not None:
-            elapsed = seconds(receipt["seconds"])
-            if elapsed:
-                ref["elapsed_ms"] = math.ceil(elapsed * 1000)
-        return order, ref, raw
 
     for page in state["pages"].values():
         if page["kind"] == "search" and page["number"] == 1:
@@ -166,13 +167,13 @@ def retained_inputs(root, state):
         require(original and original[0]["sha256"] == page["sha256"] and len(original[1]) == page["bytes"]
                 and _parse(page, original[1], state["plan"]) == page["data"], "changed discovery page")
         if page["kind"] in ("search", "issue"):
-            yield record(*original)
+            yield retained_record(*original)
         if page["kind"] == "search":
             details.update(page["data"]["ids"])
     for identifier in sorted(details):
         original = _receipt(root, "print", PRINT + "/url/" + identifier)
         if original:
-            yield record(*original)
+            yield retained_record(*original)
 
 
 def _sha(body):

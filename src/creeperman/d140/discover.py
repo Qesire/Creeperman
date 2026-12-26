@@ -83,6 +83,7 @@ class Owner:
     def _claim(self, request):
         response = self.control.claim_batch(self.node, request)
         self.cooldown = response.get("state") == "cooldown"
+        self.wait_reason = response.get("state", "provider_wait")
         if "grant" not in response:
             self.wait = response["retry_after_s"]
             self._clear()
@@ -116,6 +117,7 @@ class Owner:
         response = self.control.report_batch(self.node, body)
         require(response["attempt_id"] == body["discovery"]["attempt_id"], "wrong discovery confirmation")
         self._clear()
+        return response
 
     def __call__(self, url, *, headers=None):
         """D112 uses bytes or None. Pages and Catalog consume explicit statuses and headers."""

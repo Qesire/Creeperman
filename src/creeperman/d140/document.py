@@ -304,7 +304,14 @@ def _input(task, worker, transfer, scratch):
                                      exact=task["input"]["bytes"] is not None, etag=etag)
             sync(stream)
         return scratch, None, {}, {"retrieval_sha256": fingerprint(final)}
-    if not worker.inputs or not (path := worker.inputs / task["input"]["sha256"]).is_file():
+    if not worker.inputs:
+        raise Stop("retained_input_unavailable", "blocked")
+    path = worker.inputs / task["input"]["sha256"]
+    if not path.is_file() and task["origin_family"] == "pastinter" and task["format"] == "html":
+        # The publisher store is already content-addressed. Reuse the
+        # original in place with all the usual input and digest checks.
+        path = path.with_suffix(".body")
+    if not path.is_file():
         raise Stop("retained_input_unavailable", "blocked")
     return path, None, {}, {}
 

@@ -404,6 +404,16 @@ class Inbox:
                     sync_dir(root)
                 self.recovered = True
             acked = self._ack(frontier)
+            if acked:
+                # A replay covers exactly its journaled IDs. Other lanes may
+                # have persisted receipts while that reply was in flight.
+                # Drain at most the previous retry page plus one listing page
+                # before _select skips those already-RECEIVED siblings.
+                for _ in range(2):
+                    count = self._ack(frontier)
+                    acked += count
+                    if count < self.limits.window:
+                        break
             with database(self.path) as db:
                 after = db.execute("SELECT cursor FROM pull").fetchone()[0]
                 retry = [decode(row[0]) for row in db.execute("""SELECT entry FROM incoming

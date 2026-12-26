@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from ..core import YEARS, host, timestamp_year, url_host
-from . import probe
+from . import potential, probe
 from .common import database, decode, digest, fingerprint, identifier, integer, require, wire
 
 DDL = """
@@ -243,8 +243,19 @@ def clear(frontier, key, attempt):
         changed = db.execute("UPDATE baseline_canary_pauses SET cleared=? WHERE id=? AND attempt_id=? AND cleared IS NULL",
                              (now, key, attempt)).rowcount
         require(changed == 1, "stale trial or wrong trigger")
-        n = db.execute("""UPDATE tasks SET state='READY',reason=NULL,ready_at=max(?,not_before)
-            WHERE state='BLOCKED' AND reason=?""", (now, "baseline_canary:" + key)).rowcount
+        release = """UPDATE tasks SET state='READY',reason=NULL,ready_at=max(?,not_before)
+            WHERE state='BLOCKED' AND reason=?"""
+        params = (now, "baseline_canary:" + key)
+        if frontier.publisher and potential.enabled(db) != "off":
+            # SQLite buffers RETURNING rows. Return only the changed integer
+            # keys, then restore their slots without rescanning the backlog.
+            n = 0
+            for (rid,) in db.execute(release + " RETURNING rowid", params):
+                raw = db.execute("SELECT description FROM tasks WHERE rowid=?", (rid,)).fetchone()[0]
+                potential.register(db, decode(raw))
+                n += 1
+        else:
+            n = db.execute(release, params).rowcount
     return dict(trial=key, released=n)
 
 

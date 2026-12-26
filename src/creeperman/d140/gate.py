@@ -248,6 +248,15 @@ def claim(frontier, db, node, body, now):
     # A discovery caller cannot nominate a different provider to change the region check.
     host = urlsplit(request["url"]).hostname if "url" in request else None
     provider = next((k for k in cfg["providers"] if host in frontier.providers[k]["hosts"]), None)
+    publisher = request.get("publisher_search", False)
+    require(type(publisher) is bool, "invalid publisher request")
+    if publisher:
+        # Only the explicitly configured publisher can reserve the extra
+        # physical requests for robots and a witnessed search in one grant.
+        parts = urlsplit(request["url"])
+        require(lane == "pages" and request["formats"] == ["html"] and provider and
+                provider == cfg.get("publisher_provider") and parts.netloc == "dir.pastinter.net"
+                and parts.path == "/search" and parts.query, "unregistered publisher search")
     demand, reason = _demand(frontier, db, now, {**request, "provider": provider})
     result = {"demand": demand, "state": reason, "retry_after_s": frontier.idle_seconds}
     if frontier.publisher and reason in ("buffered", "awaiting_supply"):
@@ -282,7 +291,8 @@ def claim(frontier, db, node, body, now):
         return {**result, "state": "region_not_authorized"}
     ceiling = cfg["providers"][provider]
     periodical = lane == "periodical"
-    requests = ceiling["requests_max"] if periodical else 1
+    requests = ceiling["requests_max"] if periodical or publisher else 1
+    require(not publisher or requests >= 2, "budget the publisher robots request")
     require(not periodical or requests >= 2, "budget the IA robots request")
     reserve = {"provider": provider, "reuse": None, "requests_max": requests, "bytes_max": ceiling["bytes_max"]}
     attempt = uid()

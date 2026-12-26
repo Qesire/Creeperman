@@ -15,6 +15,8 @@ from .common import decode, fingerprint, wire, require
 # Use an occasional successful non-reuse grant to rotate across live strata.
 # Idle checks, repeated RPCs and failed reservations consume no turns.
 EXPLORE_EVERY = 8
+# Short-lived nodes may all leave before their first local turn.
+FLEET_EXPLORE_EVERY = 2 * EXPLORE_EVERY
 RECENT_SCREENED = 8
 
 DDL = """
@@ -50,6 +52,9 @@ CREATE TABLE IF NOT EXISTS source_rotation(
  provider TEXT,shape TEXT,version TEXT,network INTEGER);
 CREATE INDEX IF NOT EXISTS rotation_lane ON source_rotation(provider,shape,version,network,seq);
 CREATE TABLE IF NOT EXISTS source_turns(node TEXT PRIMARY KEY,grants INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS source_streak(
+ id INTEGER PRIMARY KEY CHECK (id=1), regular INTEGER NOT NULL CHECK (regular>=0));
+INSERT OR IGNORE INTO source_streak VALUES(1,0);
 CREATE TRIGGER IF NOT EXISTS source_requeue AFTER UPDATE OF waiting,sent ON source_arms
  WHEN (NEW.waiting=0)<>(OLD.waiting=0) OR NEW.sent<>OLD.sent BEGIN
  DELETE FROM source_rotation WHERE arm=NEW.id;
@@ -175,9 +180,15 @@ def initialize(db):
 
 
 def granted(db, node):
-    db.execute("""INSERT INTO source_turns(node,grants)
+    changed = db.execute("""INSERT INTO source_turns(node,grants)
         SELECT ?,1 FROM source_policy WHERE id=1 AND mode='rank'
         ON CONFLICT(node) DO UPDATE SET grants=grants+1""", (node,))
+    if changed.rowcount:
+        # Both clocks advance in the grant's savepoint. A local probe also
+        # satisfies the fleet bound, including when both are due together.
+        db.execute("""UPDATE source_streak SET regular=CASE
+            WHEN regular+1>=? OR (SELECT grants FROM source_turns WHERE node=?) % ?=0
+            THEN 0 ELSE regular+1 END WHERE id=1""", (FLEET_EXPLORE_EVERY, node, EXPLORE_EVERY))
 
 
 def enabled(db):
@@ -267,8 +278,9 @@ def claim(db, params, lanes, eligibility, joins):
     An already-paid input keeps precedence at the caller. Idle domains do not
     become HTTP grants, and a cooling lane cannot block a different provider.
     """
-    turn = db.execute("SELECT grants FROM source_turns WHERE node=?", (params["node"],)).fetchone()
-    explore = turn and (turn[0]+1) % EXPLORE_EVERY == 0
+    grants, regular = db.execute("""SELECT coalesce((SELECT grants FROM source_turns WHERE node=?),0),
+        regular FROM source_streak WHERE id=1""", (params["node"],)).fetchone()
+    explore = (grants+1) % EXPLORE_EVERY == 0 or regular+1 >= FLEET_EXPLORE_EVERY
     if explore:
         # Rotate the oldest still-eligible arm, even within a provider and
         # contract. A newly arriving arm cannot jump ahead of a waiting one.

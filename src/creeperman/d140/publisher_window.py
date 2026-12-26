@@ -22,7 +22,7 @@ from ..locking import collector_lock
 from ..runtime_resources import parser_slots
 from . import publisher_discovery as discovery
 from .acquire import Acquisition, Stop, open_source
-from .common import MIB, checked, decode, fingerprint, integer, mkdir, publish, require, save, sync, uid
+from .common import MIB, checked, decode, fingerprint, integer, mkdir, publish, require, save, seconds, sync, uid
 
 SIZE = 5 * MIB
 HOST = "dir.pastinter.net"
@@ -151,7 +151,28 @@ def _cooldown(record):
                max(cost.get("retry_after_s", 0), cost.get("interval_s", 0)))
 
 
-def _one(base, task, agent, robots, interval, timeout, opener, clock):
+def _recover(path, now):
+    """Close an orphan under the session lock without replaying its physical costs."""
+    item = decode(path.read_bytes())
+    if item["state"] != "reserved" or "expires_at" not in item:
+        return item
+    expires = seconds(item["expires_at"])
+    require(expires > seconds(item["at"]), "invalid publisher grant lifetime")
+    if now >= expires:
+        # Acquisition journals the request debit *before* opening a socket.
+        # Keep exactly that latest snapshot (including unknown byte charges).
+        # An interrupted request has no usable receipt even after a 200 header.
+        item.update(state="incomplete", code=0, error="interrupted", reported=now)
+        save(path, item, replace=True)
+    return item
+
+
+def _retry_at(failed_at, count):
+    """Bound retries of one URL without pausing an unrelated partition."""
+    return failed_at + min(3600, 30 * 2**min(7, count-1))
+
+
+def _one(base, task, agent, robots, interval, timeout, opener, clock, owner=None):
     uri, request = task["url"], uid()
     started = clock()
     marker = mkdir(base / "attempts") / (request + ".json")
@@ -160,11 +181,25 @@ def _one(base, task, agent, robots, interval, timeout, opener, clock):
                       attempt=request, provider=HOST)
 
     def report(value):
-        save(marker, dict(**provenance, updated=clock(), cost=dict(value), state="reserved"), replace=True)
+        if owner is not None:
+            owner.debit(value)
+        save(marker, dict(**provenance, updated=clock(), expires_at=grant["expires_at"],
+                          cost=dict(value), state="reserved"), replace=True)
 
     grant = dict(source_url=uri, interval_s=interval, requests_max=7, bytes_max=SIZE+MIB,
                  expires_at=clock()+8*timeout+interval*7, network_timing=True)
-    tx = Acquisition(dict(grant=grant), cost, report, agent=agent, timeout=timeout, clock=clock, opener=opener)
+    if owner is not None:
+        grant = dict(owner.grant, network_timing=True)
+        require(grant["source_url"] == uri, "publisher grant changed")
+        provenance["discovery_attempt"] = grant["attempt_id"]
+    lease = dict(grant=grant)
+    if owner is not None:
+        # Only the registered discovery adapter can supply a recorded
+        # Frontier grant. Standalone windows remain untagged.
+        lease["data_kind"] = owner.kind
+    tx = Acquisition(lease, cost, report, agent=agent, timeout=timeout, clock=clock, opener=opener)
+    if owner is not None:
+        tx.memo = owner.memory
     tx.robots.update(robots)
     report(cost)
     result = {}
@@ -188,6 +223,8 @@ def _one(base, task, agent, robots, interval, timeout, opener, clock):
     save(marker, result, replace=True)
     if result["code"] == 200:
         save(base / (fingerprint(uri)+".json"), result)
+    if owner is not None:
+        owner.finish(result, raw if result["code"] == 200 else None)
     return result, tx.robots
 
 
@@ -242,7 +279,7 @@ def timeout_for(samples, *, initial=30):
 
 
 def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=time, opener=open_source,
-            max_starts=None):
+            max_starts=None, owner=None):
     """One asynchronous wave, with congestion feedback and no repeated successful requests.
 
     The first response establishes site rules. Explicit spacing serializes
@@ -254,6 +291,8 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
     """
     if max_starts is not None and not integer(max_starts, 0):
         return dict(state="paused", pages=0, requests=0, bytes=0)
+    if owner is not None:
+        require(capacity == 1 and max_starts == 1, "one grant per publisher turn")
     capacity = parser_slots() if capacity is None else integer(capacity, 1)
     require(agent.strip() and (timeout is None or integer(timeout, 1)), "an identifying user agent and timeout are required")
     root = Path(root)
@@ -264,15 +303,25 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
             host=HOST, at=0, cost={}, width=1, until=0)
         require(old["host"] == HOST, "different publisher clock")
         until, interval = _cooldown(old), old["cost"].get("interval_s", 0)
-        outstanding, timings, failures = set(), [], {}
+        outstanding, timings, failures, counts = {}, [], {}, Counter()
+        now = clock()
         for path in mkdir(base / "attempts").glob("*.json"):
-            item = decode(path.read_bytes())
+            item = _recover(path, now)
+            url = item["url"]
             if item["state"] == "reserved":
-                outstanding.add(item["url"])
-            elif item["reported"] > old["at"]:
-                until = max(until, _cooldown(dict(at=item["reported"], cost=item["cost"])))
+                # Old reservations have no provable upper bound. Keep them
+                # blocked, even if a second reservation has a known expiry.
+                outstanding[url] = max(outstanding.get(url, 0), item.get("expires_at", math.inf))
+                if "updated" in item and "cost" in item:
+                    until = max(until, _cooldown(dict(at=item["updated"], cost=item["cost"])))
+                continue
+            # An overlapping sibling may have saved latest.json after this
+            # attempt but before its response was incorporated into that file.
+            ended = item["expires_at"] if item.get("error") == "interrupted" else item["reported"]
+            until = max(until, _cooldown(dict(at=ended, cost=item["cost"])))
             if item["state"] == "incomplete":
-                failures[item["url"]] = max(failures.get(item["url"], 0), item["reported"])
+                failures[url] = max(failures.get(url, 0), ended)
+                counts[url] += 1
             if item.get("seconds") and (item.get("code") == 200 or item.get("error") == "network_TimeoutError"):
                 timings.append((item["reported"], item["seconds"], item.get("code") == 200))
             if item["state"] == "received":
@@ -284,8 +333,20 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
             timeout = timeout_for(timings)
         if until > clock():
             return dict(state="cooldown", until=until)
-        tasks = [t for t in verified(root, state, credits) if t["url"] not in outstanding]
+        tasks, deferred, retry = [], 0, math.inf
+        now = clock()
+        for task in verified(root, state, credits):
+            url = task["url"]
+            if url in outstanding:
+                retry = min(retry, outstanding[url])
+            elif url in failures and (due := _retry_at(failures[url], counts[url])) > now:
+                deferred += 1
+                retry = min(retry, due)
+            else:
+                tasks.append(task)
         if not tasks:
+            if math.isfinite(retry):
+                return dict(state="cooldown", until=retry, deferred=deferred, outstanding=len(outstanding))
             return dict(state="idle", outstanding=len(outstanding))
         dispatch = Dispatch(tasks, _chapters(root, tasks), state["plan"]["searches"],
                             failures, old.get("chapter_gap"),
@@ -304,7 +365,10 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
                 room = 1 if interval or not robots else window.width
                 while not pause and len(active) < room and sent < limit and clock() >= until:
                     t = dispatch.take(1 if interval else window.width)
-                    job = pool.submit(_one, base, t, agent, dict(robots), interval, timeout, opener, clock)
+                    if owner is not None and not owner.reserve(t["url"]):
+                        return dict(state=owner.wait_reason, retry_after_s=owner.wait, pages=0,
+                                    requests=0, bytes=0)
+                    job = pool.submit(_one, base, t, agent, dict(robots), interval, timeout, opener, clock, owner)
                     active[job] = t
                     sent += 1
                 if not active:
@@ -316,6 +380,9 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
                     robots.update(rules)
                     cost = r["cost"]
                     events.append(r)
+                    if r["state"] == "incomplete":
+                        deferred += 1
+                        retry = min(retry, _retry_at(r["reported"], counts[r["url"]]+1))
                     interval = max(interval, cost.get("interval_s", 0))
                     until = max(until, r["reported"]+max(interval, cost.get("retry_after_s", 0)))
                     if r["code"] == 200 and not pause:
@@ -333,10 +400,17 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
                                       until=until, header_s=window.latency, origin=state["digest"], attempt=r["attempt"],
                                       chapter_gap=dispatch.gap, page_rotation=dispatch.rotation), replace=True)
         received = sum(r["state"] == "received" for r in events)
+        # Do not persist page deadlines as a provider-wide block. A successful
+        # sibling can have a new Next link immediately after reconciliation.
+        waiting = {}
+        if math.isfinite(retry):
+            waiting = dict(deferred=deferred, page_until=retry)
+            if not received and sent == len(tasks):
+                until = max(until, retry)
         return dict(state="received" if received and received == len(events) else "incomplete",
                     pages=len(events), received_pages=received, failed_pages=len(events)-received, width=window.width,
                     peak=window.peak, timeout=timeout, chapter_starts=dispatch.explored,
                     remaining=len(tasks)-sent, outstanding=len(outstanding), until=until, probes=dispatch.probes,
                     requests=sum(r["cost"]["requests"] for r in events),
                     bytes=sum(r["cost"]["bytes"] for r in events),
-                    statuses=dict(Counter(str(r.get("error", r["code"])) for r in events)))
+                    statuses=dict(Counter(str(r.get("error", r["code"])) for r in events)), **waiting)
