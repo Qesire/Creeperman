@@ -255,8 +255,14 @@ def depth(db, now, nodes, high, workers=None, *, rooms=None, published=None):
     return slots, free, max(0, deficit)
 
 
-def inspect(db, now, workers):
+def inspect(db, now, workers, *, online_s=600):
     """Explain pending work at inspection time. Capacity is checked on claim."""
+    from .gate import _advertised
+    live = {}
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='worker_room'").fetchone():
+        since = now - online_s
+        live = {node: _advertised(raw, since).get("versions") for node, raw in
+                db.execute("SELECT node,caps FROM worker_room WHERE seen>=?", (since,))}
     result = {}
     for node, caps in workers.items():
         if "discovery" in caps:
@@ -266,11 +272,14 @@ def inspect(db, now, workers):
             WHEN t.state='LEASED' AND t.lease_until>:now THEN 'leased'
             WHEN t.not_before>:now THEN 'not_due'
             WHEN t.parser_version NOT IN (SELECT value FROM json_each(:versions)) THEN 'capability'
+            WHEN :live IS NOT NULL AND t.parser_version NOT IN (SELECT value FROM json_each(:live))
+                THEN 'adapter_unavailable'
             WHEN {_MISSING} THEN 'original_missing'
             WHEN h.owner IS NOT NULL AND h.owner!=:node THEN 'other_cached_owner'
             WHEN h.owner=:node THEN 'cached'
             WHEN NOT {_PROVIDER} THEN 'provider_wait'
             ELSE 'ready' END AS reason,count(*) FROM tasks t {_CUSTODY}
             WHERE t.state IN ('READY','DEFERRED','LEASED') GROUP BY 1""",
-            {"node": node, "versions": wire(native.versions(caps)).decode(), "now": now}))
+            {"node": node, "versions": wire(native.versions(caps)).decode(), "now": now,
+             "live": wire(live[node]).decode() if live.get(node) else None}))
     return result

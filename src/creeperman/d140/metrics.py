@@ -6,8 +6,10 @@ import math
 import shutil
 import sqlite3
 import time
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 from ..runtime_resources import available_memory, process_resident_bytes
 from .common import decode, require, save, sync, wire
@@ -163,14 +165,74 @@ def discovery_status(root, kind, cfg):
     return {"role": "discovery", "data_kind": kind, "lanes": lanes}
 
 
-def status(role, root, *, workers=None):
+def _slot_status(root, expected):
+    from .outbox import occupancy
+
+    uri = (root / "outbox.sqlite").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("BEGIN")
+        row = db.execute("SELECT value FROM identity WHERE name='outbox-v1'").fetchone()
+        require(row and (expected is None or row[0] == expected), "state identity mismatch: outbox-v1")
+        quarantine = root / "quarantine"
+        size = sum(p.stat().st_size for p in quarantine.iterdir() if p.is_file())
+        used, reserved = occupancy(db, size)
+        return row[0], {"files": _counts(db, "SELECT state,count(*) FROM files GROUP BY state"),
+                        "phase": db.execute("SELECT phase FROM journal").fetchone()[0],
+                        "anomalies": _counts(db, "SELECT reason,count(*) FROM anomalies GROUP BY reason"),
+                        "used": used, "reserved": reserved}
+
+
+def _worker_status(root, config):
+    """Keep primary-slot fields stable. Include draining slots, never sum disk free."""
+    from .outbox import capacity_report, slot_roots
+
+    expected = wire([config["node_id"], config["data_kind"]]) if config else None
+    identity, primary = _slot_status(root, expected)
+    slots = {"0": dict(primary)}
+    files, anomalies = Counter(primary["files"]), Counter(primary["anomalies"])
+    complete = True
+    for number, path in sorted(slot_roots(root).items()):
+        if not number:
+            continue
+        try:
+            _, sample = _slot_status(path, identity)
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError) as exc:
+            complete = False
+            slots[str(number)] = {"unavailable": type(exc).__name__}
+            continue
+        slots[str(number)] = sample
+        files.update(sample["files"])
+        anomalies.update(sample["anomalies"])
+    totals = {key: sum(row[key] for row in slots.values()) if complete else None for key in ("used", "reserved")}
+    primary["pool"] = {"slots": slots, "complete": complete, **totals,
+                       "files": dict(files) if complete else None, "anomalies": dict(anomalies) if complete else None}
+    if config:
+        from .worker import effective_capabilities
+        configured = set(config.get("capabilities", ["cdxj"]))
+        available = effective_capabilities(configured)
+        primary["adapters"] = {"implicit_cdxj": "capabilities" not in config,
+                               "available": sorted(available), "unavailable": sorted(configured - available)}
+        primary.update(capacity_report(root, primary["used"], primary["reserved"], **config["outbox"]))
+    return primary
+
+
+def status(role, root, *, workers=None, worker_config=None, frontier_config=None):
     root = Path(root)
-    db_name = {"frontier": "frontier.sqlite", "worker": "outbox.sqlite", "consumer": "inbox.sqlite"}[role]
+    if role == "worker":
+        result = _worker_status(root, worker_config)
+    else:
+        result = _status(role, root, workers, frontier_config or {})
+    return {**result, "at": time.time(), "disk_free_bytes": shutil.disk_usage(root).free,
+            "available_memory": available_memory(), "inspector_rss_bytes": process_resident_bytes()}
+
+
+def _status(role, root, workers, config):
+    db_name = {"frontier": "frontier.sqlite", "consumer": "inbox.sqlite"}[role]
     uri = (root / db_name).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
         if role == "frontier":
-            from . import dispatch, routing, supply
+            from . import dispatch, registry, routing, supply
             result = _frontier(db)
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
             if {"legacy_spans", "choices", "missing_inputs", "supply_files", "extensions"} <= tables:
@@ -181,18 +243,21 @@ def status(role, root, *, workers=None):
                 result["migration"] = _counts(db, "SELECT disposition,count(*) FROM legacy_spans GROUP BY disposition")
                 result["supply"] = supply.summary(db)
                 result["strategy"] = routing.status(db)
+                now = time.time()
+                workers = config.get("workers", workers)
+                if "deployments" in tables and config.get("elastic"):
+                    # Use the claim-time release and expiry checks without
+                    # constructing a Frontier or running a schema migration.
+                    view = SimpleNamespace(workers=workers or {}, elastic=config["elastic"])
+                    workers = registry.roster(view, db, now)
                 if workers:
-                    result["queue_by_worker"] = dispatch.inspect(db, time.time(), workers)
+                    ttl = (config.get("discovery") or {}).get("online_s", 600)
+                    result["queue_by_worker"] = dispatch.inspect(db, now, workers, online_s=ttl)
             else:
                 result["upgrade_pending"] = True
-        elif role == "worker":
-            result = {"files": _counts(db, "SELECT state,count(*) FROM files GROUP BY state"),
-                      "phase": db.execute("SELECT phase FROM journal").fetchone()[0],
-                      "anomalies": _counts(db, "SELECT reason,count(*) FROM anomalies GROUP BY reason")}
         else:
             result = _local(db, root)
-    return {**result, "at": time.time(), "disk_free_bytes": shutil.disk_usage(root).free,
-            "available_memory": available_memory(), "inspector_rss_bytes": process_resident_bytes()}
+    return result
 
 
 def funnel(inbox, output):

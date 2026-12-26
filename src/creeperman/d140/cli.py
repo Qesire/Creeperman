@@ -322,9 +322,8 @@ class Node:
                 from .metrics import discovery_status
                 return discovery_status(self.root, self.kind, cfg)
             from .metrics import status
-            result = status(self.role, self.root, workers=cfg.get("frontier", {}).get("workers"))
-            if self.role == "worker":
-                result.update(self.outbox().capacity())
+            result = status(self.role, self.root, frontier_config=cfg.get("frontier"),
+                            worker_config=cfg if self.role == "worker" else None)
             if self.role == "consumer" and cfg.get("vault"):
                 vault = self.vault()
                 try:
