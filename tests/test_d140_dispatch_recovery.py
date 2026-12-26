@@ -8,7 +8,7 @@ pytest.importorskip("zstandard")
 from d140_document_support import Documents, source
 from d140_support import Fleet, cdx, responses
 from test_d140_publication import enabled
-from creeperman.d140 import dispatch, frontier, gate, native, refill, streaming
+from creeperman.d140 import dispatch, frontier, gate, native, pool_capacity, refill, streaming
 from creeperman.d140.common import MIB, database, decode, fingerprint
 
 
@@ -16,7 +16,8 @@ def stream(f, slot, **extra):
     return f.claim(stream=dict(slot=slot, unlinked=[]), **extra)
 
 
-def test_retained_documents_charge_parser_scratch_across_slots_and_renewal(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_retained_documents_charge_parser_scratch_across_slots_and_renewal(tmp_path, legacy):
     f = enabled(Documents(tmp_path), claimants=["w"])
     for i in range(2):
         f.submit(source("text", b"http://example.org/%d" % i,
@@ -24,7 +25,8 @@ def test_retained_documents_charge_parser_scratch_across_slots_and_renewal(tmp_p
     scratch = f.limits.uncompressed
 
     def claim(slot):
-        return f.central.claim_batch("w", stream(f, slot, capabilities=["text"],
+        channel = {} if legacy and slot else dict(stream=dict(slot=slot, unlinked=[]))
+        return f.central.claim_batch("w", f.claim(**channel, capabilities=["text"],
             adapters=native.versions(["text"]), available_outbox_bytes=8*MIB,
             available_scratch_bytes=scratch, available_volume_bytes=8*MIB+scratch))
 
@@ -42,6 +44,101 @@ def test_retained_documents_charge_parser_scratch_across_slots_and_renewal(tmp_p
             4*MIB, 0, 4*MIB, 4*MIB)
     f.now += 10
     assert len(claim(1)["tasks"]) == 1
+
+
+@pytest.mark.parametrize("legacy_first", [False, True])
+def test_legacy_ack_and_stream_share_one_node_limit_across_restart(tmp_path, legacy_first):
+    f = enabled(Fleet(tmp_path, soft=2*MIB, hard=2*MIB), claimants=["w"])
+    f.enqueue(name="legacy")
+    assert f.worker.tick()["state"] == "complete"
+    ack = f.ack()
+    f.central.ack_batch("pc", ack)
+    for name in ("a", "b"):
+        f.enqueue(name=name, output=3*MIB//2, memory_bytes=MIB)
+    # An old REPORTED file forces this real slot to use the v1 ACK format.
+    f.box.stream_slot = 0
+    primary = f.box.prepare_claim(f.limits, False, memory=4*MIB)
+    assert "stream" not in primary and primary["limit"] == 1
+    sibling = stream(f, 1, memory_available_bytes=4*MIB)
+    first, second = (primary, sibling) if legacy_first else (sibling, primary)
+    issued = f.central.claim_batch("w", first)
+    lease, = issued["tasks"]
+    assert bool(lease["grant"].get("report_room")) == (not legacy_first)
+    enabled(f, claimants=["w"])
+    assert f.central.claim_batch("w", first) == issued
+    held = f.central.claim_batch("w", second)
+    assert not held["tasks"]
+    with database(f.central.path) as db:
+        assert streaming.reservations(db, "w", f.now, 0) == (MIB, 3*MIB//2, 0)
+        assert tuple(db.execute("SELECT phase,usable,reserved,outbox FROM worker_status WHERE node='w'").fetchone()) == (
+            "busy", 3*MIB, 3*MIB//2, second["available_outbox_bytes"] - 3*MIB//2)
+    reply = issued if legacy_first else held
+    assert "unlinked" not in reply
+    assert reply["acked_batches"][0]["batch_id"] == ack["receipts"][0]["batch_id"]
+    f.box.accept_claim(primary, reply)
+    assert f.box.cleanup() > 0
+    if legacy_first:
+        assert f.worker.tick()["reason"] == "interrupted"
+        with database(f.central.path) as db:
+            assert db.execute("SELECT reserved FROM worker_status WHERE node='w'").fetchone()[0] == 0
+    else:
+        f.now = lease["lease_until"] + 1
+    cleanup = f.box.prepare_claim(f.limits, False, memory=4*MIB)
+    assert "stream" not in cleanup and cleanup["cleaned_batches"]
+    granted = f.central.claim_batch("w", cleanup)
+    assert granted["tasks"] and granted["cleaned_accepted"] == [ack["receipts"][0]["batch_id"]]
+    f.box.accept_claim(cleanup, granted)
+
+
+@pytest.mark.parametrize("pre_upgrade", [False, True])
+def test_legacy_journal_cannot_spend_live_parser_reservation(tmp_path, pre_upgrade):
+    f = enabled(Fleet(tmp_path), claimants=["w"])
+    parse, transfer, _ = pool_capacity.buffers(f.limits)
+    for name in ("a", "b"):
+        f.enqueue(name=name, memory_bytes=transfer)
+    # Raise the safety margin after the original pool grant. Only the
+    # pre-upgrade ledger has to rely on the earlier combined observation.
+    margin = 0 if pre_upgrade else 8*MIB
+    memory = parse + 2*transfer - 4*MIB + margin
+    lease, = f.central.claim_batch("w", stream(f, 1, memory_available_bytes=memory,
+        pool=dict(workers=2, parsers=1)))["tasks"]
+    f.central.claim_batch("w", f.claim(limit=0))
+    if pre_upgrade:
+        with database(f.central.path, write=True) as db:
+            db.execute("ALTER TABLE attempts DROP COLUMN parser_reserve")
+    enabled(f, claimants=["w"])
+    assert not f.central.claim_batch("w", f.claim(memory_available_bytes=memory,
+                                                 memory_reserve_bytes=margin))["tasks"]
+    with database(f.central.path) as db:
+        assert tuple(db.execute("SELECT usable,reserve FROM worker_status WHERE node='w'").fetchone()) == (
+            transfer - 4*MIB, parse + margin)
+    f.now = lease["lease_until"] + 1
+    assert f.central.claim_batch("w", f.claim(memory_available_bytes=transfer))["tasks"]
+
+
+def test_unspecified_roster_keeps_single_journal_protocol(tmp_path, monkeypatch):
+    f = enabled(Fleet(tmp_path))
+    f.enqueue()
+    monkeypatch.setattr(streaming, "reservations", lambda *a: pytest.fail("unexpected streaming reservation"))
+    with pytest.raises(ValueError, match="invalid stream claim"):
+        f.central.claim_batch("w", stream(f, 0))
+    assert f.central.claim_batch("w", f.claim())["tasks"]
+
+
+def test_pool_shrink_does_not_transfer_the_old_floor_to_new_leases(tmp_path):
+    f = enabled(Fleet(tmp_path), claimants=["w"])
+    parse, transfer, _ = pool_capacity.buffers(f.limits)
+    for name in ("a", "b", "c"):
+        f.enqueue(name=name, memory_bytes=transfer)
+    def claim(slot, parsers, memory):
+        return f.central.claim_batch("w", stream(f, slot, pool=dict(workers=3, parsers=parsers),
+            available_outbox_bytes=4*MIB, memory_available_bytes=memory))["tasks"]
+    first, = claim(1, 2, 2*parse + transfer)
+    f.now += 10
+    assert not claim(2, 1, 2*parse + 2*transfer - 1)
+    assert claim(2, 1, 2*parse + 2*transfer)
+    f.now = first["lease_until"] + 1
+    assert claim(0, 1, parse + 2*transfer)
 
 
 def staged(f, monkeypatch):

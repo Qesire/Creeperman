@@ -52,32 +52,39 @@ def complete(db, stream, result):
                    (digest(item["batch_id"]), identifier(item["attempt_id"]), digest(item["sha256"])))
 
 
-def reservations(db, node, now, fallback):
+def reservations(db, node, now, fallback, *, margin=None):
     """Charge all live journals once in the current claim's transaction.
 
     Return RAM, output and scratch. A reused input still needs parser RAM and
     output space, but no new download space. A retained native document
     has zero requests on both task and attempt and still stages parser
-    output. Never reuse this accounting across claims.
+    output. With a safety margin, also return the shared parser pool floor.
+    Never reuse this accounting across claims.
     """
+    # One parser pool serves all transfers. Preserve the largest live
+    # allocation across downsizing, until its leases finish. Older grants
+    # have no breakdown, so preserve the last observed total floor once.
+    parser = ",a.parser_reserve" if margin is not None else ""
+    pool = "" if margin is None else """,coalesce(max(coalesce(l.parser_reserve,
+        (SELECT max(0,reserve-:margin) FROM worker_status WHERE node=:node))),0)"""
     # The default plan starts at expiry and fetches every other node's
     # leases. Probe the two small indexes before fetching any row bodies.
     # OFFSET stops after at most live+1 entries even if a failed node has
     # years of unreported attempts. The original HTTP grant may expire
     # before a renewed lease, so only the task's lease_until is decisive.
-    return tuple(db.execute("""
+    return tuple(db.execute(f"""
         WITH pressure AS (
             SELECT EXISTS(SELECT 1 FROM attempts WHERE node_id=:node AND reported IS NULL
                 LIMIT 1 OFFSET (SELECT count(*) FROM tasks WHERE state='LEASED' AND lease_until>:now)
             ) AS backlog
         ), live AS (
-            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max,t.requests_max AS network
+            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max,t.requests_max AS network{parser}
             FROM pressure CROSS JOIN attempts a CROSS JOIN tasks t
                 ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
             WHERE NOT backlog AND a.node_id=:node AND a.reported IS NULL
                 AND t.state='LEASED' AND t.lease_until>:now
             UNION ALL
-            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max,t.requests_max AS network
+            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max,t.requests_max AS network{parser}
             FROM pressure CROSS JOIN tasks t CROSS JOIN attempts a
                 ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
             WHERE backlog AND a.node_id=:node AND a.reported IS NULL
@@ -86,9 +93,9 @@ def reservations(db, node, now, fallback):
         SELECT coalesce(sum(coalesce(p.bytes,
                     (SELECT w.bytes FROM working_sets w WHERE w.task_id=l.task_id),:fallback)),0),
                coalesce(sum(l.output_max),0),
-               coalesce(sum(CASE WHEN l.requests_max>0 OR l.network=0 THEN l.scratch ELSE 0 END),0)
+               coalesce(sum(CASE WHEN l.requests_max>0 OR l.network=0 THEN l.scratch ELSE 0 END),0){pool}
         FROM live l LEFT JOIN pool_inflight p ON p.attempt_id=l.attempt_id
-    """, dict(node=node, now=now, fallback=fallback)).fetchone())
+    """, dict(node=node, now=now, fallback=fallback, margin=margin)).fetchone())
 
 
 def balance(capacity, scratch, volume, soft, output, work):

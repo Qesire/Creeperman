@@ -84,6 +84,10 @@ def denied(frontier, profile):
     )
 
 
+def margin(body, profile):
+    return max(integer(body.get("memory_reserve_bytes", 0)), (profile or {}).get("memory_reserve_bytes", 0))
+
+
 def observe(db, node, body, now, profile, fallback, *, shared=0, reserved=None):
     forbidden = {
         "region",
@@ -120,7 +124,7 @@ def observe(db, node, body, now, profile, fallback, *, shared=0, reserved=None):
     if info.get("release_sha256") and body["limit"]:
         require(pin == info["release_sha256"], "worker release mismatch")
     ram = body.get("memory_available_bytes")
-    reserve = max(integer(body.get("memory_reserve_bytes", 0)), info.get("memory_reserve_bytes", 0))
+    reserve = margin(body, profile)
     if ram is not None:
         ram = min(integer(ram), info.get("memory_total_bytes", ram))
     outstanding = reserved[0] if reserved is not None else db.execute(
@@ -130,7 +134,7 @@ def observe(db, node, body, now, profile, fallback, *, shared=0, reserved=None):
         WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?""",
         (fallback, node, now),
     ).fetchone()[0]
-    if "stream" in body and (outstanding or (reserved and reserved[1])) and phase == "idle":
+    if reserved is not None and (outstanding or reserved[1]) and phase == "idle":
         phase = "busy"
     usable = max(0, (ram or 0) - reserve - outstanding - shared)
     sizes = [

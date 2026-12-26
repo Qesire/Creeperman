@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS attempts(
  requests_max INTEGER, bytes_max INTEGER, output_max INTEGER, reported REAL, late INTEGER,
  outcome TEXT, reason TEXT, cursor INTEGER, requests INTEGER, bytes INTEGER, unknown INTEGER,
  retry_after REAL, report_hash TEXT, receipt BLOB, elapsed_ms INTEGER, details BLOB,
- ready_at REAL, started_at REAL);
+ ready_at REAL, started_at REAL, parser_reserve INTEGER);
 CREATE INDEX IF NOT EXISTS by_task ON attempts(task_id,issued);
 CREATE TABLE IF NOT EXISTS direct_reports(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts, fingerprint TEXT NOT NULL);
@@ -166,10 +166,10 @@ class Frontier(ProviderBudget):
             schema += publication.DDL + streaming.DDL + refill.DDL
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
-            for table, column in (("tasks", "ready_at"), ("attempts", "ready_at"),
-                                  ("attempts", "started_at")):
+            for table, column, dtype in (("tasks", "ready_at", "REAL"), ("attempts", "ready_at", "REAL"),
+                                         ("attempts", "started_at", "REAL"), ("attempts", "parser_reserve", "INTEGER")):
                 if column not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
-                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} REAL")
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {dtype}")
             if self.publisher:
                 publication.initialize(db)
             for item in db.execute("SELECT record FROM deployments"):
@@ -507,9 +507,12 @@ class Frontier(ProviderBudget):
             cleaned = self._clean(db, node, body.get("cleaned_batches", []), now)
             after = digest(body["ack_after"]) if body.get("ack_after") else ""
             stream = body.get("stream")
+            # The primary journal deliberately omits "stream" while draining
+            # legacy ACKs. Its leases still share the other slots' budgets.
+            claimants = self.publisher["claimants"] if self.publisher else None
+            multi_slot = claimants is not None and node in claimants
             if stream is not None:
-                require(self.publisher and self.publisher["claimants"] and node in self.publisher["claimants"]
-                        and not after and not cleaned, "invalid stream claim")
+                require(multi_slot and not after and not cleaned, "invalid stream claim")
                 unlinked = streaming.accept(db, node, stream, now, self.limits.window)
             acks = [] if stream is not None else [confirmation(r) for r in db.execute("""SELECT * FROM batches
                 WHERE state='RECEIVED' AND node_id=? AND batch_id>? ORDER BY batch_id LIMIT ?""",
@@ -529,16 +532,18 @@ class Frontier(ProviderBudget):
             # parser-specific working-set measurement is available. Legacy nodes keep v1.
             fallback = self.limits.uncompressed if profile else 0
             from .pool_capacity import identifiers, negotiate
-            per_slot, shared = negotiate(self.limits, body, fallback)
-            reservations = streaming.reservations(db, node, now, fallback) if stream is not None else None
+            per_slot, parser_reserve = negotiate(self.limits, body, fallback)
+            shared, reservations = parser_reserve, None
+            if multi_slot:
+                held = streaming.reservations(db, node, now, fallback, margin=resources.margin(body, profile))
+                reservations, shared = held[:3], max(parser_reserve, held[3])
             memory, reserve = resources.observe(db, node, body, now, profile, fallback, shared=shared,
                                                  reserved=reservations)
             fallback = per_slot
             denied = resources.denied(self, profile)
             auxiliary = bool(stream and stream["slot"])
             result["keep_input"] = None if auxiliary else continuation.reconcile(db, node, body, now)
-            if (self.publisher and self.publisher["claimants"] is not None
-                    and node not in self.publisher["claimants"]):
+            if claimants is not None and not multi_slot:
                 state = "draining"
             if not limit or state != "active" or ((profile or shared) and not memory):
                 if gate.watching(self):
@@ -558,7 +563,7 @@ class Frontier(ProviderBudget):
             scratch = integer(body["available_scratch_bytes"])
             volume = integer(body["available_volume_bytes"] if profile else body.get("available_volume_bytes", 2**63-1))
             soft = integer(body.get("soft_remaining_bytes", capacity))
-            if stream:
+            if multi_slot:
                 offered = (capacity, scratch, volume, soft)
                 capacity, scratch, volume, soft = streaming.remaining(
                     db, node, now, *offered, reserved=reservations)
@@ -633,10 +638,12 @@ class Frontier(ProviderBudget):
                             grant["ia_item_servers"] = True
                 expires = grant["expires_at"]
                 db.execute("""INSERT INTO attempts(attempt_id,task_id,node_id,grant_id,start,stop,issued,
-                    expires,window,requests_max,bytes_max,output_max,ready_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    expires,window,requests_max,bytes_max,output_max,ready_at,parser_reserve)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (attempt, row["task_id"], node, grant["grant_id"], row["cursor"], row["stop"], now,
-                     expires, window, grant["requests_max"], grant["bytes_max"], row["output_max"], row["ready_at"]))
-                if stream and row["ram"]:
+                     expires, window, grant["requests_max"], grant["bytes_max"], row["output_max"], row["ready_at"],
+                     parser_reserve))
+                if multi_slot and row["ram"]:
                     db.execute("INSERT INTO pool_inflight VALUES(?,?)", (attempt, row["ram"]))
                 routing.record(db, attempt, selection)
                 if measure and grant["requests_max"]:
@@ -881,9 +888,10 @@ class Frontier(ProviderBudget):
                 WHERE attempt_id=?""", (now, late, outcome, reason, cursor, requests, size, unknown,
                                          wait, checksum, wire(result), elapsed, wire(cost), cost.get("started_at"),
                                          attempt["attempt_id"]))
-            # A pause can withdraw all discovery slots before a final
-            # report. Retire its reservation without reactivating the offer.
-            released = attempt["output_max"] if not late and "room" in body else 0
+            # A pause or a legacy ACK can withdraw the room advertisement.
+            # Retire the slot's reservation even on a v1 report without room.
+            multi_slot = self.publisher and node in (self.publisher["claimants"] or ())
+            released = attempt["output_max"] if not late and multi_slot else 0
             db.execute("""UPDATE worker_status SET seen=?,reserved=max(0,reserved-?),phase=CASE WHEN EXISTS(
                 SELECT 1 FROM attempts a JOIN tasks t ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
                 WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?
