@@ -145,3 +145,23 @@ def test_volume_rejects_bad_dates_ambiguous_issues_and_untrusted_links(link):
 ])
 def test_volume_requires_agreement_between_archive_title_and_path(base, title):
     assert not archive.candidates(base, (title + ISSUE).encode())
+
+
+def test_dated_press_releases_require_visible_corroboration():
+    from creeperman.d140.dated_archive import candidates
+    base = "https://press.example.org/news/news.htm"
+    heading = b"<title>Publisher</title><p><b>Press Releases</b></p>"
+    full = b'<p><a href="pr_20010801.htm"><b>Site A</b></a> 01 August 2001</p>'
+    short = b'<p><b><a href="pr_19990915.htm">Site B</a></b>, 15 Sep 99</p>'
+    rows = candidates(base, heading + full + short + full)
+    assert [i["published"] for i in rows] == ["2001-08-01", "1999-09-15"]
+    assert rows[0]["url"] == "https://press.example.org/news/pr_20010801.htm"
+    assert not candidates(base, heading + full + full.replace(b"01 August", b"02 August"))
+    assert not candidates(base, full + heading)
+    for bad in (full.replace(b"20010801", b"20010230"), full.replace(b" 01 August 2001", b""),
+                full.replace(b"01 August", b"01 July"), full.replace(b" 2001", b" 1999"),
+                full.replace(b"pr_", b"//ads.example/pr_"), full.replace(b"pr_", b"../pr_"),
+                full.replace(b"<p>", b"<p hidden>"), full.replace(b"</a>", b""),
+                full.replace(b"href", b"onclick='go' href"), full.replace(b" 01", b"<a href='x'>Other</a> 01"),
+                short.replace(b"15 Sep 99", b"15 Sep 89")):
+        assert not candidates(base, heading + bad)

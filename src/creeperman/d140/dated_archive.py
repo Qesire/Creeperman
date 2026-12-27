@@ -137,6 +137,52 @@ def _volume_date(stamp, index, path):
     return None
 
 
+_PRESS_FILE = re.compile(r"(?:pr|press|release)[_-]?(199[6-9]|200[01])([01][0-9])([0-3][0-9])\.html?", re.I)
+_PRESS_DAY = re.compile(r",?\s*([0-9]{1,2}) ([A-Za-z]+) ([0-9]{4}|[0-9]{2})")
+
+
+def _press_rows(base, page):
+    """Check publisher dates in the same paragraph against a literal release filename."""
+    if not re.search(r"/(?:news|press|releases)/", urlsplit(base).path, re.I):
+        return []
+    section, found, conflict = False, {}, set()
+    for tag in page.tags:
+        if tag.tag in ("h1", "h2", "h3", "h4", "p"):
+            label = page.text(tag)
+            if label.casefold() in ("press releases", "news releases"):
+                section = True
+                continue
+            if tag.tag != "p":
+                section = False
+        if not section or tag.tag != "p":
+            continue
+        links = page.find("a", tag)
+        if len(links) != 1 or page.find("p", tag):
+            continue
+        link, = links
+        href, title = link.attrs.get("href") or "", page.text(link)
+        stamp = _PRESS_FILE.fullmatch(href)
+        if (not stamp or link.start not in page.closed or not title or not label.startswith(title)
+                or "ping" in link.attrs or any(k.startswith("on") for k in link.attrs)):
+            continue
+        printed = _PRESS_DAY.fullmatch(label[len(title):])
+        if not printed:
+            continue
+        target = urljoin(base, href)
+        try:
+            issued = date(*map(int, stamp.groups()))
+        except ValueError:
+            continue
+        if (issued.day != int(printed[1]) or issued.month != _MONTH.get(printed[2].lower())
+                or not stamp[1].endswith(printed[3])):
+            conflict.add(target)
+            continue
+        found.setdefault(target, dict(url=target, year=issued.year, published=issued.isoformat(),
+                                      rank=1, title=title, index=base, href=href,
+                                      position=list(link.pos), index_sha256=page.sha256))
+    return [item for url, item in found.items() if url not in conflict]
+
+
 def candidates(base, body):
     require(isinstance(base, str) and isinstance(body, bytes), "expected dated archive and bytes")
     site = urlsplit(base)
@@ -148,17 +194,19 @@ def candidates(base, body):
     headings = " ".join(page.text(t) for t in page.tags if t.tag in ("h1", "h2"))
     subject = title + " " + headings
     ntk = site.hostname == "www.ntk.net" and re.search(r"\b(?:need to know|ntk(?:now)?)\b", title, re.I)
-    if (not title or _UNRELATED.search(title) or not _PUBLICATION.search(subject)
-            or not (_ARCHIVE.search(subject) or ntk) or page.find("base")):
+    if not title or _UNRELATED.search(title) or page.find("base"):
         return []
     if site.hostname == "www.clir.org" and not (re.search(r"\bclir\b", title, re.I)
                                                  and re.search(r"\bclir issues archive\b", headings, re.I)):
         return []
     if site.hostname == "www.ntk.net" and not ntk:
         return []
+    extra = _press_rows(base, page)
+    if not _PUBLICATION.search(subject) or not (_ARCHIVE.search(subject) or ntk):
+        return extra
     volume = _volume(page, site, title) if site.hostname not in ("www.clir.org", "www.ntk.net") else None
     issues = {}
-    found, conflicts = {}, set()
+    found, conflicts = {row["url"]: row for row in extra}, set()
     section = None
     for tag in page.tags:
         if tag.tag in ("h1", "h2", "h3"):
