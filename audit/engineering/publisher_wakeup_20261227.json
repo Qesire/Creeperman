@@ -1,0 +1,28 @@
+{
+  "baseline": {
+    "from_state": "no_online_capacity",
+    "grants": 0,
+    "idle_s": 45,
+    "median_ms": 45009.015,
+    "production": false,
+    "to_state": "provider_wait",
+    "wake_ms": [
+      45003.269,
+      45035.777,
+      45009.015
+    ]
+  },
+  "candidate": {
+    "from_state": "no_online_capacity",
+    "grants": 0,
+    "idle_s": 45,
+    "median_ms": 259.236,
+    "production": false,
+    "to_state": "provider_wait",
+    "wake_ms": [
+      261.346,
+      258.701,
+      259.236
+    ]
+  }
+}

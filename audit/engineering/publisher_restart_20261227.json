@@ -1,0 +1,21 @@
+{
+  "cleaned": 104,
+  "grants": 2,
+  "interrupted": [
+    "中学",
+    10
+  ],
+  "net_eed": null,
+  "network_requests": 0,
+  "observed_next": [
+    "中学",
+    11
+  ],
+  "prefix": 102,
+  "production": false,
+  "replay_next": [
+    "开发区",
+    39
+  ],
+  "replay_search_reads": 2
+}

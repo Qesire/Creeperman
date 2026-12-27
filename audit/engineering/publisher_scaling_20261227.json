@@ -1,0 +1,235 @@
+{
+  "baseline": {
+    "feed_sha256": "0da5f0073d0d4113318e6d0e9cdac21659748b3237a9be9fdba8138bdf3b583c",
+    "network_requests": 0,
+    "no_worker": {
+      "body_bytes": 3078972,
+      "body_reads": 177,
+      "json_bytes": 145082,
+      "json_reads": 177
+    },
+    "prices": "38fe6eb93386844cac947b391486beb947ac3ea3462cb714489f716e779379e4",
+    "projected_pages": 3282,
+    "projection_calls": 47,
+    "reports": "2ef98f99932b4f962b6ec9f8576813de1a1c82e450acabc7444ca16d2aa93043",
+    "retained_idle": {
+      "body_bytes": 1508146,
+      "body_reads": 87,
+      "json_bytes": 67698,
+      "json_reads": 87
+    },
+    "timings": {
+      "admit_48": {
+        "cpu_ms": [
+          367.433,
+          382.979,
+          367.442
+        ],
+        "n_per_trial": 1,
+        "wall_ms": [
+          367.471,
+          383.366,
+          367.464
+        ]
+      },
+      "admit_one": {
+        "cpu_ms": [
+          29.476,
+          30.197,
+          28.937
+        ],
+        "n_per_trial": 36,
+        "wall_ms": [
+          29.476,
+          30.225,
+          28.936
+        ]
+      },
+      "no_worker": {
+        "cpu_ms": [
+          92.265,
+          94.081,
+          90.081
+        ],
+        "n_per_trial": 9,
+        "wall_ms": [
+          92.379,
+          94.089,
+          90.99
+        ]
+      },
+      "price_48": {
+        "cpu_ms": [
+          214.069,
+          207.243,
+          205.205
+        ],
+        "n_per_trial": 1,
+        "wall_ms": [
+          214.493,
+          207.42,
+          205.216
+        ]
+      },
+      "price_after_one": {
+        "cpu_ms": [
+          76.614,
+          72.243,
+          71.668
+        ],
+        "n_per_trial": 36,
+        "wall_ms": [
+          76.614,
+          72.34,
+          71.678
+        ]
+      },
+      "restart_retained": {
+        "cpu_ms": [
+          250.869,
+          231.191,
+          239.715
+        ],
+        "n_per_trial": 1,
+        "wall_ms": [
+          250.889,
+          231.204,
+          239.739
+        ]
+      },
+      "retained_idle": {
+        "cpu_ms": [
+          23.146,
+          23.622,
+          22.866
+        ],
+        "n_per_trial": 9,
+        "wall_ms": [
+          23.162,
+          23.621,
+          22.865
+        ]
+      }
+    }
+  },
+  "baseline_commit": "86c8864",
+  "candidate": {
+    "feed_sha256": "cfc158a7152a9cf29f9d92290f3a6026146000bc091500958319d25797e695c3",
+    "network_requests": 0,
+    "no_worker": {
+      "body_bytes": 1599623,
+      "body_reads": 92,
+      "json_bytes": 77790,
+      "json_reads": 92
+    },
+    "prices": "38fe6eb93386844cac947b391486beb947ac3ea3462cb714489f716e779379e4",
+    "projected_pages": 84,
+    "projection_calls": 37,
+    "reports": "2ef98f99932b4f962b6ec9f8576813de1a1c82e450acabc7444ca16d2aa93043",
+    "retained_idle": {
+      "body_bytes": 1491095,
+      "body_reads": 86,
+      "json_bytes": 67498,
+      "json_reads": 86
+    },
+    "timings": {
+      "admit_48": {
+        "cpu_ms": [
+          360.645,
+          452.155,
+          370.946
+        ],
+        "n_per_trial": 1,
+        "wall_ms": [
+          360.662,
+          452.254,
+          371.364
+        ]
+      },
+      "admit_one": {
+        "cpu_ms": [
+          28.231,
+          30.273,
+          26.54
+        ],
+        "n_per_trial": 36,
+        "wall_ms": [
+          28.23,
+          30.272,
+          26.54
+        ]
+      },
+      "no_worker": {
+        "cpu_ms": [
+          28.744,
+          29.124,
+          28.163
+        ],
+        "n_per_trial": 9,
+        "wall_ms": [
+          28.743,
+          29.123,
+          28.162
+        ]
+      },
+      "price_48": {
+        "cpu_ms": [
+          232.813,
+          203.325,
+          192.402
+        ],
+        "n_per_trial": 1,
+        "wall_ms": [
+          235.719,
+          203.343,
+          192.42
+        ]
+      },
+      "price_after_one": {
+        "cpu_ms": [
+          30.35,
+          31.542,
+          29.665
+        ],
+        "n_per_trial": 36,
+        "wall_ms": [
+          30.349,
+          31.546,
+          29.664
+        ]
+      },
+      "restart_retained": {
+        "cpu_ms": [
+          234.268,
+          233.438,
+          237.178
+        ],
+        "n_per_trial": 1,
+        "wall_ms": [
+          234.281,
+          233.462,
+          239.441
+        ]
+      },
+      "retained_idle": {
+        "cpu_ms": [
+          7.851,
+          8.183,
+          7.406
+        ],
+        "n_per_trial": 9,
+        "wall_ms": [
+          7.851,
+          8.182,
+          7.405
+        ]
+      }
+    }
+  },
+  "events": "e78479b2775e02c08ac4ef910eb1106a60a3d816ba2b45c0213f52c822895248",
+  "net_eed": null,
+  "new_pages": 36,
+  "prefix_pages": 48,
+  "production": false,
+  "sample_keys": 1128
+}

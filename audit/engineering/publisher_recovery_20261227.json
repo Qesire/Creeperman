@@ -1,0 +1,18 @@
+{
+  "acked": 26,
+  "after_confirmation": 6,
+  "after_publication": 6,
+  "before_report": 6,
+  "cleaned": 26,
+  "initial_retained": 8,
+  "matched_recovered_selectors": 302,
+  "max_reads_per_page": 1,
+  "net_eed": null,
+  "network_requests": 0,
+  "production": false,
+  "replay_charges": 36,
+  "replay_page_reads": 18,
+  "replay_robots": 18,
+  "response_bindings": 18,
+  "restarts": 18
+}

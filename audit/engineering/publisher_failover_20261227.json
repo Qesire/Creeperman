@@ -1,0 +1,35 @@
+{
+  "acked": 116,
+  "attempts": 119,
+  "cleaned": 116,
+  "interruptions": [
+    {
+      "at": 0,
+      "delay_after_expiry_ms": 383.99,
+      "node": "a",
+      "takeover": "c",
+      "unaffected": 40
+    },
+    {
+      "at": 46,
+      "delay_after_expiry_ms": 312.25,
+      "node": "b",
+      "takeover": "a",
+      "unaffected": 40
+    },
+    {
+      "at": 92,
+      "delay_after_expiry_ms": 164.34,
+      "node": "c",
+      "takeover": "b",
+      "unaffected": 23
+    }
+  ],
+  "late_retries": 3,
+  "lease_seconds": 4,
+  "max_depth": 6,
+  "net_eed": null,
+  "network_requests": 0,
+  "production": false,
+  "seconds": 17.534
+}
