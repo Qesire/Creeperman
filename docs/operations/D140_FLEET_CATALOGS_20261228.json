@@ -1,0 +1,113 @@
+{
+  "schema": "d140.directory-catalogs.v1",
+  "sources": [
+    {
+      "url": "https://www.vadscorner.com/mma_internet.html",
+      "provider": "cybermed"
+    },
+    {
+      "url": "https://someonewhocares.org/siteoftheday/",
+      "provider": "danweb"
+    },
+    {
+      "url": "https://www.dprg.org/mail-list-archives/",
+      "provider": "dallas"
+    },
+    {
+      "url": "https://www.moypiano.com/ptg/pianotech.php/index.html",
+      "provider": "piano"
+    },
+    {
+      "url": "https://cf.gamu.group/download/mailing-list-archive/index.html",
+      "provider": "gamu"
+    },
+    {
+      "url": "https://whatwebwas.com/",
+      "provider": "whatweb"
+    },
+    {
+      "url": "https://www.historyplace.com/awards/index.html",
+      "provider": "historyweb"
+    },
+    {
+      "url": "https://starchild.gsfc.nasa.gov/docs/StarChild/events.html",
+      "provider": "starweb"
+    },
+    {
+      "url": "https://xml.coverpages.org/newsLinks.html",
+      "provider": "coverxml"
+    },
+    {
+      "url": "https://www.legaline.com/articles.html",
+      "provider": "legaline"
+    },
+    {
+      "url": "https://www.la.utexas.edu/users/chenry/civil/archives99/csinternet/subject.html",
+      "provider": "utex"
+    },
+    {
+      "url": "https://lists.isc.org/pipermail/bind-users/",
+      "provider": "isc"
+    },
+    {
+      "url": "https://lists.isc.org/pipermail/inn-workers/",
+      "provider": "isc"
+    },
+    {
+      "url": "https://lists.gnupg.org/pipermail/gnupg-users/",
+      "provider": "gpg"
+    },
+    {
+      "url": "https://www.tuhs.org/pipermail/tuhs/",
+      "provider": "tuhs"
+    },
+    {
+      "url": "https://lists.xiph.org/pipermail/vorbis/",
+      "provider": "xiph"
+    },
+    {
+      "url": "https://lists.xiph.org/pipermail/icecast/",
+      "provider": "xiph"
+    },
+    {
+      "url": "https://lists.busybox.net/pipermail/busybox/",
+      "provider": "busy"
+    },
+    {
+      "url": "https://mail.haskell.org/pipermail/haskell/",
+      "provider": "haskell"
+    },
+    {
+      "url": "https://mail.haskell.org/pipermail/haskell-cafe/",
+      "provider": "haskell"
+    },
+    {
+      "url": "https://lists.gnucash.org/pipermail/gnucash-devel/",
+      "provider": "gnucash"
+    },
+    {
+      "url": "https://lists.freepascal.org/pipermail/fpc-pascal/",
+      "provider": "pascal"
+    },
+    {
+      "url": "https://www.openarchives.org/pipermail/oai-general/",
+      "provider": "oai"
+    },
+    {
+      "url": "https://www.openarchives.org/pipermail/ups/",
+      "provider": "oai"
+    },
+    {
+      "url": "https://www.openarchives.org/pipermail/oai-implementers/",
+      "provider": "oai"
+    },
+    {
+      "url": "https://lists.arin.net/pipermail/arin-announce/",
+      "provider": "arin"
+    },
+    {
+      "url": "https://lists.arin.net/pipermail/arin-ppml/",
+      "provider": "arin"
+    }
+  ]
+}
