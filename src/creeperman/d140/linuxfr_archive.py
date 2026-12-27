@@ -2,7 +2,7 @@
 
 The date refers to the dispatch. Links in the dispatch remain undated.
 """
-from datetime import datetime
+from datetime import date, datetime
 import re
 
 from ..core import YEARS, url_host
@@ -158,15 +158,17 @@ def parse_with_neighbors(url, body):
         return [], _continuations(page, number)
     mains = [s for s in page.find("main") if s.attrs.get("id") == "contents"]
     require(len(mains) == 1, "missing LinuxFr dispatch list")
-    items, conflicts, years = {}, set(), set()
+    items, conflicts, days = {}, set(), []
+    complete = True
     for article in page.find("article", mains[0]):
         if not (article.has("news") and article.has("hentry")):
             continue
         entry = _entry(page, article)
         if not entry:
+            complete = False
             continue
         link, href, day = entry
-        years.add(day.year)
+        days.append(day)
         if href in items and items[href]["published"] != day.isoformat():
             conflicts.add(href)
         title = page.text(link)
@@ -175,10 +177,18 @@ def parse_with_neighbors(url, body):
                                    rank=_rank(page, article, title), index_sha256=page.sha256))
     rows = [row for href, row in items.items() if row["year"] in YEARS and href not in conflicts]
     rows.sort(key=lambda row: -row["rank"])
-    latest = max(years, default=None)
     more = []
-    if latest is not None and latest <= max(YEARS):
-        more = _continuations(page, number, expand=latest < max(YEARS))
+    boundary = date(max(YEARS), 12, 31)
+    if days and max(days) <= boundary:
+        latest = max(days)
+        # Near the last year, project the span of a page only for scheduling.
+        # Every actual article still needs its own two agreeing date fields.
+        ordered = (complete and not conflicts and len(days) > 1 and min(days).year == latest.year
+                   and all(a >= b for a, b in zip(days, days[1:])))
+        more = _continuations(page, number, expand=latest.year < boundary.year or ordered)
+        if latest.year == boundary.year and ordered:
+            span = (latest - min(days)).days + 1
+            more = more[:max(1, (boundary-latest).days // span)]
     return rows, more
 
 

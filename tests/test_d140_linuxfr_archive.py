@@ -152,3 +152,22 @@ def test_exact_publisher_and_no_base_rewriting():
     for body in (listing(entry()).replace(TITLE.encode(), b""), b'<base href="https://exemple.fr">' + listing(entry())):
         with pytest.raises(ValueError, match="wrong LinuxFr archive"):
             parse(PAGE + "1905", body)
+
+
+def test_terminal_year_follows_observed_neighbors_until_runway_tapers():
+    # The archive runs newest-first within each page. Only consecutive,
+    # witnessed numbered links are eligible even with a year of runway.
+    links = PREVIOUS + numbered(1903) + numbered(1902) + numbered(1900)
+
+    def page(day, slug):
+        return (entry(slug, year=2001).replace("05-21", f"12-{day:02d}")
+                .replace("21 mai", f"{day:02d} décembre"))
+
+    def next_pages(a, b):
+        return parse_with_neighbors(PAGE+"1905", listing(page(a, "a")+page(b, "b"), links))[1]
+    assert next_pages(24, 23) == [PAGE+"1904", PAGE+"1903", PAGE+"1902"]
+    assert next_pages(27, 26) == [PAGE+"1904", PAGE+"1903"]
+    assert next_pages(31, 30) == [PAGE+"1904"]
+    assert next_pages(20, 21) == [PAGE+"1904"]
+    missing = listing(page(18, "a")+page(17, "b")+page(15, "c").replace("décembre", "juin"), links)
+    assert parse_with_neighbors(PAGE+"1905", missing)[1] == [PAGE+"1904"]
