@@ -187,6 +187,10 @@ def classify(task):
     if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
             r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", identity):
         return Leaf("R", provider, "software-index", "lsm", "text", "", year, _part(path))
+    if contract == "directory-crln-v1" and fmt == "html" and re.fullmatch(
+            r"https://crln\.acrl\.org/index\.php/crlnews/article/download/[1-9][0-9]*/[1-9][0-9]*\?inline=1",
+            identity):
+        return Leaf("R", provider, "reference", "crln", "internet-resources", "us", year, _part(identity))
     if contract == "directory-seltzer-v1" and fmt == "html":
         from . import ioad
         if edition := ioad.issue(identity):

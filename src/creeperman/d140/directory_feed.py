@@ -19,7 +19,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
 from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
-from . import debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
+from . import crln_archive, debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
 from .acquire import Acquisition, PeerBackoff, Stop, open_source
 from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
@@ -46,6 +46,7 @@ INDEXES = {
     **na_archive.PAGES,
     **watch_columns.CATALOGS,
     **watch_columns.PAGES,
+    "crln": crln_archive.ROOT,
     "seltzer": ioad.ROOT,
     **debian_issues.ROOTS,
     **w3_news.ROOTS,
@@ -59,7 +60,7 @@ PAGES = {k for mod in _ARCHIVES for k in mod.PAGES} | {"edusitearchive", "watchd
 
 def index_hops(key):
     """Number of catalogs and final lists before the first original."""
-    return 3 if key == "edusites" else 2 if key in CATALOGS else 1
+    return 3 if key in ("edusites", "crln") else 2 if key in CATALOGS else 1
 
 
 def index_requests(key):
@@ -79,6 +80,8 @@ def index_url(hub, key):
 
 
 def _family(page):
+    if page.startswith("crln-"):
+        return "crln"
     if page.startswith("learned-"):
         return "datedarchive"
     if page in debian_issues.ROOTS:
@@ -432,6 +435,10 @@ def registered_roots(hub):
     return roots
 
 
+def _page_group(roots, key):
+    return "crln" if key == "crln" or key.startswith("crln-") else roots.get(key)
+
+
 class Feed:
     """One lookahead buffer per provider, continuously consumed by the normal claim path."""
 
@@ -477,6 +484,7 @@ class Feed:
         self.growth, self.revision, self.profile_error = growth, None, None
         self.yields, self.prior_urls, self.witnesses = {}, set(), {}
         self.learned_roots = {}
+        self.journal_pages = {"crln": ("archive", {"url": crln_archive.ROOT})} if "crln" in providers else {}
         self.page_sizes = {}
         if growth is not None:
             require(isinstance(growth, dict) and set(growth) == {"profile", "providers"}
@@ -576,17 +584,45 @@ class Feed:
             added += int(bool(result["created"]) and result["state"] == "READY")
         return added
 
+    def _journal(self, index, body):
+        """Only a checked archive can introduce an issue and its article viewer."""
+        step, parent = self.journal_pages[index.key]
+        require(index.url == parent["url"], "changed journal URL")
+        children, links = [], []
+        if step == "archive":
+            issues, more = crln_archive.parse_archive(index.url, body)
+            children.extend(("issue", row) for row in issues)
+            if more:
+                children.append(("archive", {"url": more}))
+        elif step == "issue":
+            children.extend(("view", row) for row in crln_archive.parse_issue(parent, body))
+        else:
+            links.append(crln_archive.parse_view(parent, body))
+        if children or links:
+            self.page_sizes["crln"] = 1  # one selected viewer resolves to one original
+        fresh = {}
+        for kind, row in children:
+            key = "crln-" + fingerprint(row["url"])
+            prior = self.journal_pages.get(key) or fresh.get(key)
+            require(not prior or prior == (kind, row), "conflicting journal witnesses")
+            if not prior:
+                fresh[key] = kind, row
+        if not hasattr(self.hub, "_learned_indexes"):
+            self.hub._learned_indexes = {}
+        self.hub._learned_indexes.update({key: row["url"] for key, (_, row) in fresh.items()})
+        self.journal_pages.update(fresh)
+        return links, list(fresh)
+
     def _page_room(self, key, demand, peers):
         """Subtract unqueued work and estimated arrivals from the measured deficit."""
-        root = self.learned_roots.get(key)
+        root = _page_group(self.learned_roots, key)
         capacity = self.page_sizes.get(root)
         if not capacity:
             return not peers
         # Only witnessed siblings of the same paginated archive overlap.
-        if any(self.learned_roots.get(k) != root for k in peers):
+        if any(_page_group(self.learned_roots, k) != root for k in peers):
             return False
-        staged = sum(len(self.pending.get(k, ())) for k, parent in self.learned_roots.items()
-                     if parent == root)
+        staged = sum(len(items) for k, items in self.pending.items() if _page_group(self.learned_roots, k) == root)
         return staged + len(peers) * capacity < demand
 
     def _step(self, key, index, pool, *, bounded=True):
@@ -598,9 +634,9 @@ class Feed:
             if key not in self.futures:
                 peers = [k for k in self.futures if self.indexes[k].provider == index.provider]
                 cached = any(p.exists() for p in (index.journal, index.snapshot, index.review))
-                replay = (key in self.learned_roots and index.snapshot.is_file()
+                replay = (_page_group(self.learned_roots, key) is not None and index.snapshot.is_file()
                           and not index.journal.exists() and not index.review.exists())
-                if not replay and peers and (cached or self.learned_roots.get(key) not in self.page_sizes):
+                if not replay and peers and (cached or _page_group(self.learned_roots, key) not in self.page_sizes):
                     return "reading", 0
                 if self.acquire and not cached:
                     if time.monotonic() < self.cooldowns.get(index.provider, 0):
@@ -619,7 +655,7 @@ class Feed:
                     self._replaying = True
                 self.futures[key] = pool.submit(index.read, acquire=self.acquire and not replay)
             if not self.futures[key].done():
-                if key in self.learned_roots and index.snapshot.is_file():
+                if _page_group(self.learned_roots, key) is not None and index.snapshot.is_file():
                     self._replaying = True
                 return "reading", 0
             body = self.futures.pop(key).result()
@@ -635,7 +671,9 @@ class Feed:
                     self.cooldowns[index.provider] = self.next_check[key]
                 return reason, 0
             next_pages, neighbors = set(), []
-            if key in self.witnesses:
+            if key in self.journal_pages:
+                links, neighbors = self._journal(index, body)
+            elif key in self.witnesses:
                 from . import dated_archive, linuxfr_archive
                 origin = self.learned_roots[key]
                 if self.witnesses[origin]["url"] == linuxfr_archive.ROOT:
@@ -655,12 +693,12 @@ class Feed:
             else:
                 links = candidates(key, body, next_pages=next_pages, include_collections=self.include_collections)
             require(links or neighbors or (next_pages and key in CATALOGS)
-                    or key in w3_news.ROOTS or key in w3_news.PAGES,
+                    or key in self.journal_pages or key in w3_news.ROOTS or key in w3_news.PAGES,
                     "index contains no recognized entries")
             for follow in [*sorted(next_pages), *neighbors]:
                 self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
                                              agent=index.agent, opener=index.opener)
-                if follow in self.learned_roots and self.indexes[follow].snapshot.is_file():
+                if _page_group(self.learned_roots, follow) is not None and self.indexes[follow].snapshot.is_file():
                     self._replaying = True
             self.pending[key] = [r for r in reversed(links) if r["url"] not in self.exclude
                                  and (not self.prior_urls or fingerprint(r["url"]) not in self.prior_urls)]
@@ -720,6 +758,11 @@ class Feed:
         issues = iter(sorted((k for k in self.indexes if k in issue_catalogs.ISSUES),
                              key=lambda k: issue_catalogs.ISSUES[k][1]))
         keys = [next(issues) if k in issue_catalogs.ISSUES else k for k in self.indexes]
+        # Once a calendar has produced a live article, finish its short path
+        # to the original before scanning further issues on the same host.
+        views = {k for k, (step, _) in self.journal_pages.items() if step == "view" and k not in self.pending}
+        if views:
+            keys = sorted(keys, key=lambda k: k not in views)
         for key in keys:
             if key in status:
                 continue

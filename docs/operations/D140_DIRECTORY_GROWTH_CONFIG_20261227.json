@@ -507,6 +507,18 @@
         "adaptive": {
           "initial_s": 5
         }
+      },
+      "crln": {
+        "hosts": [
+          "crln.acrl.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
       }
     },
     "discovery": {
@@ -654,6 +666,10 @@
         "gimpnews": {
           "requests_max": 2,
           "bytes_max": 3145728
+        },
+        "crln": {
+          "requests_max": 2,
+          "bytes_max": 3145728
         }
       }
     },
@@ -697,7 +713,8 @@
         "solar",
         "mysqlnews",
         "thesync",
-        "gimpnews"
+        "gimpnews",
+        "crln"
       ]
     }
   }
