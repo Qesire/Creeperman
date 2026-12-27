@@ -136,7 +136,7 @@ def verify_items(task, records, proposals, *, kind="html_reference"):
                 w["input_sha256"] == task["input"]["sha256"] and w["source_url"] == task["source_url"] and
                 w["date_basis"] and w["entry_location"] and
                 material_routes.identify(task) == ("review_required", (w["recipe"],)), "invalid citation")
-        day = w["edition"] + ("-01" if len(w["edition"]) == 7 else "")
+        day = w["edition"] + {4: "-01-01", 7: "-01", 10: ""}[len(w["edition"])]
         require(1996 <= date.fromisoformat(day).year == r["year"] <= 2001, "invalid issue date")
         seen.add(selector)
 

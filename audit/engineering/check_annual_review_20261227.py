@@ -85,7 +85,9 @@ def indexes(root, run):
                     and row["url"] not in originals, "foreign or duplicate issue")
             originals[row["url"]] = (feed._family(key), obj["service"])
     # January was found independently before reading the annual histories.
-    require(children == set(issue_catalogs.PAGES) and set(bodies)-set(issue_catalogs.CATALOGS) <= children
+    captured_pages = {key for key in issue_catalogs.PAGES if feed._family(key) in
+                      {"webby98", "webby00", "dlib98", "dlib00"}}
+    require(children == captured_pages and set(bodies)-set(issue_catalogs.CATALOGS) <= children
             and len(bodies) == 9 and len(originals) == 6, "unobserved child index")
     return bodies, originals, children
 

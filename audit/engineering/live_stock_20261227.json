@@ -1,0 +1,1000 @@
+{
+  "citations": "2fa430f6878079b754aeed0b9e1c9b17d317ba4988564d0b3ddcc024824a4e5c",
+  "combined": {
+    "by_year": {
+      "1996": 4871,
+      "1997": 122,
+      "1998": 309,
+      "1999": 1254,
+      "2000": 147,
+      "2001": 432
+    },
+    "distinct_pairs": 7135,
+    "gross_eed_ceiling": "4121.8041",
+    "in_a": null,
+    "in_b": null,
+    "net_eed": null,
+    "outside_b": null,
+    "outside_both": null,
+    "outside_both_eed_ceiling": null,
+    "proposals": 9959
+  },
+  "costs": {
+    "by_phase": {
+      "index": {
+        "200": 16
+      },
+      "original": {
+        "200": 76,
+        "404": 1,
+        "503": 1
+      },
+      "robots": {
+        "200": 60,
+        "404": 7
+      }
+    },
+    "charged": {
+      "arsvi": {
+        "bytes": 489671,
+        "requests": 8
+      },
+      "birzeit": {
+        "bytes": 309525,
+        "requests": 19
+      },
+      "dlib99": {
+        "bytes": 365812,
+        "requests": 19
+      },
+      "education": {
+        "bytes": 790207,
+        "requests": 18
+      },
+      "gazette": {
+        "bytes": 720198,
+        "requests": 20
+      },
+      "impress": {
+        "bytes": 134804,
+        "requests": 18
+      },
+      "nadigest": {
+        "bytes": 416377,
+        "requests": 20
+      },
+      "scoutse": {
+        "bytes": 693709,
+        "requests": 18
+      },
+      "stanford": {
+        "bytes": 745516,
+        "requests": 19
+      },
+      "tldp": {
+        "bytes": 11761,
+        "requests": 2
+      }
+    },
+    "curl_bytes": 4766635,
+    "physical_requests": 161,
+    "statuses": {
+      "200": 152,
+      "404": 8,
+      "503": 1
+    }
+  },
+  "current": {
+    "by_year": {
+      "1996": 13,
+      "1997": 52,
+      "1998": 242,
+      "1999": 1125,
+      "2000": 34,
+      "2001": 184
+    },
+    "distinct_pairs": 1650,
+    "gross_eed_ceiling": "526.6945",
+    "in_a": null,
+    "in_b": null,
+    "net_eed": null,
+    "outside_b": null,
+    "outside_both": null,
+    "outside_both_eed_ceiling": null,
+    "proposals": 2470
+  },
+  "delivery": {
+    "arsvi": {
+      "batches": 7,
+      "observations": 4934,
+      "original_bytes": 387124,
+      "pairs": 1253,
+      "proposals": 1898,
+      "received": 4
+    },
+    "birzeit": {
+      "batches": 11,
+      "observations": 1261,
+      "original_bytes": 292399,
+      "pairs": 101,
+      "proposals": 112,
+      "received": 11
+    },
+    "dlib99": {
+      "batches": 3,
+      "observations": 608,
+      "original_bytes": 242266,
+      "pairs": 79,
+      "proposals": 112,
+      "received": 3
+    },
+    "education": {
+      "batches": 7,
+      "observations": 1709,
+      "original_bytes": 638208,
+      "pairs": 5,
+      "proposals": 5,
+      "received": 7
+    },
+    "gazette": {
+      "batches": 9,
+      "observations": 1177,
+      "original_bytes": 359779,
+      "proposals": 0,
+      "received": 9
+    },
+    "impress": {
+      "batches": 11,
+      "observations": 428,
+      "original_bytes": 87913,
+      "proposals": 0,
+      "received": 11
+    },
+    "nadigest": {
+      "batches": 12,
+      "observations": 188,
+      "original_bytes": 369383,
+      "proposals": 0,
+      "received": 12
+    },
+    "scoutss": {
+      "batches": 9,
+      "observations": 2307,
+      "original_bytes": 639135,
+      "pairs": 213,
+      "proposals": 343,
+      "received": 9
+    },
+    "stanford": {
+      "batches": 10,
+      "observations": 974,
+      "original_bytes": 733692,
+      "proposals": 0,
+      "received": 10
+    }
+  },
+  "during_stanford_hold": [
+    {
+      "issued_s": 8.984,
+      "reported_s": 31.194,
+      "service": "scoutse"
+    },
+    {
+      "issued_s": 9.021,
+      "reported_s": 24.782,
+      "service": "nadigest"
+    }
+  ],
+  "phases": {
+    "depth": {
+      "attempts": 2,
+      "curl_original_overlap_lower_bound": {
+        "parallel_s": 3.9615,
+        "peak": 2,
+        "seconds": 6.8809
+      },
+      "duration_s": 15.1373,
+      "idle_provider_samples": {},
+      "idle_samples_after_first": 0,
+      "idle_with_due_ready": 0,
+      "idle_with_provider_open": 0,
+      "leases": {
+        "parallel_s": 12.6315,
+        "peak": 2,
+        "seconds": 14.5329
+      },
+      "longest_gap_s": 0.2641,
+      "max_due_ready_when_idle": 0,
+      "no_lease_after_first_s": 0.2641,
+      "ranges": {},
+      "samples": 0,
+      "startup_s": 0.3403,
+      "successful_by_stop": 2,
+      "successful_with_drain": {
+        "birzeit": 1,
+        "education": 1
+      }
+    },
+    "dynamic": {
+      "attempts": 66,
+      "curl_original_overlap_lower_bound": {
+        "parallel_s": 115.6649,
+        "peak": 6,
+        "seconds": 141.0942
+      },
+      "duration_s": 160.3459,
+      "idle_provider_samples": {},
+      "idle_samples_after_first": 0,
+      "idle_with_due_ready": 0,
+      "idle_with_provider_open": 0,
+      "leases": {
+        "parallel_s": 153.0691,
+        "peak": 8,
+        "seconds": 158.5346
+      },
+      "longest_gap_s": 0.016,
+      "max_due_ready_when_idle": 0,
+      "no_lease_after_first_s": 0.016,
+      "ranges": {
+        "birzeit": {
+          "completions_s": [
+            0.00628,
+            0.09453
+          ],
+          "index_p90_s": [
+            0.0,
+            0.0
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            14.458,
+            17.287
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "dlib99": {
+          "completions_s": [
+            0.0,
+            0.07632
+          ],
+          "index_p90_s": [
+            0.0,
+            17.017
+          ],
+          "low": [
+            2,
+            3
+          ],
+          "network_p90_s": [
+            0.0,
+            17.199
+          ],
+          "target": [
+            3,
+            4
+          ]
+        },
+        "education": {
+          "completions_s": [
+            0.00637,
+            0.07566
+          ],
+          "index_p90_s": [
+            0.0,
+            0.0
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            12.433,
+            18.811
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "gazette": {
+          "completions_s": [
+            0.0,
+            0.08672
+          ],
+          "index_p90_s": [
+            0.0,
+            12.1
+          ],
+          "low": [
+            2,
+            3
+          ],
+          "network_p90_s": [
+            0.0,
+            19.215
+          ],
+          "target": [
+            3,
+            4
+          ]
+        },
+        "impress": {
+          "completions_s": [
+            0.0,
+            0.09171
+          ],
+          "index_p90_s": [
+            0.0,
+            13.648
+          ],
+          "low": [
+            2,
+            3
+          ],
+          "network_p90_s": [
+            0.0,
+            13.892
+          ],
+          "target": [
+            3,
+            5
+          ]
+        },
+        "nadigest": {
+          "completions_s": [
+            0.0,
+            0.09475
+          ],
+          "index_p90_s": [
+            0.0,
+            17.049
+          ],
+          "low": [
+            2,
+            3
+          ],
+          "network_p90_s": [
+            0.0,
+            18.826
+          ],
+          "target": [
+            3,
+            5
+          ]
+        },
+        "scoutse": {
+          "completions_s": [
+            0.0,
+            0.03881
+          ],
+          "index_p90_s": [
+            0.0,
+            23.03
+          ],
+          "low": [
+            2,
+            3
+          ],
+          "network_p90_s": [
+            0.0,
+            31.837
+          ],
+          "target": [
+            3,
+            4
+          ]
+        },
+        "stanford": {
+          "completions_s": [
+            0.0,
+            0.10118
+          ],
+          "index_p90_s": [
+            0.0,
+            13.432
+          ],
+          "low": [
+            2,
+            4
+          ],
+          "network_p90_s": [
+            0.0,
+            22.831
+          ],
+          "target": [
+            3,
+            5
+          ]
+        },
+        "tldp": {
+          "completions_s": [
+            0.0,
+            0.0
+          ],
+          "index_p90_s": [
+            0.0,
+            0.0
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            0.0,
+            0.0
+          ],
+          "target": [
+            3,
+            3
+          ]
+        }
+      },
+      "samples": 296,
+      "startup_s": 1.7953,
+      "successful_by_stop": 63,
+      "successful_with_drain": {
+        "birzeit": 10,
+        "dlib99": 3,
+        "education": 6,
+        "gazette": 9,
+        "impress": 11,
+        "nadigest": 11,
+        "scoutse": 4,
+        "stanford": 10
+      }
+    },
+    "jpool": {
+      "attempts": 4,
+      "curl_original_overlap_lower_bound": {
+        "parallel_s": 0,
+        "peak": 1,
+        "seconds": 21.5769
+      },
+      "duration_s": 44.0784,
+      "idle_provider_samples": {},
+      "idle_samples_after_first": 0,
+      "idle_with_due_ready": 0,
+      "idle_with_provider_open": 0,
+      "leases": {
+        "parallel_s": 0,
+        "peak": 1,
+        "seconds": 36.8619
+      },
+      "longest_gap_s": 2.3154,
+      "max_due_ready_when_idle": 0,
+      "no_lease_after_first_s": 6.8099,
+      "ranges": {},
+      "samples": 0,
+      "startup_s": 0.4066,
+      "successful_by_stop": 4,
+      "successful_with_drain": {
+        "arsvi": 4
+      }
+    },
+    "quota_tail": {
+      "attempts": 2,
+      "curl_original_overlap_lower_bound": {
+        "parallel_s": 0,
+        "peak": 1,
+        "seconds": 13.4332
+      },
+      "duration_s": 55.2372,
+      "idle_provider_samples": {
+        "birzeit": {
+          "request_quota": 18
+        },
+        "dlib99": {
+          "request_quota": 18
+        },
+        "education": {
+          "request_quota": 18
+        },
+        "gazette": {
+          "request_quota": 18
+        },
+        "nadigest": {
+          "request_quota": 18
+        },
+        "scoutse": {
+          "cooldown": 18
+        },
+        "stanford": {
+          "request_quota": 18
+        }
+      },
+      "idle_samples_after_first": 18,
+      "idle_with_due_ready": 18,
+      "idle_with_provider_open": 0,
+      "leases": {
+        "parallel_s": 0,
+        "peak": 1,
+        "seconds": 44.8688
+      },
+      "longest_gap_s": 10.0041,
+      "max_due_ready_when_idle": 22,
+      "no_lease_after_first_s": 10.0041,
+      "ranges": {
+        "birzeit": {
+          "completions_s": [
+            0.0,
+            0.0
+          ],
+          "index_p90_s": [
+            15.384,
+            15.384
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            0.0,
+            0.0
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "dlib99": {
+          "completions_s": [
+            0.0,
+            0.0
+          ],
+          "index_p90_s": [
+            17.017,
+            17.017
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            0.0,
+            0.0
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "education": {
+          "completions_s": [
+            0.0,
+            0.0
+          ],
+          "index_p90_s": [
+            13.509,
+            13.509
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            0.0,
+            0.0
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "gazette": {
+          "completions_s": [
+            0.0,
+            0.0
+          ],
+          "index_p90_s": [
+            12.1,
+            12.1
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            0.0,
+            0.0
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "nadigest": {
+          "completions_s": [
+            0.0,
+            0.00558
+          ],
+          "index_p90_s": [
+            17.049,
+            17.049
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            0.0,
+            15.761
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "scoutse": {
+          "completions_s": [
+            0.01112,
+            0.01997
+          ],
+          "index_p90_s": [
+            23.03,
+            23.03
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            21.118,
+            22.21
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "stanford": {
+          "completions_s": [
+            0.0,
+            0.0
+          ],
+          "index_p90_s": [
+            13.432,
+            13.432
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            0.0,
+            0.0
+          ],
+          "target": [
+            3,
+            3
+          ]
+        }
+      },
+      "samples": 102,
+      "startup_s": 0.3644,
+      "successful_by_stop": 1,
+      "successful_with_drain": {
+        "scoutse": 2
+      }
+    },
+    "resume": {
+      "attempts": 4,
+      "curl_original_overlap_lower_bound": {
+        "parallel_s": 0.837,
+        "peak": 2,
+        "seconds": 18.3885
+      },
+      "duration_s": 63.1307,
+      "idle_provider_samples": {
+        "birzeit": {
+          "request_quota": 37
+        },
+        "education": {
+          "request_quota": 37
+        },
+        "gazette": {
+          "request_quota": 37
+        },
+        "nadigest": {
+          "request_quota": 37
+        },
+        "scoutse": {
+          "cooldown": 37
+        },
+        "stanford": {
+          "request_quota": 37
+        }
+      },
+      "idle_samples_after_first": 37,
+      "idle_with_due_ready": 37,
+      "idle_with_provider_open": 0,
+      "leases": {
+        "parallel_s": 15.761,
+        "peak": 2,
+        "seconds": 42.8497
+      },
+      "longest_gap_s": 10.0027,
+      "max_due_ready_when_idle": 20,
+      "no_lease_after_first_s": 20.005,
+      "ranges": {
+        "birzeit": {
+          "completions_s": [
+            0.02876,
+            0.05833
+          ],
+          "index_p90_s": [
+            0.0,
+            0.0
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            15.262,
+            17.287
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "dlib99": {
+          "completions_s": [
+            0.01378,
+            0.02036
+          ],
+          "index_p90_s": [
+            17.017,
+            17.017
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            17.199,
+            17.199
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "education": {
+          "completions_s": [
+            0.01686,
+            0.03498
+          ],
+          "index_p90_s": [
+            0.0,
+            0.0
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            18.811,
+            18.811
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "gazette": {
+          "completions_s": [
+            0.03375,
+            0.05707
+          ],
+          "index_p90_s": [
+            0.0,
+            12.1
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            19.215,
+            19.215
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "nadigest": {
+          "completions_s": [
+            0.05183,
+            0.07212
+          ],
+          "index_p90_s": [
+            0.0,
+            17.049
+          ],
+          "low": [
+            2,
+            3
+          ],
+          "network_p90_s": [
+            16.052,
+            18.826
+          ],
+          "target": [
+            3,
+            4
+          ]
+        },
+        "scoutse": {
+          "completions_s": [
+            0.02501,
+            0.03451
+          ],
+          "index_p90_s": [
+            0.0,
+            23.03
+          ],
+          "low": [
+            2,
+            2
+          ],
+          "network_p90_s": [
+            31.837,
+            31.837
+          ],
+          "target": [
+            3,
+            3
+          ]
+        },
+        "stanford": {
+          "completions_s": [
+            0.03524,
+            0.06404
+          ],
+          "index_p90_s": [
+            0.0,
+            13.432
+          ],
+          "low": [
+            2,
+            3
+          ],
+          "network_p90_s": [
+            15.417,
+            22.831
+          ],
+          "target": [
+            3,
+            4
+          ]
+        }
+      },
+      "samples": 118,
+      "startup_s": 0.276,
+      "successful_by_stop": 3,
+      "successful_with_drain": {
+        "nadigest": 1,
+        "scoutse": 3
+      }
+    }
+  },
+  "prior": {
+    "by_year": {
+      "1996": 4858,
+      "1997": 70,
+      "1998": 67,
+      "1999": 134,
+      "2000": 114,
+      "2001": 279
+    },
+    "distinct_pairs": 5522,
+    "gross_eed_ceiling": "3624.2641",
+    "in_a": null,
+    "in_b": null,
+    "net_eed": null,
+    "outside_b": null,
+    "outside_both": null,
+    "outside_both_eed_ceiling": null,
+    "proposals": 7489
+  },
+  "search": {
+    "config": {
+      "offline_ready": {
+        "arsvi": 3,
+        "birzeit": 3,
+        "dlib98": 2,
+        "education": 3,
+        "gazette": 3,
+        "impress": 3,
+        "nadigest": 3,
+        "scoutse": 3,
+        "stanford": 3,
+        "tldp": 3
+      },
+      "providers": 17,
+      "roots": 25
+    },
+    "discovered_pages": 22,
+    "distinct_urls": 663,
+    "indexes": {
+      "arsvi": {
+        "candidates": 4,
+        "next_pages": 0
+      },
+      "birzeit": {
+        "candidates": 14,
+        "next_pages": 0
+      },
+      "dlib01": {
+        "candidates": 1,
+        "next_pages": 0
+      },
+      "dlib0102": {
+        "candidates": 1,
+        "next_pages": 0
+      },
+      "dlib99": {
+        "candidates": 1,
+        "next_pages": 0
+      },
+      "dlib9902": {
+        "candidates": 1,
+        "next_pages": 0
+      },
+      "dlib9903": {
+        "candidates": 1,
+        "next_pages": 0
+      },
+      "dlibyear01": {
+        "candidates": 0,
+        "next_pages": 11
+      },
+      "dlibyear99": {
+        "candidates": 0,
+        "next_pages": 10
+      },
+      "eduearly": {
+        "candidates": 392,
+        "next_pages": 0
+      },
+      "gazette": {
+        "candidates": 61,
+        "next_pages": 0
+      },
+      "impress": {
+        "candidates": 26,
+        "next_pages": 0
+      },
+      "nadigest": {
+        "candidates": 50,
+        "next_pages": 0
+      },
+      "scoutss": {
+        "candidates": 60,
+        "next_pages": 1
+      },
+      "stanford": {
+        "candidates": 35,
+        "next_pages": 0
+      },
+      "tldp": {
+        "candidates": 16,
+        "next_pages": 0
+      }
+    },
+    "queue": {
+      "BLOCKED": 1,
+      "PRODUCED": 76,
+      "READY": 21
+    }
+  },
+  "trace": "f3e270f02040c59ba3557561d7a851515ba25af97bcc523a29a33c5661c0326b"
+}

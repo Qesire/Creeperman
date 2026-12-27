@@ -84,7 +84,7 @@ class Recorded:
             yield f
 
 
-def execute(base, capture):
+def execute(base, capture, *, limit=2, feed_pause=None, summarize=None):
     keys = list(dict.fromkeys(capture.routes.values()))
     policies = {k:dict(interval_s=2, adaptive=dict(initial_s=5), window_seconds=3600, requests=capture.requests,
                        bytes=64*MIB, hosts=[urlsplit(df.INDEXES[k]).hostname]) for k in keys}
@@ -97,7 +97,7 @@ def execute(base, capture):
         potential.activate(db, "rank", time.time())
     intake = direct.Intake(hub, base/"spool", nodes=["a"], reserve=0)
     inbox = Inbox(base/"pc", "pc", "recorded", disk_reserve=0, backlog_bytes=512*MIB)
-    feed = df.Feed(hub, base/"index", providers=capture.routes, max_pending=2, acquire=capture.acquire,
+    feed = df.Feed(hub, base/"index", providers=capture.routes, max_pending=limit, acquire=capture.acquire,
                    opener=capture.get, exclude=capture.exclude, agent="Creeperman-D140/1.0")
     with ExitStack() as stack:
         cert, key = certificate(base)
@@ -127,7 +127,8 @@ def execute(base, capture):
             while time.time()-began < 360:
                 if worker.done():
                     raise RuntimeError(worker.result())
-                feed.tick(pool)
+                if not feed_pause or not feed_pause[0] <= time.time()-began < feed_pause[1]:
+                    feed.tick(pool)
                 require(not feed.problems, "invalid index")
                 intake.account("a")
                 received = direct.absorb(hub, intake.root, inbox, limit=128)
@@ -141,7 +142,7 @@ def execute(base, capture):
         finally:
             args.stop_file.touch()
             worker.result(timeout=100)
-    return measure(hub, capture, began)
+    return (summarize or measure)(hub, capture, began)
 
 
 def debits(db, maximum=24):

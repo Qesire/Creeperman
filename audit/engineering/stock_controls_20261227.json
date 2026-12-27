@@ -1,0 +1,150 @@
+{
+  "delay": "median_time_total_per_url",
+  "feed_pause_s": [
+    46,
+    81
+  ],
+  "max_pending": 10,
+  "offline": true,
+  "trace": "f3e270f02040c59ba3557561d7a851515ba25af97bcc523a29a33c5661c0326b",
+  "trials": {
+    "adaptive": {
+      "active_run": {
+        "completions": 36,
+        "lease_spans": {
+          "parallel_s": 108.4215,
+          "peak": 4,
+          "seconds": 118.2609
+        },
+        "max_gap_s": 0,
+        "new_claims": 36,
+        "no_lease_s": 0
+      },
+      "cleaned": 36,
+      "debits": {
+        "birzeit": 13,
+        "gazette": 16,
+        "impress": 15,
+        "stanford": 15
+      },
+      "feed_pause": {
+        "completions": 13,
+        "lease_spans": {
+          "parallel_s": 35.0,
+          "peak": 4,
+          "seconds": 35.0
+        },
+        "max_gap_s": 0,
+        "new_claims": 13,
+        "no_lease_s": 0
+      },
+      "first_claim_s": 16.8417,
+      "issued_by_provider": {
+        "birzeit": 9,
+        "gazette": 9,
+        "impress": 9,
+        "stanford": 9
+      },
+      "last_report_s": 135.1027,
+      "ready_at_pause": {
+        "birzeit": 4,
+        "gazette": 3,
+        "impress": 3,
+        "stanford": 3
+      },
+      "selected_sha256": "6972c17b1fc7f7f3779700574f756fe9cfc6eaa7d6f629f69b93fc7aaf206927"
+    },
+    "fixed_3": {
+      "active_run": {
+        "completions": 36,
+        "lease_spans": {
+          "parallel_s": 108.8954,
+          "peak": 4,
+          "seconds": 113.0078
+        },
+        "max_gap_s": 0,
+        "new_claims": 36,
+        "no_lease_s": 0
+      },
+      "cleaned": 36,
+      "debits": {
+        "birzeit": 15,
+        "gazette": 15,
+        "impress": 15,
+        "stanford": 15
+      },
+      "feed_pause": {
+        "completions": 10,
+        "lease_spans": {
+          "parallel_s": 34.1091,
+          "peak": 4,
+          "seconds": 35.0
+        },
+        "max_gap_s": 0,
+        "new_claims": 11,
+        "no_lease_s": 0
+      },
+      "first_claim_s": 16.8828,
+      "issued_by_provider": {
+        "birzeit": 9,
+        "gazette": 9,
+        "impress": 9,
+        "stanford": 9
+      },
+      "last_report_s": 129.8906,
+      "ready_at_pause": {
+        "birzeit": 2,
+        "gazette": 3,
+        "impress": 3,
+        "stanford": 3
+      },
+      "selected_sha256": "6972c17b1fc7f7f3779700574f756fe9cfc6eaa7d6f629f69b93fc7aaf206927"
+    },
+    "fixed_6": {
+      "active_run": {
+        "completions": 36,
+        "lease_spans": {
+          "parallel_s": 109.8098,
+          "peak": 4,
+          "seconds": 116.6066
+        },
+        "max_gap_s": 0,
+        "new_claims": 36,
+        "no_lease_s": 0
+      },
+      "cleaned": 36,
+      "debits": {
+        "birzeit": 13,
+        "gazette": 16,
+        "impress": 15,
+        "stanford": 15
+      },
+      "feed_pause": {
+        "completions": 13,
+        "lease_spans": {
+          "parallel_s": 35.0,
+          "peak": 4,
+          "seconds": 35.0
+        },
+        "max_gap_s": 0,
+        "new_claims": 13,
+        "no_lease_s": 0
+      },
+      "first_claim_s": 16.8966,
+      "issued_by_provider": {
+        "birzeit": 9,
+        "gazette": 9,
+        "impress": 9,
+        "stanford": 9
+      },
+      "last_report_s": 133.5032,
+      "ready_at_pause": {
+        "birzeit": 3,
+        "gazette": 4,
+        "impress": 3,
+        "stanford": 4
+      },
+      "selected_sha256": "6972c17b1fc7f7f3779700574f756fe9cfc6eaa7d6f629f69b93fc7aaf206927"
+    }
+  }
+}

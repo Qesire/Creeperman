@@ -1,0 +1,103 @@
+{
+  "by_max_pending": {
+    "10": {
+      "active_run": {
+        "completions": 36,
+        "lease_spans": {
+          "parallel_s": 107.2099,
+          "peak": 4,
+          "seconds": 110.8901
+        },
+        "max_gap_s": 0,
+        "new_claims": 36,
+        "no_lease_s": 0
+      },
+      "cleaned": 36,
+      "debits": {
+        "birzeit": 14,
+        "gazette": 15,
+        "impress": 14,
+        "stanford": 15
+      },
+      "feed_pause": {
+        "completions": 12,
+        "lease_spans": {
+          "parallel_s": 35.0,
+          "peak": 4,
+          "seconds": 35.0
+        },
+        "max_gap_s": 0,
+        "new_claims": 12,
+        "no_lease_s": 0
+      },
+      "first_claim_s": 16.824,
+      "issued_by_provider": {
+        "birzeit": 9,
+        "gazette": 9,
+        "impress": 9,
+        "stanford": 9
+      },
+      "last_report_s": 127.7141,
+      "ready_at_pause": {
+        "birzeit": 4,
+        "gazette": 3,
+        "impress": 4,
+        "stanford": 3
+      },
+      "selected_sha256": "6972c17b1fc7f7f3779700574f756fe9cfc6eaa7d6f629f69b93fc7aaf206927"
+    },
+    "2": {
+      "active_run": {
+        "completions": 36,
+        "lease_spans": {
+          "parallel_s": 108.1974,
+          "peak": 4,
+          "seconds": 117.0927
+        },
+        "max_gap_s": 17.9607,
+        "new_claims": 36,
+        "no_lease_s": 17.9607
+      },
+      "cleaned": 36,
+      "debits": {
+        "birzeit": 16,
+        "gazette": 15,
+        "impress": 16,
+        "stanford": 15
+      },
+      "feed_pause": {
+        "completions": 6,
+        "lease_spans": {
+          "parallel_s": 13.8473,
+          "peak": 4,
+          "seconds": 17.0744
+        },
+        "max_gap_s": 17.9256,
+        "new_claims": 4,
+        "no_lease_s": 17.9256
+      },
+      "first_claim_s": 16.8337,
+      "issued_by_provider": {
+        "birzeit": 9,
+        "gazette": 9,
+        "impress": 9,
+        "stanford": 9
+      },
+      "last_report_s": 151.887,
+      "ready_at_pause": {
+        "birzeit": 1,
+        "gazette": 1,
+        "impress": 1,
+        "stanford": 1
+      },
+      "selected_sha256": "6972c17b1fc7f7f3779700574f756fe9cfc6eaa7d6f629f69b93fc7aaf206927"
+    }
+  },
+  "delay": "median_time_total_per_url",
+  "feed_pause_s": [
+    46,
+    81
+  ],
+  "offline": true,
+  "trace": "f3e270f02040c59ba3557561d7a851515ba25af97bcc523a29a33c5661c0326b"
+}
