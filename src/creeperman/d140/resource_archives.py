@@ -16,6 +16,7 @@ from .dated_archive import _ArchivePage
 from .publisher_directories import _MONTHS
 
 ROOTS = {
+    "piano": "https://www.moypiano.com/ptg/pianotech.php/index.html",
     "beowulf": "https://www.beowulf.org/pipermail/beowulf/",
     "sambalist": "https://lists.samba.org/archive/samba/",
     "rstats": "https://stat.ethz.ch/pipermail/r-help/",
@@ -38,7 +39,7 @@ _LIST = r"(?:www-talk|www-html|www-style|www-international|www-announce|w3c-wai-
 _W3 = re.compile(rf"({_LIST})/(?:({_YEAR})([A-Z][a-z]{{2}})([A-Z][a-z]{{2}})?/)?")
 _PIPER = {"linguist": "LINGUIST", "freebsd": "freebsd-announce", "gnome": "gnome-announce-list",
           "beowulf": "Beowulf", "sambalist": "samba", "rstats": "R-help", "rnews": "R-announce",
-          "grass": "grass-user"}
+          "grass": "grass-user", "piano": "pianotech"}
 _CALENDAR = re.compile(r"/(?:pipermail|archives?)/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})/")
 _LISTINFO = re.compile(r"/(?:cgi-bin/)?mailman/listinfo/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})/?")
 _NET = re.compile(r"nettime-(l|fr|nl|lat|ro)-(9[6-9]|0[01])(0[1-9]|1[012])/threads\.html")

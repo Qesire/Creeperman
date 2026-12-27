@@ -22,7 +22,7 @@ from .. import source_semantics
 from ..source_network import ROBOTS_BYTES
 from ..locking import CollectorBusy, collector_lock
 from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
-from . import announcement_calendar, infowatch, site_awards, web_columns, winner_lists
+from . import announcement_calendar, daily_sites, infowatch, site_awards, web_columns, web_journals, winner_lists
 from . import press_archive, project_announcements, reference_guides, resource_archives, tidbits_archive, web_awards
 from . import crln_archive, debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
 from .acquire import Acquisition, PeerBackoff, Stop, open_source
@@ -32,7 +32,7 @@ from .lsm_directory import ARCHIVE
 
 _ADAPTERS = {key: module for module in (reference_guides, resource_archives, web_awards, project_announcements,
                                         press_archive, announcement_calendar, infowatch, web_columns,
-                                        winner_lists, site_awards)
+                                        winner_lists, site_awards, daily_sites, web_journals)
              for key in module.ROOTS}
 _GUIDES = {key: module.ROOTS[key] for key, module in _ADAPTERS.items()}
 _GUIDES["tidbits"] = tidbits_archive.ROOT
@@ -607,6 +607,8 @@ class Feed:
         self.hub, self.agent, self.opener = hub, agent, opener
         self.growth, self.revision, self.profile_error = growth, None, None
         self.catalog_error = None
+        self._index_refs = {}
+        self._peer_hosts = {}
         self.yields, self.prior_urls, self.witnesses = {}, set(), {}
         self.learned_roots = {}
         self.journal_pages = {"crln": ("archive", {"url": crln_archive.ROOT})} if "crln" in providers else {}
@@ -617,12 +619,49 @@ class Feed:
             hub._directory_feeds = WeakSet()
         hub._directory_feeds.add(self)
         if growth is not None:
-            require(isinstance(growth, dict) and set(growth) - {"catalogs"} == {"profile", "providers"}
+            require(isinstance(growth, dict) and set(growth) - {"catalogs", "index_links"} == {"profile", "providers"}
+                    and type(growth.get("index_links", True)) is bool
                     and isinstance(growth["providers"], list)
                     and all(isinstance(name, str) and name in hub.discovery["providers"]
                             and hub.discovery["providers"][name]["requests_max"] >= 2
                             for name in growth["providers"]), "invalid directory growth scope")
+            if growth.get("index_links", True):
+                from .directory_growth import _specialists
+                self._peer_hosts = {h: n for n in growth["providers"] for h in hub.providers[n]["hosts"]}
+                self._specialists = _specialists()
             self._refresh()
+
+    def _index_links(self, index, body):
+        """Expand paid pages even if their own issue parser finds no work."""
+        if not self._peer_hosts or self.profile_error:
+            return
+        from .index_leads import leads
+        candidates = leads(index, body, self._peer_hosts, self._specialists)
+        if not candidates:
+            return
+        parent = self.learned_roots.get(index.key)
+        edges = self._index_refs.setdefault(parent, {})
+        fresh = {}
+        for url, route in candidates.items():
+            identity = fingerprint(url)
+            if identity in self.prior_urls or url in self.exclude:
+                continue
+            origin = "learned-" + identity
+            if origin not in edges:
+                edges[origin] = fresh[origin] = route
+        if fresh:
+            self._add_roots(fresh, self.yields)
+
+    def _reachable(self, learned, seen):
+        # The fixed roots (None) and current local approvals are the only
+        # seeds. Cross-references in a withdrawn cycle cannot keep it alive.
+        queue = [None, *learned]
+        for parent in queue:
+            for origin, route in self._index_refs.get(parent, {}).items():
+                if origin not in learned and fingerprint(route[1]["url"]) not in seen:
+                    learned[origin] = route
+                    queue.append(origin)
+        self._index_refs = {k: v for k, v in self._index_refs.items() if k is None or k in learned}
 
     def _revision(self):
         def stamp(path):
@@ -640,7 +679,7 @@ class Feed:
         return self._revision() != self.revision
 
     def _refresh(self):
-        from . import directory_growth, directory_yield
+        from . import directory_growth
 
         path = Path(self.growth["profile"])
         try:
@@ -665,6 +704,8 @@ class Feed:
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 # A broken handoff cannot withdraw independently witnessed roots.
                 self.catalog_error = type(exc).__name__
+        if revision is not None:
+            self._reachable(learned, seen)
         # A replacement can withdraw an entire pagination chain. A running
         # reader still finishes its receipt. No new grants or tasks follow it.
         roots = set(learned)
@@ -680,6 +721,12 @@ class Feed:
                 for state in (self.indexes, self.pending, self.next_check, self.problems,
                               self.learned_roots, self.witnesses, self.journal_pages):
                     state.pop(key, None)
+        self._add_roots(learned, stats)
+        self.yields, self.prior_urls, self.revision = stats, seen, revision
+
+    def _add_roots(self, learned, stats):
+        from . import directory_yield
+
         locations = {i.url for i in self.indexes.values()}
         known = {i.provider for i in self.indexes.values()}
         self.standby = [name for name in self.standby if name in known]
@@ -711,7 +758,6 @@ class Feed:
                 self.standby.append(service)
             known.add(service)
         self.standby = directory_yield.rank(self.standby, stats)
-        self.yields, self.prior_urls, self.revision = stats, seen, revision
 
     def _demand(self, index):
         from . import gate
@@ -895,6 +941,7 @@ class Feed:
                 if reason in ("cooldown", "original_reserved") or reason.startswith("service_backoff_"):
                     self.cooldowns[index.provider] = self.next_check[key]
                 return reason, 0
+            self._index_links(index, body)
             next_pages, neighbors = set(), []
             if key in self.journal_pages:
                 links, neighbors = self._journal(index, body)

@@ -63,3 +63,48 @@ def test_bad_catalog_withdraws_its_own_routes_only(tmp_path, bad):
     catalogs(handoff, PAST)
     owner._refresh()
     assert len(owner.indexes) == 2 and owner.catalog_error is None
+
+
+def test_empty_paid_listing_can_supply_an_independent_calendar_and_withdraw_its_cycle(tmp_path):
+    hub, worker, _ = setup(tmp_path)
+    path = tmp_path/"profile.json"
+    profile(path, BASE)
+    remote = "https://www.ibiblio.org/pipermail/projects/"
+    # No dated item on the seed. The second publisher also points back.
+    seed = f'<title>Newsletter archive</title><a href="{remote}">Project archives</a>'.encode()
+    calendar = (f'<title>The projects Archives</title><a href="{BASE}">Newsletter archive</a>'
+                '<a href="2001-July/date.html">[ Date ]</a>').encode()
+    month = (b'<title>The projects July 2001 Archive by Date</title>'
+             b'<a href="000021.html">Web site directory launch</a>')
+    owner = feed.Feed(hub, tmp_path/"indexes", providers={}, growth=config(path, "education", "lsm"),
+                      acquire=True, opener=responses(RULES, (200, {}, seed), RULES, (200, {}, calendar),
+                                                     RULES, (200, {}, month)))
+    with ThreadPoolExecutor(2) as pool:
+        owner.once(pool)
+    origin = "learned-"+fingerprint(remote)
+    assert owner.witnesses[origin]["activation"] == "index_link"
+    assert owner.witnesses[origin]["parent"] == BASE
+    with database(hub.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 3
+        assert [tuple(r) for r in db.execute(
+            "SELECT provider,json_extract(description,'$.source_url') FROM tasks"
+        )] == [("lsm", remote+"2001-July/000021.html")]
+    profile(path)
+    owner._refresh()
+    assert not owner.indexes and not owner.standby and not owner.learned_roots
+    assert feed.index_url(hub, origin) is None
+    worker.close()
+
+
+def test_index_links_accept_only_enabled_provider_scope(tmp_path):
+    hub, worker, _ = setup(tmp_path)
+    path = tmp_path/"profile.json"
+    profile(path, BASE)
+    seed = b'<a href="https://www.ibiblio.org/pipermail/projects/">Project archives</a>'
+    for i, options in enumerate((config(path), dict(config(path, "education", "lsm"), index_links=False))):
+        owner = feed.Feed(hub, tmp_path/str(i), providers={}, growth=options, acquire=True,
+                          opener=responses(RULES, (200, {}, seed)))
+        with ThreadPoolExecutor(1) as pool:
+            owner.once(pool)
+        assert [idx.provider for idx in owner.indexes.values()] == ["education"]
+    worker.close()

@@ -270,3 +270,18 @@ def test_list_intro_requires_explicit_public_same_service_and_list_archive():
     for other in ("https://another.example.org" + path, origin + "/pipermail/web/"):
         with pytest.raises(ValueError, match="wrong public calendar"):
             learned(root, other, calendar, parent=root)
+
+
+def test_pianotech_index_and_topic_dates():
+    from creeperman.d140 import resource_archives as r
+    home = r.ROOTS["piano"]
+    body = (b'<title>The pianotech Archives</title><a href="2001-December/date.html">[ Date ]</a>'
+            b'<a href="2002-March/date.html">[ Date ]</a>')
+    (page,), items = r.parse("piano", home, body)
+    assert not items and page == "https://www.moypiano.com/ptg/pianotech.php/2001-December/date.html"
+    page_body = (b"<title>The pianotech 2001-December Archive by Date</title>"
+                 b'<a href="097964.html">new web site</a><a href="097966.html">strings</a>')
+    _, (link,) = r.parse("piano", page, page_body)
+    assert link["year"] == 2001 and link["url"].endswith("/2001-December/097964.html")
+    with pytest.raises(ValueError):
+        r.parse("piano", page, page_body.replace(b"2001", b"2000"))
