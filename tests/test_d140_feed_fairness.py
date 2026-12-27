@@ -297,3 +297,65 @@ def test_withdrawal_does_not_revoke_a_second_feeds_witnessed_child(tmp_path):
         dynamic.tick(readers)
         assert not dynamic.indexes and not configured.indexes[child].withdrawn
         assert feed.index_url(hub, child) == YEAR
+
+
+def test_host_aliases_share_one_service_and_one_demand_read(tmp_path, monkeypatch):
+    _, worker, opts = setup(tmp_path)
+    worker.close()
+    opts["providers"]["education"]["hosts"].append(urlsplit(feed.INDEXES["linguist"]).hostname)
+    hub = Frontier(tmp_path/"new", data_kind="recorded", **opts)
+    service = feed.Feed(hub, tmp_path/"idx", providers={"education":"education", "linguist":"education"},
+                        acquire=True)
+    with pytest.raises(ValueError):
+        feed.Feed(hub, tmp_path/"other", providers={"linguist":"lsm"})
+    service.learned_roots = {"education": "linguist"}
+    service.page_sizes["linguist"] = 1
+    seen = []
+
+    def demand(idx):
+        seen.append(idx.key)
+        return 3, "needed"
+
+    monkeypatch.setattr(service, "_demand", demand)
+    slots = Slots(2)
+    service.tick(slots)
+    assert len(slots.calls) == 2 and len(seen) == 1
+
+
+def test_restore_first_without_stealing_the_other_origin_turn(tmp_path):
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    path = tmp_path/"idx"/"edu01"/"index.json"
+    path.parent.mkdir(parents=True)
+    path.touch()
+    service = feed.Feed(hub, tmp_path/"idx", providers={"education":"education", "lsm":"lsm",
+                                                        "edu01":"education"}, acquire=True)
+    slots = Slots(2)
+    service.tick(slots)
+    assert slots.calls == [("edu01", False), ("lsm", True)]
+
+
+def test_refill_rollback_keeps_entire_uncommitted_wave(tmp_path, monkeypatch):
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    service = feed.Feed(hub, tmp_path/"idx", providers={"education":"education"})
+    rows = feed.candidates("education", EDUCATION)
+    service.pending["education"] = list(rows)
+    register = hub.register
+    count = 0
+
+    def fail(db, prepared):
+        nonlocal count
+        count += 1
+        if count == 2:
+            raise RuntimeError("rollback")
+        return register(db, prepared)
+
+    monkeypatch.setattr(hub, "register", fail)
+    with pytest.raises(RuntimeError, match="rollback"):
+        service.tick(None)
+    with database(hub.path) as db:
+        assert not db.execute("select 1 from tasks").fetchone()
+    assert service.pending["education"] == rows
+    monkeypatch.setattr(hub, "register", register)
+    assert service.tick(None)["created"]["education"] == 2

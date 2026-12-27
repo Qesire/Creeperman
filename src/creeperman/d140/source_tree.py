@@ -187,8 +187,10 @@ def classify(task):
             if djs_directory.issue(identity):
                 return Leaf("A5", provider, "directory", "djs-mapping", "hotlinks", "us", year, _part(identity))
         if contract.endswith("-v1"):
-            from . import reference_guides
-            if entry := reference_guides.category(name, identity):
+            from . import press_archive, project_announcements, reference_guides, resource_archives, web_awards
+            if entry := (reference_guides.category(name, identity) or resource_archives.category(name, identity)
+                         or web_awards.category(name, identity) or project_announcements.category(name, identity)
+                         or press_archive.category(name, identity)):
                 category, area = entry
                 return Leaf("R", provider, "reference", name, category, area, year, _part([name, category]))
     if contract == "directory-datedarchive-v1" and fmt == "html":

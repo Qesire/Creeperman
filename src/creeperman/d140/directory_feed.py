@@ -21,14 +21,17 @@ from weakref import WeakSet
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
 from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
-from . import reference_guides, tidbits_archive
+from . import press_archive, project_announcements, reference_guides, resource_archives, tidbits_archive, web_awards
 from . import crln_archive, debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
 from .acquire import Acquisition, PeerBackoff, Stop, open_source
 from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
 from .lsm_directory import ARCHIVE
 
-_GUIDES = {**reference_guides.ROOTS, "tidbits": tidbits_archive.ROOT}
+_ADAPTERS = {key: module for module in (reference_guides, resource_archives, web_awards, project_announcements, press_archive)
+             for key in module.ROOTS}
+_GUIDES = {key: module.ROOTS[key] for key, module in _ADAPTERS.items()}
+_GUIDES["tidbits"] = tidbits_archive.ROOT
 INDEXES = {
     **_GUIDES,
     **historical.ROOTS,
@@ -66,7 +69,7 @@ PAGES = {k for mod in _ARCHIVES for k in mod.PAGES} | {"edusitearchive", "watchd
 def index_hops(key, *, forecast=False):
     """Separate the estimated cold path from the minimum fundable chain."""
     if key in _GUIDES:
-        return 2 if key == "tidbits" else reference_guides.HOPS[key]
+        return 2 if key == "tidbits" else _ADAPTERS[key].HOPS[key]
     if key == "crln":
         # The recorded archive first reached a target issue on page six.
         # Predict those five extra Next hops, but never reserve their cost,
@@ -136,6 +139,9 @@ class Index(Owner):
         super().__init__(root/key, hub, self, node=cfg["node"], kind=hub.kind, lane="pages",
                          limits=hub.limits, opener=opener, clock=hub.clock, agent=agent)
         self.snapshot = self.state/"index.json"
+        # This hint only orders work within a provider. The reader still
+        # checks current journal state and verifies every receipt.
+        self.restored = self.snapshot.is_file()
         self.review = self.state/"review.json"
         self.withdrawn = False
         self.last_failure = None
@@ -459,7 +465,7 @@ def prepare(hub, key, provider, item, history=None):
     source = dict(source_id=key+"-"+fingerprint(url)[:24], source_url=url,
                   origin_family=key, source_role="original", source_semantics=semantics,
                   format="text" if key == "lsm" else "html")
-    if key in ("lsm", "ncsa", "adminet", "lwn", "djsmap"):
+    if key in ("lsm", "ncsa", "adminet", "lwn", "djsmap", "notess", "muse", "gwb"):
         source["charset"] = "iso-8859-1"
     elif key == "arsvi":
         source["charset"] = "cp932"
@@ -507,8 +513,11 @@ class Feed:
             cold = sorted(set(extra.values()) - set(providers.values()) - set(standby))
             standby = [*standby, *cold]
             providers = {**providers, **{k: name for k, name in extra.items() if k not in providers}}
-        hosts = {urlsplit(INDEXES[key]).hostname for key in providers}
-        require(len(hosts) == len(set(providers.values())), "one provider per directory host")
+        # A publication may use several hosts under one service clock.
+        # Each physical host still has exactly one registered budget owner.
+        owners = {host: name for name, cfg in hub.providers.items() for host in cfg["hosts"]}
+        require(all(owners.get(urlsplit(INDEXES[key]).hostname) == name
+                    for key, name in providers.items()), "one provider per directory host")
         require(len(standby) == len(set(standby)) and set(standby) <= set(providers.values()),
                 "expected independent standby providers")
         self.standby = list(standby) if acquire else []
@@ -645,18 +654,25 @@ class Feed:
         added = scanned = 0
         # Resume a long prefix of already processed originals across ticks
         # so another provider can enqueue while a restarted feed catches up.
-        while pending and added < demand and (not bounded or scanned < max(16, 2*demand)):
-            scanned += 1
-            item = pending[-1]
-            if self.prior_urls and fingerprint(item["url"]) in self.prior_urls:
-                pending.pop()
-                continue
-            route = item.get("origin_family", _family(index.key))
-            prepared = prepare(hub, route, provider, item, self.history)
-            with database(hub.path, write=True) as db:
-                result = hub.register(db, prepared)
-            pending.pop()
-            added += int(bool(result["created"]) and result["state"] == "READY")
+        budget = max(16, 2*demand) if bounded else len(pending)
+        while pending and added < demand and scanned < budget:
+            # Publish the first item immediately. Prepare subsequent network
+            # waves before taking the writer, then commit one wave at a time.
+            # A rollback must leave the in-memory cursor on the same item.
+            width = min(1 if first else hub.limits.connections, demand - added,
+                        budget - scanned, len(pending))
+            batch = []
+            for item in reversed(pending[-width:]):
+                if self.prior_urls and fingerprint(item["url"]) in self.prior_urls:
+                    continue
+                route = item.get("origin_family", _family(index.key))
+                batch.append(prepare(hub, route, provider, item, self.history))
+            if batch:
+                with database(hub.path, write=True) as db:
+                    results = [hub.register(db, work) for work in batch]
+                added += sum(bool(r["created"]) and r["state"] == "READY" for r in results)
+            del pending[-width:]
+            scanned += width
             if first and added:
                 self._refilling[provider] = demand - added
                 break
@@ -697,7 +713,7 @@ class Feed:
         if name == "tidbits":
             children, links = tidbits_archive.parse(index.url, body)
         else:
-            children, links = reference_guides.parse(name, index.url, body)
+            children, links = _ADAPTERS[name].parse(name, index.url, body)
         require(children or links, "index contains no recognized entries")
         fresh = {}
         for url in children:
@@ -746,7 +762,13 @@ class Feed:
                         return "cooldown", 0
                     if index.provider in self._blocked:
                         return self._blocked[index.provider], 0
-                    demand, reason = self._demand(index)
+                    # Sibling pages see the same advisory deficit. The
+                    # authoritative claim still rechecks it inside the Hub
+                    # transaction. Reuse only within this pass and shape.
+                    shape = index.provider, tuple(index.formats)
+                    if shape not in self._read_demand:
+                        self._read_demand[shape] = self._demand(index)
+                    demand, reason = self._read_demand[shape]
                     if not demand:
                         self._blocked[index.provider] = reason
                         return reason, 0
@@ -866,12 +888,32 @@ class Feed:
             inflight[provider] += 1
             return (2, inflight[provider], self._turns.get(provider, 0))
 
-        return sorted(keys, key=order)
+        # Restore a witnessed sibling before spending the same provider's
+        # next network turn. An archive can expose hundreds of new months
+        # ahead of the only paid month that has work ready to publish.
+        # Preserve the relative order of *other* providers, including ties.
+        ordered = sorted(keys, key=order)
+        paid = {self.indexes[k].provider for k in ordered if self.indexes[k].restored
+                and k not in self.pending and k not in self.futures and k not in self.problems
+                and self.next_check.get(k, 0) <= now}
+        if paid:
+            positions = {p: [] for p in paid}
+            for n, key in enumerate(ordered):
+                provider = self.indexes[key].provider
+                if (provider in paid and key not in self.pending and key not in self.futures
+                        and key not in self.problems and self.next_check.get(key, 0) <= now):
+                    positions[provider].append(n)
+            for slots in positions.values():
+                work = sorted((ordered[i] for i in slots), key=lambda k: not self.indexes[k].restored)
+                for i, key in zip(slots, work):
+                    ordered[i] = key
+        return ordered
 
     def tick(self, pool, *, visited=None):
         self._blocked = {}
         self._replaying = False
         self._refilling = {}
+        self._read_demand = {}
         width = self.hub.limits.connections
         self._width = min(width, getattr(pool, "_max_workers", width))
         self.inventory = {}
@@ -909,6 +951,8 @@ class Feed:
             index = self.indexes[key]
             try:
                 status[key], count = self._step(key, index, pool, bounded=visited is None, first=first)
+                if count:
+                    self._read_demand.pop((index.provider, tuple(index.formats)), None)
                 if key in self.pending:
                     added[key] = added.get(key, 0) + count
                 if count and any(k != key and other.provider == index.provider

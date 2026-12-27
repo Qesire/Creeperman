@@ -5,7 +5,7 @@ Unregistered links and lists on the same host do not count as extra capacity.
 """
 from __future__ import annotations
 
-from math import ceil
+from math import ceil, fsum
 
 from . import directory_stock as stock, dispatch, gate
 from .common import MIB, database
@@ -35,7 +35,7 @@ def _timings(db, now, horizon, providers, initial):
         FROM (SELECT attempt_id,task_id,issued,reported,requests,bytes,outcome,late,unknown
               FROM attempts ORDER BY rowid DESC LIMIT 512) a
         JOIN tasks t USING(task_id) LEFT JOIN network_finished n USING(attempt_id)
-        WHERE a.issued>=? AND a.reported<=? AND a.outcome IN ('complete','blocked') AND a.late=0
+        WHERE a.reported BETWEEN ? AND ? AND a.outcome IN ('complete','blocked') AND a.late=0
           AND a.requests>0 AND NOT coalesce(a.unknown,0)
           AND coalesce(n.at,a.reported) BETWEEN a.issued AND a.reported""",
         (now-horizon, now)) if r[0] in providers]
@@ -46,6 +46,8 @@ def _timings(db, now, horizon, providers, initial):
         (now-horizon, now)) if r[0] in providers]
     # A terminal 404 consumes one queued original too. Retried grants return
     # to the same queue and must not inflate new demand during throttling.
+    # Keep a slow download that just reported across the window boundary.
+    # Include its whole duration in the denominator.
     span = max(1., now-min(r[1] for r in rows)) if rows else 1.
     rate = len(rows)/span
     success = sum(r[3] == "complete" for r in rows)/span
@@ -54,28 +56,55 @@ def _timings(db, now, horizon, providers, initial):
     return rate, success, index, download
 
 
-def _eligible(hub, db, now, index):
-    request = index._request()["discovery"]
-    return gate.online(hub, db, now, caps=set(request["formats"]), output=request["output"],
-                       scratch=request["scratch"], provider=index.provider)
+def _first_wave(db, now, providers, download):
+    """Estimate queue drain while the first network wave still has no receipts."""
+    rows = db.execute("""
+        SELECT t.provider,a.issued FROM tasks t JOIN attempts a USING(attempt_id)
+        LEFT JOIN network_finished n USING(attempt_id)
+        WHERE t.state='LEASED' AND t.lease_until>? AND a.issued<=?
+          AND a.reported IS NULL AND a.requests_max>0 AND n.attempt_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM attempts prior WHERE prior.task_id=a.task_id
+                          AND prior.issued<a.issued)""",
+        (now, now))
+    # A batch can leave the queue in one transaction. Price it over at
+    # least one network cycle. A stalled grant only slows its own slot.
+    return fsum(1 / max(.5, download, now-issued) for name, issued in rows if name in providers)
+
+
+def _eligible(hub, db, now, groups):
+    """Share the worker snapshot only within this read transaction and resource shape."""
+    cache, eligible = {}, {}
+    for provider, indexes in groups.items():
+        request = indexes[0]._request()["discovery"]
+        shape = frozenset(request["formats"]), request["output"], request["scratch"]
+        if shape not in cache:
+            cache[shape] = gate.online(hub, db, now, caps=shape[0], output=shape[1], scratch=shape[2])
+        nodes, rooms = cache[shape]
+        # As in gate._demand, reapply each worker's regional exclusions.
+        allowed = {k: caps for k, caps in nodes.items() if provider not in rooms[k]["denied"]}
+        eligible[provider] = allowed, {k: rooms[k] for k in allowed}
+    return eligible
 
 
 def room(hub, db, now, name):
     return stock.effective_remaining(hub, db, now, name)
 
 
-def _supply(hub, db, now, index, limit, nodes, rooms, lead, download):
+def _network(db, now):
+    # Only a download occupies a network slot. A lease can also be parsing
+    # a reused input or a response whose network slot was already released.
+    return dict(db.execute("""SELECT t.provider,count(*) FROM tasks t LEFT JOIN attempts a USING(attempt_id)
+        LEFT JOIN network_finished n USING(attempt_id)
+        WHERE t.state='LEASED' AND t.lease_until>?
+          AND coalesce(a.requests_max,t.requests_max)>0 AND n.attempt_id IS NULL
+        GROUP BY t.provider""", (now,)))
+
+
+def _supply(hub, db, now, index, limit, nodes, rooms, lead, download, last_wave, live):
     name = index.provider
     slots, shared, _ = dispatch.depth(db, now, list(nodes), limit, nodes, rooms=rooms,
                                       published=(index.formats, name))
     ready = shared + sum(slots.values())
-    # Only a download occupies a network slot. A lease can also be parsing
-    # a reused input or a response whose network slot was already released.
-    live = db.execute("""SELECT count(*) FROM tasks t LEFT JOIN attempts a USING(attempt_id)
-        LEFT JOIN network_finished n USING(attempt_id)
-        WHERE t.provider=? AND t.state='LEASED' AND t.lease_until>?
-          AND coalesce(a.requests_max,t.requests_max)>0 AND n.attempt_id IS NULL""",
-        (name, now)).fetchone()[0]
     if not ready:
         return live, 0
     reserve = db.execute("""SELECT max(requests_max),max(bytes_max) FROM tasks
@@ -91,35 +120,40 @@ def _supply(hub, db, now, index, limit, nodes, rooms, lead, download):
         (name, now-hub.discovery["online_s"])).fetchone()
     for k in (0, 1):
         ready = fund(left[k], ready, reserve[k], mean[k])
-    due, busy, floor, width = db.execute("""SELECT p.next_epoch,p.busy_until,
-        max(p.interval,coalesce(f.header_rate,0),coalesce(f.robots,0)),coalesce(w.width,1)
+    due, busy, floor, width, peak = db.execute("""SELECT p.next_epoch,p.busy_until,
+        max(p.interval,coalesce(f.header_rate,0),coalesce(f.robots,0)),coalesce(w.width,1),coalesce(w.peak,0)
         FROM providers p LEFT JOIN provider_feedback f USING(provider)
         LEFT JOIN origin_windows w USING(provider) WHERE provider=?""", (name,)).fetchone()
+    # Compare the funded inventory before clipping it to this forecast
+    # horizon. One slow start per horizon can still have a deep backlog.
+    if ready <= (1 if floor else max(1, min(width, peak))):
+        last_wave.add(name)
     # A live grant's expiry is not the predicted completion time.
     hold = max(0., due-now, 0. if live else busy-now)
     return live, arrivals(ready, mean[2] or download, floor, width, live, hold, lead)
 
 
-def _funded(hub, db, now, name, indexes, *, reading=False):
-    """Allow for the current lookup's reservation, but still fund its descendants."""
+def _fundable(hub, db, now, name, indexes, *, reading=False):
+    """Original reservations left after the cheapest witnessed chain on this host."""
     from .directory_feed import index_requests, original_requests, _family, index_hops
 
     due, busy = db.execute("SELECT next_epoch,busy_until FROM providers WHERE provider=?",
                            (name,)).fetchone()
     if due > now or (not reading and busy > now):
-        return False
+        return 0
     count, size = room(hub, db, now, name)
     lookup_size = hub.discovery["providers"][name]["bytes_max"]
+    best = 0
     for index in indexes:
         later = index_hops(index.key) - 1
-        requests = 2 * later + original_requests(_family(index.key))
-        volume = lookup_size * later + 4*MIB
+        requests = 2 * later
+        volume = lookup_size * later
         if not reading:
             requests += index_requests(index.key)
             volume += lookup_size
-        if count >= requests and size >= volume:
-            return True
-    return False
+        best = max(best, min((count - requests) // original_requests(_family(index.key)),
+                             (size - volume) // (4*MIB)))
+    return best
 
 
 def select(owner):
@@ -146,18 +180,25 @@ def select(owner):
                 for name, indexes in groups.items()}
         hops = max((cold[name] for name in owner.standby), default=1)
         lead = hops * (lookup + .5) + download
-        target = ceil(rate * lead)
-        eligible = {k: _eligible(hub, db, now, v[0]) for k, v in groups.items()}
-        capacity, inflight, warming = {}, {}, set()
+        eligible = _eligible(hub, db, now, groups)
+        # Directory feeds require a publisher. Its READY projection is
+        # maintained transactionally even when another feed registers work.
+        # Presence only warrants a full compatibility check, never a grant.
+        published = {k for k, in db.execute("SELECT DISTINCT provider FROM published_counts")}
+        network = _network(db, now)
+        capacity, inflight, warming = {}, {}, {}
         previous = getattr(owner, "_warm_until", {})
-        deadlines = {}
+        deadlines, last_wave = {}, set()
         for name in sorted(active):
             nodes, rooms = eligible[name]
             if not nodes:
                 if name in previous:
                     deadlines[name] = previous[name]
                 continue
-            live, starts = _supply(hub, db, now, groups[name][0], owner.limit, nodes, rooms, lead, download)
+            live, starts = network.get(name, 0), 0
+            if name in published:
+                live, starts = _supply(hub, db, now, groups[name][0], owner.limit, nodes, rooms,
+                                       lead, download, last_wave, live)
             # Demand is for new starts. A provider's last wave already left
             # the queue and cannot cover a second worker or a lost peer.
             capacity[name] = starts
@@ -167,14 +208,20 @@ def select(owner):
             # One measured cold path per empty spell. Pagination, retries
             # and switching calendars on the same host cannot renew it.
             deadlines[name] = previous.get(name, now + cold[name] * (lookup + .5))
-            reading = [i for i in groups[name] if i.key in owner.futures and owner.futures[i.key].running()]
-            if (reading and now < deadlines[name]
-                    and _funded(hub, db, now, name, reading, reading=True)):
-                warming.add(name)
+            reading = [i for i in groups[name] if i.key in owner.futures and owner.futures[i.key].running()
+                       and i.key not in owner.problems and not i.withdrawn and not i.last_failure]
+            if reading and now < deadlines[name]:
+                credit = _fundable(hub, db, now, name, reading, reading=True)
+                if credit:
+                    warming[name] = credit
         # Maintain at least one independent alternative to a stalled provider.
         # Estimate the number of replacements from observed work per service.
         viable = sum(n > 0 for n in capacity.values())
         units = sum(capacity.values())
+        wave = _first_wave(db, now, active, download) if any(inflight.values()) else 0.
+        speed = max(rate, wave)  # a first wave can overlap recent completions
+        target = ceil(speed * lead)
+        runway = units / speed if speed else None
         missing = max(0, target - units)
         # One service can vanish at any time. Start the next eligible search
         # while the busiest origin still has credit to deliver its last wave.
@@ -184,16 +231,31 @@ def select(owner):
         fallback = units - max(capacity.values(), default=0)
         loss = max(0, target - fallback)
         typical = ceil(fallback / (viable - 1)) if viable > 1 else max(1, hub.discovery["low"])
-        need = max(0, max(2 - viable, ceil(loss / typical)) - len(warming))
+        # A search can still succeed after current stock runs out. Leave it
+        # running, but do not let it suppress a parallel independent search.
+        late = [name for name in warming if runway is not None and deadlines[name] - now > runway]
+        for name in late:
+            del warming[name]
+        warming = {name: min(count, typical) for name, count in warming.items()}
+        shortage = loss - sum(warming.values())
+        # A completed catalog with one wave left can disappear between two
+        # polls, even before that wave yields the first consumption receipt.
+        draining = [name for name, count in capacity.items() if count and name in last_wave and all(
+            i.key in owner.problems or (i.key in owner.pending and not owner.pending[i.key])
+            for i in groups[name])]
+        independent = 2 - (viable - len(draining)) - len(warming)
         activate = []
         for name in owner.standby:
-            if len(activate) >= need:
+            if independent <= 0 and shortage <= 0:
                 break
             if not eligible[name][0]:
                 continue
-            if not _funded(hub, db, now, name, groups[name]):
+            credit = _fundable(hub, db, now, name, groups[name])
+            if not credit:
                 continue
             activate.append(name)
+            independent -= 1
+            shortage -= min(credit, typical)
             deadlines[name] = now + cold[name] * (lookup + .5)
     owner._warm_until = deadlines
     for name in activate:
@@ -202,7 +264,9 @@ def select(owner):
                 consumption_s=round(rate, 5), index_hops=hops, shortfall=missing,
                 after_largest_outage=loss, viable=viable,
                 fallback_capacity=fallback, expected_per_replacement=typical,
-                independent_needed=max(0, need - len(activate)),
+                forecast_rate_s=round(speed, 5), runway_s=round(runway, 3) if speed else None,
+                draining=draining, warming_capacity=warming, late_warming=sorted(late),
+                independent_needed=max(0, independent, ceil(shortage / typical)),
                 index_p90_s=round(lookup, 3), download_p90_s=round(download, 3),
                 lead_s=round(lead, 3), demand=target, covered=units, cover_by_provider=capacity,
                 inflight=sum(inflight.values()), inflight_by_provider=inflight, warming=sorted(warming))

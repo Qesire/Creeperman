@@ -1,0 +1,212 @@
+"""Public resource announcements selected from dated archive indexes.
+
+Titles and calendar dates select material for discovery. They do not date
+any external site. Only visible links within a known publication are used.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+import re
+from urllib.parse import urljoin
+
+from ..core import YEARS
+from .common import require
+from .crln_archive import _JournalPage
+from .dated_archive import _ArchivePage
+from .publisher_directories import _MONTHS
+
+ROOTS = {
+    "linguist": "https://listserv.linguistlist.org/pipermail/linguist/",
+    "freebsd": "https://lists.freebsd.org/pipermail/freebsd-announce/",
+    "gnome": "https://mail.gnome.org/archives/gnome-announce-list/index.html",
+    "nettime": "https://nettime.org/Lists-Archives/",
+    "humanist": "https://dhhumanist.org/archives/Virginia/",
+    "webaccess": "https://lists.w3.org/Archives/Public/",
+    "cygpress": "https://ecos.sourceware.org/ml/cygwin/",
+    "debpress": "https://lists.debian.org/debian-announce/1999/threads.html",
+}
+HOPS = {name: 3 if name in ("humanist", "webaccess") else 1 if name == "debpress" else 2
+        for name in ROOTS}
+_MONTH = {s[:3]: s for s in _MONTHS}
+_YEAR = r"(?:199[6-9]|200[01])"
+_LIST = r"(?:www-talk|www-html|www-style|www-international|www-announce|w3c-wai-ig|w3c-wai-eo|w3c-wai-er-ig)"
+_W3 = re.compile(rf"({_LIST})/(?:({_YEAR})([A-Z][a-z]{{2}})([A-Z][a-z]{{2}})?/)?")
+_PIPER = {"linguist": "LINGUIST", "freebsd": "freebsd-announce", "gnome": "gnome-announce-list"}
+_NET = re.compile(r"nettime-(l|fr|nl|lat|ro)-(9[6-9]|0[01])(0[1-9]|1[012])/threads\.html")
+_WEB = re.compile(r"\b(?:www|https?|web(?:sites?|pages?|casts?|logs?|zines?|cams?)?|home ?pages?|sites?|"
+                  r"bookmarks?|links?|directories|directory|portals?|search engines?|browsers?|on[- ]?line|"
+                  r"resources?|databases?|digital librar(?:y|ies)|archives?|net ?art|e[- ]?journals?|"
+                  r"bibliograph\w*|corpus|corpora|siti|liens|enlaces|sitios?|pagina|netzkunst)\b|"
+                  r"[a-z0-9-]+\.(?:net|org|com|edu|gov)\b", re.I)
+_ANNOUNCE = re.compile(r"\b(?:ann(?:ounce\w*|c)?|releas\w*|launche?[ds]?|available|project|"
+                       r"e-?publication|newsletter|bulletin|software|tools?|services?|initiative|"
+                       r"call for (?:papers|projects|proposals)|CFP|conferences?|symposi\w*|"
+                       r"exhibitions?|festivals?|workshops?|journals?|magazines?|zines?)\b", re.I)
+_SKIP = re.compile(r"\b(?:unsubscribe|subscribe|remove me|out of (?:the )?office|"
+                   r"security advisory|make money fast|password|spam)\b", re.I)
+
+
+def _rank(name, label):
+    if not label or _SKIP.search(label):
+        return 0
+    if _WEB.search(label):
+        return 2
+    if name in ("freebsd", "gnome", "debpress") or _ANNOUNCE.search(label):
+        return 1
+    if name == "linguist" and re.search(r"\b(?:FYI|Calls|Confs|Disc|Support)\s*:", label):
+        return 1
+    return 0
+
+
+def _links(page):
+    for tag in page.find("a"):
+        if (tag.start not in page.closed or "ping" in tag.attrs
+                or any(k.startswith("on") for k in tag.attrs)):
+            continue
+        href = tag.attrs.get("href") or ""
+        if href:
+            yield tag, href, page.text(tag)
+
+
+def _months(name, page):
+    gnome = name == "gnome"
+    family = _PIPER[name]
+    require(page.title() == f"The {family} Archives", "unexpected announcements index")
+    for _, href, text in _links(page):
+        month = re.fullmatch(rf"{_YEAR}-([A-Z][a-z]+)/date\.html", href)
+        if month and month[1] in _MONTHS and text == (month[1][:3] if gnome else "[ Date ]"):
+            yield href
+
+
+def _period(path):
+    match = _W3.fullmatch(path)
+    if not match or not match[2] or match[3] not in _MONTH or (match[4] and match[4] not in _MONTH):
+        return
+    interval = _MONTH[match[3]]
+    if match[4]:
+        if _MONTHS.index(_MONTH[match[4]]) <= _MONTHS.index(interval):
+            return
+        interval += " to " + _MONTH[match[4]]
+    return match[1], int(match[2]), interval+" "+match[2]
+
+
+def _indexes(name, page):
+    if name in _PIPER:
+        yield from _months(name, page)
+    elif name == "webaccess":
+        require(page.title() == "W3C Public mailing list archives", "wrong public archive")
+        for _, href, label in _links(page):
+            if re.fullmatch(_LIST, label) and href == "/Archives/Public/"+label+"/":
+                yield href
+    elif name == "nettime":
+        require(page.title() == "<nettime> archives", "wrong nettime archive")
+        for _, href, label in _links(page):
+            if (m := _NET.fullmatch(href)) and _MONTHS[int(m[3])-1][:3] == label:
+                yield href
+    elif name == "cygpress":
+        require(page.title() == "The Cygwin Project mailing list archives", "wrong Cygwin archive")
+        for _, href, label in _links(page):
+            m = re.fullmatch(rf"({_YEAR})-(0[1-9]|1[012])/", href)
+            if m and label == f"{_MONTHS[int(m[2])-1]}, {m[1]}":
+                yield href
+    elif name == "humanist":
+        require(page.title() == "Index of /archives/Virginia/", "wrong humanist archive")
+        for _, href, label in _links(page):
+            if label == href and re.fullmatch(r"v(?:09|1[0-5])/", href):
+                yield href
+
+
+def _issues(name, path, page):
+    """Validate the issue path against the title, return the row format and year."""
+    title = page.title()
+    if name in _PIPER:
+        m = re.fullmatch(rf"({_YEAR})-([A-Z][a-z]+)/date\.html", path)
+        require(m and m[2] in _MONTHS, "invalid archive month")
+        if name == "gnome":
+            require(title == f"gnome-announce-list {m[1]}-{m[2]} Archive by Date", "wrong GNOME date")
+            return r"msg[0-9]{5}\.html", int(m[1])
+        require(title == f"The {_PIPER[name]} {m[2]} {m[1]} Archive by date", "wrong list date")
+        return r"[0-9]{6}\.html", int(m[1])
+    if name == "webaccess":
+        period = _period(path)
+        require(period and title == f"{period[0]}@w3.org from {period[2]}: by date", "wrong W3C date")
+        return r"[0-9]{4}\.html", period[1]
+    if name == "nettime":
+        m = _NET.fullmatch(path)
+        require(m and title == f"nettime-{m[1]} {_MONTHS[int(m[3])-1][:3]} {m[2]}", "wrong nettime issue")
+        return r"msg[0-9]{5}\.html", int(m[2]) + (1900 if m[2][0] == "9" else 2000)
+    if name == "cygpress":
+        m = re.fullmatch(rf"({_YEAR})-(0[1-9]|1[012])/", path)
+        require(m and title == f"cygwin archive, date index for {_MONTHS[int(m[2])-1]}, {m[1]}",
+                "wrong Cygwin month")
+        return r"msg[0-9]{5}\.html", int(m[1])
+    if name == "debpress":
+        require(path == "threads.html" and title == "debian-announce 1999 by thread", "wrong Debian archive")
+        return r"msg[0-9]{5}\.html", 1999
+    m = re.fullmatch(r"v(09|1[0-5])/date\.html", path)
+    require(m and re.fullmatch(rf"Humanist[ .]Archives[ .]Vol\. ?0?{int(m[1])} ?(?:by|:) ?(?:by )?date",
+                               title, re.I), "wrong Humanist date index")
+    return r"[0-9]{4}\.html", None
+
+
+def _humanist_years(page, volume):
+    # These archives often omit </li>. The reader starts a new logical
+    # line at each list item, even when the HTML elements remain nested.
+    anchors = defaultdict(list)
+    for link in page.find("a"):
+        anchors[link.line].append(link)
+    years = {}
+    for row in page.find("li"):
+        links = anchors[row.line]
+        messages = [link for link in links if "href" in link.attrs]
+        if len(messages) != 1:
+            continue
+        # An author may be wrapped in a named anchor after the subject.
+        # Start after both anchors, never in their normalized display text.
+        start = max(link.text_end for link in links)
+        end = row.text_start + len(page.lines[row.line])
+        tail = "".join(page.parts[start:end])
+        stamps = re.findall(r"\b([12][0-9]{3}) - ([0-9]{2}:[0-9]{2}:[0-9]{2})\b", tail)
+        if len(stamps) != 1 or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]", stamps[0][1]):
+            continue
+        year = int(stamps[0][0])
+        if year in YEARS and year in (1986 + volume, 1987 + volume):
+            years[messages[0].start] = year
+    return years
+
+
+def parse(name, url, body):
+    base = urljoin(ROOTS[name], "./")
+    require(url.startswith(base), "foreign archive")
+    path = url[len(base):]
+    page = _JournalPage(body) if name == 'webaccess' else _ArchivePage(body)
+    require(not page.find("base"), "ambiguous base")
+    if url == ROOTS[name] and name != "debpress":
+        return list(dict.fromkeys(urljoin(url, href) for href in _indexes(name, page))), []
+    if name == "webaccess" and re.fullmatch(_LIST+"/", path):
+        require(page.title() == path[:-1]+"@w3.org Mail Archives", "wrong W3C list")
+        children = [urljoin(url, h) for _, h, text in _links(page)
+                    if (period := _period(path+h)) and period[2] == text]
+        return list(dict.fromkeys(children)), []
+    if name == "humanist" and (m := re.fullmatch(r"v(09|1[0-5])/", path)):
+        require(re.search(rf"Humanist.*Vol\. ?0?{int(m[1])}\b", page.title(), re.I), "wrong volume")
+        return list(dict.fromkeys(urljoin(url, h.partition("#")[0]) for _, h, text in _links(page)
+                                  if h in ("date.html", "date.html#start") and "date" in text.lower())), []
+    pattern, issue_year = _issues(name, path, page)
+    row_years = _humanist_years(page, int(path[1:3])) if name == "humanist" else {}
+    result = {}
+    for tag, href, label in _links(page):
+        if not re.fullmatch(pattern, href) or not (rank := _rank(name, label)):
+            continue
+        year = issue_year or row_years.get(tag.start)
+        if year is None:
+            continue
+        target = urljoin(url, href)
+        result.setdefault(target, dict(index=url, index_sha256=page.sha256, href=href,
+                                      position=list(tag.pos), title=label, url=target, year=year, rank=rank))
+    return [], sorted(result.values(), key=lambda row: -row["rank"])
+
+
+def category(name, url):
+    if name in ROOTS and url.startswith(urljoin(ROOTS[name], "./")):
+        return "announcements", "global"
