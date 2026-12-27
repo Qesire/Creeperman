@@ -1615,7 +1615,9 @@ def test_no_available_parser_is_degraded_without_claiming(tmp_path, monkeypatch)
             deadline = time.monotonic() + 5
             while not heartbeat.exists() and time.monotonic() < deadline:
                 time.sleep(.01)
-            status = json.loads(heartbeat.read_text())
+            # The worker is still publishing. Share its per-path Windows
+            # replacement lock just like the live progress reader.
+            status = source_worker._read(heartbeat)
             assert status["state"] == "degraded" and status["ready"] is False
             assert status["work_active"] is False and status["formats"] == []
             assert status["last_progress_at"] is None
