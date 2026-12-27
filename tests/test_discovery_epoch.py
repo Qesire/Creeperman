@@ -1,6 +1,7 @@
 """Real receipt/settle/export plumbing with explicitly synthetic historical keys."""
 import json
 import os
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -45,11 +46,19 @@ def declare(recorder,node,source,operator,label,**kwargs):
         cost_bound=COST,**kwargs)
 
 
+def _synthetic_receipt(path, payload):
+    path.write_bytes(canonical(payload))
+    # Some filesystems timestamp a fast write at the previous clock tick.
+    # Use the same wall clock as declare() for this synthetic completion.
+    completed = time.time_ns()
+    os.utime(path, ns=(completed, completed))
+    return path
+
+
 def receipt(tmp_path,label,cost=COST):
     path=tmp_path/(label+"-execution.json")
-    path.write_bytes(canonical({"schema":"synthetic-execution-v1","label":label,"cost":cost,
-                               "requests_include_failures":True}))
-    return path
+    return _synthetic_receipt(path, {"schema":"synthetic-execution-v1","label":label,"cost":cost,
+                                     "requests_include_failures":True})
 
 
 def finish_batch(f,recorder,tmp_path,authority,label,node,keys):
@@ -64,11 +73,11 @@ def discovery_receipt(tmp_path,label,plan):
     output=tmp_path/(label+"-members.json")
     output.write_bytes(canonical({"members":["observed-child"],"data":"synthetic"}))
     path=tmp_path/(label+"-discovery.json")
-    path.write_bytes(canonical({"cost":COST,"operation":{"kind":"discovery","complete":True,
+    _synthetic_receipt(path, {"cost":COST,"operation":{"kind":"discovery","complete":True,
         "scope_id":plan["coverage"]["record_locator"],
         "input_sha256":plan["coverage"]["input_sha256"],
         "operator_sha256":plan["coverage"]["operator_revision"]},
-        "outputs":{output.name:sha(output)}}))
+        "outputs":{output.name:sha(output)}})
     return path,output
 
 
@@ -291,6 +300,22 @@ def test_input_and_execution_receipts_are_immutable(tmp_path,setup):
     source.write_text("different bytes")
     with pytest.raises(ValueError,match="asset changed"):
         recorder.finish("a",path,batch_id=batch["batch_id"])
+
+
+def test_execution_receipt_before_declaration_cannot_seal_action(tmp_path, setup):
+    f, recorder, _, source, operator = setup
+    path = receipt(tmp_path, "early")
+    declare(recorder, artifact(f, "early"), source, operator, "early", initial=True)
+    declared, = f.db.execute(
+        "SELECT declared_ns FROM discovery_epoch_actions WHERE epoch_id=? AND action_id='early'",
+        (recorder.id,)).fetchone()
+    stale = declared - 2_000_000_000
+    os.utime(path, ns=(stale, stale))
+    before = path.stat().st_mtime_ns
+    with pytest.raises(ValueError, match="predates the declared action"):
+        recorder.finish("early", path, reason="incomplete")
+    assert path.stat().st_mtime_ns == before < declared
+    assert not f.db.execute("SELECT 1 FROM discovery_epoch_actions WHERE outcome IS NOT NULL").fetchone()
 
 
 def test_discovery_edges_and_late_initial_roots_are_not_invented(tmp_path,setup):
