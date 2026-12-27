@@ -67,7 +67,8 @@ def test_stop_and_low_space(ranges,monkeypatch):
 
 def test_corrupt_never_falls_through(ranges):
     j,p,_ = ranges
-    pack(j)
+    assert pack(j)["changed"] == 1
+    assert p.read_bytes().startswith(c.MAGIC)
     truncated=p.read_bytes()[:-15]
     p.write_bytes(truncated)
     @c.guarded
@@ -109,3 +110,36 @@ def test_nogain_and_unlinked(ranges):
     assert p.read_bytes()==raw
     p.unlink()
     assert c.sweep(j, restore=True)['errors']==0
+
+
+def test_zero_idle_disables_both_clock_checks(ranges, monkeypatch):
+    journal, path, original = ranges
+    monkeypatch.setattr(c.time, "time", lambda: path.stat().st_mtime - .050)
+    assert c.sweep(journal, idle=1, floor=0)["checked"] == 0
+    assert pack(journal)["changed"] == 1
+    assert c.sweep(journal, restore=True)["changed"] == 1
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("cut", [1, 15, 101])
+def test_truncated_unpacked_database_defers_before_acquisition(ranges, cut):
+    journal, path, original = ranges
+    path.write_bytes(original[:-cut])
+    assert pack(journal)["changed"] == 0
+
+    @c.guarded
+    def acquire(hub, journal, job):
+        pytest.fail("partial page reached acquisition")
+
+    with pytest.raises(RetryLater):
+        acquire(None, journal, dict(id="test"))
+    assert path.read_bytes() == original[:-cut]
+
+
+@pytest.mark.parametrize("page", [512, 4096, 32768, 65536])
+def test_sqlite_page_geometry(page):
+    encoded = 1 if page == 65536 else page
+    head = c.SQLITE + encoded.to_bytes(2, "big")
+    assert c._whole_pages(head, page * 2)
+    assert not c._whole_pages(head, page * 2 - 1)
+    assert not c._whole_pages(c.SQLITE + b"\x00\x00", page)

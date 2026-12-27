@@ -71,6 +71,15 @@ def _inflate(src, dst=None):
     return total, digest
 
 
+def _whole_pages(head, size):
+    """Catch truncated ordinary checkpoints before the next network request."""
+    if not head.startswith(SQLITE) or len(head) < 18:
+        return False
+    encoded = int.from_bytes(head[16:18], "big")
+    page = 65536 if encoded == 1 else encoded
+    return 512 <= page <= 65536 and page & (page-1) == 0 and size >= page and size % page == 0
+
+
 def _swap(path, space, *, pack, floor=0, stop=lambda: False):
     if not path.exists():
         return 0
@@ -81,13 +90,17 @@ def _swap(path, space, *, pack, floor=0, stop=lambda: False):
     with path.open("rb") as src:
         head = src.read(HEADER.size)
         if pack:
-            if size < 65536 or not head.startswith(SQLITE) or not _alone(path):
+            if size < 65536 or not _whole_pages(head, size) or not _alone(path):
                 return 0
             reserve = size + size // 100 + 4096
             if shutil.disk_usage(path.parent).free < floor + reserve:
                 return 0
         else:
             if not head.startswith(MAGIC):
+                # Empty files can be newly created databases. With sidecars,
+                # SQLite must perform its own recovery under its normal locks.
+                if size and _alone(path) and not _whole_pages(head, size):
+                    raise OSError("incomplete SQLite checkpoint")
                 return 0
             if len(head) != HEADER.size or not _alone(path):
                 raise OSError("inconsistent cold checkpoint")
@@ -123,6 +136,9 @@ def _swap(path, space, *, pack, floor=0, stop=lambda: False):
                         if _inflate(check) != (size, h.digest()):
                             raise OSError("checkpoint roundtrip mismatch")
                     else:
+                        if not _whole_pages(check.read(18), reserve):
+                            raise OSError("incomplete restored SQLite checkpoint")
+                        check.seek(0)
                         out = hashlib.sha256()
                         for block in iter(lambda: check.read(BLOCK), b""):
                             out.update(block)
@@ -180,7 +196,9 @@ def sweep(journal, *, stop=lambda: False, restore=False, floor=4096*MIB, idle=60
         path = d / "range.sqlite"
         try:
             t = path.lstat()
-            if restore or time.time() - t.st_mtime >= idle:
+            # An immediate sweep explicitly disables the age filter. File
+            # timestamps can round ahead of the local wall clock on Windows.
+            if restore or idle <= 0 or time.time() - t.st_mtime >= idle:
                 candidates.append((t.st_size, path))
         except FileNotFoundError:
             continue
@@ -201,7 +219,7 @@ def sweep(journal, *, stop=lambda: False, restore=False, floor=4096*MIB, idle=60
             for stale in path.parent.glob(".cm-range116-????????"):
                 if not stale.is_symlink() and stale.is_file() and stale.stat().st_nlink == 1:
                     stale.unlink()
-            if not restore and time.time() - path.stat().st_mtime < idle:
+            if not restore and idle > 0 and time.time() - path.stat().st_mtime < idle:
                 continue
             stats["checked"] += 1
             with path.open("rb") as src:
