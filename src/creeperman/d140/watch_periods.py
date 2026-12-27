@@ -7,6 +7,7 @@ import re
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .common import require
+from .issue_catalogs import IssueContents
 from .publisher_directories import _Page, _norm
 
 _BASE = "https://internet.watch.impress.co.jp/www/"
@@ -23,6 +24,7 @@ _NEWS_PAGES = {f"watchnews{year}{month:02d}": _NEWS+f"{year if year >= 1999 else
 PAGES = {**_REVIEW_PAGES, **_NEWS_PAGES, "watchpick": _NEWS+"ichioshi.htm"}
 _BY_URL = {url: key for key, url in PAGES.items()}
 _DAILY = re.compile(re.escape(_REVIEWS) + r"(98|1999/|200[01]/)([0-9]{2})([0-9]{2})/index\.htm")
+_DIGEST = re.compile(re.escape(_BASE) + r"digest/backno/(0[01])([0-9]{2})/([0-9]{2})\.htm")
 _ARTICLE = re.compile(re.escape(_BASE) + r"article/(9[6-9]|199[6-9]/|200[01]/)([0-9]{2})([0-9]{2})/"
                       r"[a-zA-Z0-9_-]+\.html?")
 _EARLY = re.compile(re.escape(_BASE) + r"search/article/(9[67])([0-9]{2})/([0-9]{2})[0-9]{2}\.htm")
@@ -38,12 +40,17 @@ _SITE = re.compile(r"(?<!エキ)サイト(?!マップ|構築|向け|狩り)|ホ�
 _LAUNCH = re.compile(r"公開|開設|オープン|誕生|登場|開始|開店|開業|立ち上げ|開局|スタート|リニューアル|提供|再出発")
 
 
-def issue(url):
-    """Recognize the existing articles plus the Site of the Day reviews."""
+def issue(url, *, include_digest=True):
+    """Recognize a carrier date. Only the monthly indexes witness daily digests."""
     m = _DAILY.fullmatch(url) or _ARTICLE.fullmatch(url) or _EARLY.fullmatch(url)
+    if not m and include_digest:
+        m = _DIGEST.fullmatch(url)
     if not m:
         return None
-    year = int(m[1][:-1]) if m[1].endswith("/") else 1900+int(m[1])
+    if m.re is _DIGEST:
+        year = 2000 + int(m[1])
+    else:
+        year = int(m[1][:-1]) if m[1].endswith("/") else 1900+int(m[1])
     try:
         day = date(year, int(m[2]), int(m[3]))
     except ValueError:
@@ -56,6 +63,11 @@ def issue(url):
 def daily_issue(url):
     """Restrict editorial review processing to the Site of the Day pages."""
     return issue(url) if url.startswith(_REVIEWS) else None
+
+
+def digest_issue(url):
+    """Separate general bulletins from curated site lists in yield feedback."""
+    return issue(url) if _DIGEST.fullmatch(url) else None
 
 
 def family(key):
@@ -126,7 +138,7 @@ def candidates(key, body):
         text = body.decode("utf-8")
     except UnicodeDecodeError:
         text = body.decode("cp932")
-    page = _Page(text.encode())
+    page = IssueContents(text.encode())
     digest = hashlib.sha256(body).hexdigest()
     if key == "watchpick":
         return _picks(page, base, digest)
@@ -139,6 +151,7 @@ def candidates(key, body):
         titles = {f"{year}年{month}月の記事", f"'{year%100:02d}年{month}月の記事"}
         require(page.title() in titles, "wrong Watch monthly issue")
     section = None
+    has_base = bool(page.find("base"))
     found = {}
     for a in page.tags:
         if reviews and a.tag == "b":
@@ -172,8 +185,19 @@ def candidates(key, body):
             if not suffix or suffix == line:
                 continue
             title, rank = suffix, 3
+        elif day.month != month or section != (month, day.day):
+            continue
+        elif _DIGEST.fullmatch(url):
+            # Some adjacent editions repeat yesterday's href. Bind the
+            # displayed edition independently of the enclosing day heading.
+            label = f"ダイジェストニュース {month}月{day.day}日"
+            if (has_base or a.start not in page.closed or page.find("a", a)
+                    or href != "../" + url.removeprefix(_BASE)
+                    or title not in (label+"版", label+"最終版")):
+                continue
+            rank = 1  # General bulletin, never a Site of the Day review.
         else:
-            if not _ARTICLE.fullmatch(url) or day.month != month or section != (month, day.day):
+            if not _ARTICLE.fullmatch(url):
                 continue
             rank = _rank(title)
             if not rank:

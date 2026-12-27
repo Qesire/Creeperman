@@ -239,3 +239,55 @@ def test_ranking_is_bound_to_the_origin_contract(key, url, role):
     leaf = classify(task)
     assert leaf.role == role and leaf.year is None
     assert classify(dict(task, source_url="https://other.example.org/x.html")).role == "reference"
+
+
+@pytest.mark.parametrize("phase", ["robots", "index"])
+def test_failed_request_phase_stays_visible_during_wait(tmp_path, phase):
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    calls = ([] if phase == "robots" else [RULES]) + [(503, {}, b"")]
+    owner = feed.Feed(hub, tmp_path/"indexes", acquire=True, opener=responses(*calls),
+                      providers={"education": "education"})
+    with ThreadPoolExecutor(1) as pool:
+        result = owner.once(pool)
+        assert result["index_failures"]["education"] == dict(phase=phase, reason="service_backoff_503")
+        second = owner.tick(pool)
+        assert second["state"] == "feeding" and second["index_failures"] == result["index_failures"]
+    with database(hub.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 1
+
+
+def test_repeated_rules_refusals_only_expand_the_fallback(tmp_path):
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    index = feed.Index(hub, tmp_path/"idx", "education", "education")
+    error = "service_backoff_503"
+    for expected in (30, 60, 120):
+        cost = dict(retry_after_s=30)
+        assert index._retry("robots", error, cost, False) == expected == cost["retry_after_s"]
+    assert index._retry("robots", error, dict(retry_after_s=8), True) == 8
+    assert index._retry("robots", error, dict(retry_after_s=30), False) == 30
+    assert index._retry("index", error, dict(retry_after_s=30), False) == 30
+    assert index._retry("robots", error, dict(retry_after_s=7200), True) == 7200
+
+
+def test_calendar_snapshots_replay_locally_with_bounded_parallelism(tmp_path):
+    from concurrent.futures import Future
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    owner = feed.Feed(hub, tmp_path/"indexes", acquire=True,
+                      providers={"education": "education", "eduearly": "education"})
+    for index in owner.indexes.values():
+        save(index.snapshot, {})
+    submitted = []
+
+    class Local:
+        def submit(self, read, *, acquire):
+            assert not acquire
+            submitted.append(read.__self__.key)
+            return Future()
+
+    assert owner.tick(Local())["replaying"]
+    assert len(submitted) == 2
+    for future in owner.futures.values():
+        future.cancel()

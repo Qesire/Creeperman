@@ -61,11 +61,7 @@ def _eligible(hub, db, now, index):
 
 
 def room(hub, db, now, name):
-    local, size = stock.remaining(hub, db, now, name)
-    hint = db.execute("""SELECT remaining FROM provider_allowance WHERE provider=?
-        AND (reset_at>? OR (reset_at IS NULL AND updated>=?))""",
-        (name, now, now-hub.discovery["online_s"])).fetchone()
-    return (min(local, hint[0]) if hint else local), size
+    return stock.effective_remaining(hub, db, now, name)
 
 
 def _supply(hub, db, now, index, limit, nodes, rooms, lead, download):
@@ -73,9 +69,13 @@ def _supply(hub, db, now, index, limit, nodes, rooms, lead, download):
     slots, shared, _ = dispatch.depth(db, now, list(nodes), limit, nodes, rooms=rooms,
                                       published=(index.formats, name))
     ready = shared + sum(slots.values())
-    # A reservation already debited must not consume the remaining quota twice.
-    live = db.execute("""SELECT count(*) FROM tasks WHERE provider=? AND state='LEASED'
-                          AND lease_until>?""", (name, now)).fetchone()[0]
+    # Only a download occupies a network slot. A lease can also be parsing
+    # a reused input or a response whose network slot was already released.
+    live = db.execute("""SELECT count(*) FROM tasks t LEFT JOIN attempts a USING(attempt_id)
+        LEFT JOIN network_finished n USING(attempt_id)
+        WHERE t.provider=? AND t.state='LEASED' AND t.lease_until>?
+          AND coalesce(a.requests_max,t.requests_max)>0 AND n.attempt_id IS NULL""",
+        (name, now)).fetchone()[0]
     if not ready:
         return live, 0
     reserve = db.execute("""SELECT max(requests_max),max(bytes_max) FROM tasks
@@ -100,9 +100,31 @@ def _supply(hub, db, now, index, limit, nodes, rooms, lead, download):
     return live, arrivals(ready, mean[2] or download, floor, width, live, hold, lead)
 
 
+def _funded(hub, db, now, name, indexes, *, reading=False):
+    """Allow for the current lookup's reservation, but still fund its descendants."""
+    from .directory_feed import index_requests, original_requests, _family, index_hops
+
+    due, busy = db.execute("SELECT next_epoch,busy_until FROM providers WHERE provider=?",
+                           (name,)).fetchone()
+    if due > now or (not reading and busy > now):
+        return False
+    count, size = room(hub, db, now, name)
+    lookup_size = hub.discovery["providers"][name]["bytes_max"]
+    for index in indexes:
+        later = index_hops(index.key) - 1
+        requests = 2 * later + original_requests(_family(index.key))
+        volume = lookup_size * later + 4*MIB
+        if not reading:
+            requests += index_requests(index.key)
+            volume += lookup_size
+        if count >= requests and size >= volume:
+            return True
+    return False
+
+
 def select(owner):
     """Activate whole provider groups, never a second budget for the same host."""
-    from .directory_feed import index_requests, original_requests, _family, index_hops
+    from .directory_feed import index_hops
 
     hub = next(iter(owner.indexes.values())).control
     groups = {}
@@ -120,19 +142,34 @@ def select(owner):
         rate, success, lookup, download = _timings(db, now, hub.discovery["online_s"], active, initial)
         # A cold annual catalog requires a second observed index before a
         # single document can be issued. Independent suppliers can warm in parallel.
-        hops = max((min(index_hops(i.key, forecast=True) for i in groups[name])
-                    for name in owner.standby), default=1)
+        cold = {name: min(index_hops(i.key, forecast=True) for i in indexes)
+                for name, indexes in groups.items()}
+        hops = max((cold[name] for name in owner.standby), default=1)
         lead = hops * (lookup + .5) + download
         target = ceil(rate * lead)
         eligible = {k: _eligible(hub, db, now, v[0]) for k, v in groups.items()}
-        capacity, warming = {}, set()
+        capacity, inflight, warming = {}, {}, set()
+        previous = getattr(owner, "_warm_until", {})
+        deadlines = {}
         for name in sorted(active):
             nodes, rooms = eligible[name]
             if not nodes:
+                if name in previous:
+                    deadlines[name] = previous[name]
                 continue
             live, starts = _supply(hub, db, now, groups[name][0], owner.limit, nodes, rooms, lead, download)
-            capacity[name] = live + starts
-            if not live and not starts and any(i.key in owner.futures for i in groups[name]):
+            # Demand is for new starts. A provider's last wave already left
+            # the queue and cannot cover a second worker or a lost peer.
+            capacity[name] = starts
+            inflight[name] = live
+            if starts:
+                continue
+            # One measured cold path per empty spell. Pagination, retries
+            # and switching calendars on the same host cannot renew it.
+            deadlines[name] = previous.get(name, now + cold[name] * (lookup + .5))
+            reading = [i for i in groups[name] if i.key in owner.futures and owner.futures[i.key].running()]
+            if (reading and now < deadlines[name]
+                    and _funded(hub, db, now, name, reading, reading=True)):
                 warming.add(name)
         # Maintain at least one independent alternative to a stalled provider.
         # Estimate the number of replacements from observed work per service.
@@ -150,18 +187,11 @@ def select(owner):
                 break
             if not eligible[name][0]:
                 continue
-            due, busy = db.execute("SELECT next_epoch,busy_until FROM providers WHERE provider=?",
-                                   (name,)).fetchone()
-            count, size = room(hub, db, now, name)
-            # Account for the annual catalog -> monthly index -> issue chain.
-            lookup_size = hub.discovery["providers"][name]["bytes_max"]
-            if max(due, busy) > now or not any(
-                    count >= index_requests(i.key) + original_requests(_family(i.key))
-                    + 2 * (index_hops(i.key) - 1)
-                    and size >= 4*MIB + lookup_size * index_hops(i.key)
-                    for i in groups[name]):
+            if not _funded(hub, db, now, name, groups[name]):
                 continue
             activate.append(name)
+            deadlines[name] = now + cold[name] * (lookup + .5)
+    owner._warm_until = deadlines
     for name in activate:
         owner.standby.remove(name)
     return dict(activated=activate, standby=list(owner.standby), completions_s=round(success, 5),
@@ -170,4 +200,4 @@ def select(owner):
                 independent_needed=max(0, need - len(activate)),
                 index_p90_s=round(lookup, 3), download_p90_s=round(download, 3),
                 lead_s=round(lead, 3), demand=target, covered=units, cover_by_provider=capacity,
-                warming=sorted(warming))
+                inflight=sum(inflight.values()), inflight_by_provider=inflight, warming=sorted(warming))

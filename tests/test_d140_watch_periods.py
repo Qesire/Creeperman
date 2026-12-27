@@ -15,6 +15,10 @@ NEWS = """<title>1999年1月の記事</title>
 <strong>■1月29日</strong><br>
 <a href="../article/1999/0129/guide.htm">関連リンク集</a>
 """
+DIGEST = """<title>2000年2月の記事</title>
+<strong>■2月29日</strong><br>
+<strong><a href="../digest/backno/0002/29.htm">ダイジェストニュース 2月29日版</a></strong><br>
+"""
 
 
 def test_catalogs_require_actual_links_agreeing_with_edition():
@@ -98,6 +102,43 @@ def test_short_legacy_volume_and_scope():
     assert watch.issue(row["url"].replace("https:", "http:")) is None
     assert watch.issue(row["url"].replace(".co.jp", ".co.jp.example.org")) is None
     assert watch.daily_issue("https://internet.watch.impress.co.jp/www/wtoday/backno/980501/index.htm") is None
+
+
+@pytest.mark.parametrize("edition,encoding", [("版", "cp932"), ("最終版", "utf-8")])
+def test_digest_binds_three_independent_dates_and_stays_a_lead(edition, encoding):
+    from creeperman.d140 import directory_feed as feed, source_tree
+
+    raw = (DIGEST.replace("日版", "日"+edition) + DIGEST.splitlines()[2]
+           + '<a href="../article/2000/0229/guide.htm">関連リンク集</a>').encode(encoding)
+    guide, row = feed.candidates("watchnews200002", raw)
+    assert guide["rank"] > row["rank"]
+    assert row == dict(url="https://internet.watch.impress.co.jp/www/digest/backno/0002/29.htm",
+                       rank=1, year=2000, index=watch.PAGES["watchnews200002"],
+                       index_sha256=hashlib.sha256(raw).hexdigest(), href="../digest/backno/0002/29.htm",
+                       position=[3, 8], title="ダイジェストニュース 2月29日"+edition)
+    assert watch.issue(row["url"]) == date(2000, 2, 29)
+    assert watch.daily_issue(row["url"]) is None
+    assert watch.issue(row["url"].replace("0002", "0102")) is None
+    assert feed._family("watchnews200002") == "impress"
+    leaf = source_tree.classify(dict(source_url=row["url"], provider="impress", origin_family="impress",
+                                     format="html", contract="directory-impress-v1"))
+    assert leaf.role == "reference" and leaf.series == "internet-watch" and leaf.year is None
+    special = """<title>特集バックナンバー</title><a name="2000"></a>
+    【2月29日】<a href="../digest/backno/0002/29.htm">リンク集</a>"""
+    assert not feed.candidates("watchspecial", special.encode())
+
+
+@pytest.mark.parametrize("a,b", [
+    ("■2月29日", "■2月28日"), ("■2月29日", ""), ("ニュース 2月29日", "ニュース 2月28日"),
+    ("ダイジェストニュース", "リンク集"), ("日版", "日速報"), ("0002", "0003"), ("0002", "9902"),
+    ("29.htm", "28.htm"), ("29.htm", "29.htm?x"), ("29.htm", "29.htm#x"),
+    ("../digest", "//foreign.example/www/digest"), ("../digest", "../link/../digest"),
+    ("<a href", "<a hidden href"), ("<a href", '<a href="bad" href'),
+    ("</a>", ""), ("日版", "日版<a></a>"),
+    ("<title>", '<base href="https://foreign.example/"><title>'),
+])
+def test_digest_rejects_missing_or_conflicting_witnesses(a, b):
+    assert not watch.candidates("watchnews200002", DIGEST.replace(a, b).encode())
 
 
 def test_early_column_and_pick_dates_are_literal():

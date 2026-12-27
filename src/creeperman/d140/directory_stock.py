@@ -104,9 +104,17 @@ def remaining(frontier, db, now, provider):
                  for i, key in enumerate(("requests", "bytes"), 1))
 
 
+def effective_remaining(hub, db, now, name):
+    local, size = remaining(hub, db, now, name)
+    hint = db.execute("""SELECT remaining FROM provider_allowance WHERE provider=?
+        AND (reset_at>? OR (reset_at IS NULL AND updated>=?))""",
+        (name, now, now-hub.discovery["online_s"])).fetchone()
+    return (min(local, hint[0]) if hint else local), size
+
+
 def protects_download(frontier, db, now, provider, requests, size):
     """Avoid consuming the last viable original's quota on a new catalog lookup."""
-    count, volume = remaining(frontier, db, now, provider)
+    count, volume = effective_remaining(frontier, db, now, provider)
     return bool(db.execute("""SELECT 1 FROM tasks WHERE provider=? AND state='READY' AND not_before<=?
         AND requests_max>0 AND requests_max<=? AND bytes_max<=?
         AND (requests_max>? OR bytes_max>?) LIMIT 1""",

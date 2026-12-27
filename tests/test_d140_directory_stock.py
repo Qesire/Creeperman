@@ -172,3 +172,17 @@ def test_measured_parallelism_preserves_runway_when_wave_exceeds_sample():
     for stale in (dict(sample, interval_s=3), dict(sample, network_p90_s=0), dict(sample, index_p90_s=0)):
         assert stock.runway(stale, 24, 24, True) == stale
     assert stock.runway(sample, 1, 24, True) == sample
+
+
+@pytest.mark.parametrize("reset", [True, False])
+def test_remote_counter_protects_the_last_fundable_original(tmp_path, reset):
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    now = hub.clock()
+    with database(hub.path, write=True) as db:
+        hub.register(db, feed.prepare(hub, "education", "education", feed.candidates("education", EDUCATION)[0]))
+        db.execute("INSERT INTO provider_allowance VALUES('education',3,?,?)", (now+30 if reset else None, now))
+        assert stock.protects_download(hub, db, now, "education", 2, 1000)
+        assert not stock.protects_download(hub, db, now+31+hub.discovery["online_s"], "education", 2, 1000)
+        db.execute("UPDATE provider_allowance SET remaining=2")
+        assert not stock.protects_download(hub, db, now, "education", 2, 1000)

@@ -19,13 +19,16 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
 from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
+from . import reference_guides, tidbits_archive
 from . import crln_archive, debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
 from .acquire import Acquisition, PeerBackoff, Stop, open_source
 from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
 from .lsm_directory import ARCHIVE
 
+_GUIDES = {**reference_guides.ROOTS, "tidbits": tidbits_archive.ROOT}
 INDEXES = {
+    **_GUIDES,
     **historical.ROOTS,
     **education_catalog.INDEXES,
     **issue_catalogs.CATALOGS,
@@ -60,6 +63,8 @@ PAGES = {k for mod in _ARCHIVES for k in mod.PAGES} | {"edusitearchive", "watchd
 
 def index_hops(key, *, forecast=False):
     """Separate the estimated cold path from the minimum fundable chain."""
+    if key in _GUIDES:
+        return 2 if key == "tidbits" else reference_guides.HOPS[key]
     if key == "crln":
         # The recorded archive first reached a target issue on page six.
         # Predict those five extra Next hops, but never reserve their cost,
@@ -85,6 +90,9 @@ def index_url(hub, key):
 
 
 def _family(page):
+    family = page.partition("-")[0]
+    if family in _GUIDES:
+        return family
     if page.startswith("crln-"):
         return "crln"
     if page.startswith("learned-"):
@@ -127,6 +135,22 @@ class Index(Owner):
                          limits=hub.limits, opener=opener, clock=hub.clock, agent=agent)
         self.snapshot = self.state/"index.json"
         self.review = self.state/"review.json"
+        self.last_failure = None
+        self._robots_retry = 0
+
+    def _retry(self, phase, reason, cost, indicated):
+        # A failing rules endpoint must not consume a connection every
+        # fallback interval while the owner is looking for other suppliers.
+        # Use the ordinary service floor on first failure. An explicit server
+        # signal or a successful rules lookup ends the local failure streak.
+        wait = cost.get("retry_after_s", 0)
+        if phase == "robots" and reason in ("service_backoff_503", "service_backoff_429") and not indicated:
+            period = self.control.providers[self.provider]["window_seconds"]
+            self._robots_retry = max(wait, min(period, 2*self._robots_retry))
+            cost["retry_after_s"] = self._robots_retry
+            return self._robots_retry
+        self._robots_retry = 0
+        return wait
 
     def _verified(self, item):
         require(all(isinstance(item.get(k), str) for k in ("content", "attempt_id", "url")),
@@ -219,8 +243,12 @@ class Index(Owner):
                 publication = dict(url=self.url, attempt_id=grant["attempt_id"],
                                    content=base64.b64encode(body).decode("ascii"))
                 reason = "directory_index_received"
+                self.last_failure = None
+                self._robots_retry = 0
             except Stop as exc:
                 reason = self.wait_reason = exc.reason
+                if not isinstance(exc, PeerBackoff):
+                    self.last_failure = dict(phase=getattr(tx, "phase", "index"), reason=reason)
                 if exc.outcome == "blocked":
                     publication = dict(url=self.url, attempt_id=grant["attempt_id"], blocked=reason)
                 if isinstance(exc, PeerBackoff):
@@ -228,7 +256,9 @@ class Index(Owner):
                     if self.wait:
                         self.wait_reason = "cooldown"
                 else:
-                    self.wait = max(30, cost.get("retry_after_s", 0))
+                    delay = self._retry(self.last_failure["phase"], reason, cost,
+                                        getattr(tx, "retry_indicated", False))
+                    self.wait = delay if delay else 30
             cost["elapsed_ms"] = round((time.monotonic()-started)*1000)
             self._record(grant, cost, reason, phase="REPORT", response=body, publication=publication)
             self.recover(publish=self._publish)
@@ -384,7 +414,7 @@ def candidates(key, body, *, next_pages=None, include_collections=True):
                 continue
             year = 1999
         else:
-            day = watch_periods.issue(url)
+            day = watch_periods.issue(url, include_digest=False)
             if not day or watch_periods.daily_issue(url):
                 continue
             year = day.year
@@ -406,6 +436,9 @@ def candidates(key, body, *, next_pages=None, include_collections=True):
     if include_collections and page_key in issue_catalogs.ISSUES:
         for lead in dlib_features.candidates(page_key, body):
             found.setdefault(lead["url"], lead)
+    if include_collections and page_key == "webby00":
+        if lead := issue_catalogs.webby_nominees(text, index_hash):
+            found.setdefault(lead["url"], lead)
     return sorted(found.values(), key=lambda item: -item["rank"])
 
 
@@ -417,7 +450,7 @@ def prepare(hub, key, provider, item, history=None):
     source = dict(source_id=key+"-"+fingerprint(url)[:24], source_url=url,
                   origin_family=key, source_role="original", source_semantics=semantics,
                   format="text" if key == "lsm" else "html")
-    if key in ("lsm", "ncsa", "adminet", "lwn"):
+    if key in ("lsm", "ncsa", "adminet", "lwn", "djsmap"):
         source["charset"] = "iso-8859-1"
     elif key == "arsvi":
         source["charset"] = "cp932"
@@ -441,7 +474,8 @@ def registered_roots(hub):
 
 
 def _page_group(roots, key):
-    return "crln" if key == "crln" or key.startswith("crln-") else roots.get(key)
+    family = key.partition("-")[0]
+    return family if family == "crln" or family in _GUIDES else roots.get(key)
 
 
 class Feed:
@@ -484,6 +518,7 @@ class Feed:
         self.exclude = set(exclude)
         self.pending, self.next_check, self.futures = {}, {}, {}
         self.problems = {}
+        self._replays = set()
         self.cooldowns = {}
         self.hub, self.agent, self.opener = hub, agent, opener
         self.growth, self.revision, self.profile_error = growth, None, None
@@ -618,6 +653,26 @@ class Feed:
         self.journal_pages.update(fresh)
         return links, list(fresh)
 
+    def _guide(self, name, index, body):
+        if name == "tidbits":
+            children, links = tidbits_archive.parse(index.url, body)
+        else:
+            children, links = reference_guides.parse(name, index.url, body)
+        require(children or links, "index contains no recognized entries")
+        fresh = {}
+        for url in children:
+            require(urlsplit(url).hostname == urlsplit(_GUIDES[name]).hostname, "cross-site guide index")
+            key = name if url == _GUIDES[name] else name + "-" + fingerprint(url)
+            if key not in self.indexes:
+                fresh[key] = url
+        if fresh:
+            if not hasattr(self.hub, "_learned_indexes"):
+                self.hub._learned_indexes = {}
+            self.hub._learned_indexes.update(fresh)
+        if links:
+            self.page_sizes[name] = len(links)
+        return links, list(fresh)
+
     def _page_room(self, key, demand, peers):
         """Subtract unqueued work and estimated arrivals from the measured deficit."""
         root = _page_group(self.learned_roots, key)
@@ -639,8 +694,12 @@ class Feed:
             if key not in self.futures:
                 peers = [k for k in self.futures if self.indexes[k].provider == index.provider]
                 cached = any(p.exists() for p in (index.journal, index.snapshot, index.review))
-                replay = (_page_group(self.learned_roots, key) is not None and index.snapshot.is_file()
-                          and not index.journal.exists() and not index.review.exists())
+                replay = index.snapshot.is_file() and not index.journal.exists() and not index.review.exists()
+                # Interleave verification of paid calendars with fresh searches.
+                # Do not queue the entire archive ahead of the next provider.
+                if replay and not self._replay_slots:
+                    self._replaying = True
+                    return "reading", 0
                 if not replay and peers and (cached or _page_group(self.learned_roots, key) not in self.page_sizes):
                     return "reading", 0
                 if self.acquire and not cached:
@@ -658,11 +717,16 @@ class Feed:
                 # disappears after the stat, this turn cannot spend a grant.
                 if replay:
                     self._replaying = True
+                    self._replays.add(key)
+                    self._replay_slots -= 1
                 self.futures[key] = pool.submit(index.read, acquire=self.acquire and not replay)
             if not self.futures[key].done():
-                if _page_group(self.learned_roots, key) is not None and index.snapshot.is_file():
+                if index.snapshot.is_file():
                     self._replaying = True
                 return "reading", 0
+            if key in self._replays:
+                self._replays.remove(key)
+                self._replay_slots += 1
             body = self.futures.pop(key).result()
             if not body:
                 reason = getattr(index, "wait_reason", "missing_index")
@@ -678,6 +742,8 @@ class Feed:
             next_pages, neighbors = set(), []
             if key in self.journal_pages:
                 links, neighbors = self._journal(index, body)
+            elif _family(key) in _GUIDES:
+                links, neighbors = self._guide(_family(key), index, body)
             elif key in self.witnesses:
                 from . import dated_archive, linuxfr_archive
                 origin = self.learned_roots[key]
@@ -697,13 +763,13 @@ class Feed:
                     links = dated_archive.candidates(index.url, body)
             else:
                 links = candidates(key, body, next_pages=next_pages, include_collections=self.include_collections)
-            require(links or neighbors or (next_pages and key in CATALOGS)
+            require(links or neighbors or _family(key) in _GUIDES or (next_pages and key in CATALOGS)
                     or key in self.journal_pages or key in w3_news.ROOTS or key in w3_news.PAGES,
                     "index contains no recognized entries")
             for follow in [*sorted(next_pages), *neighbors]:
                 self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
                                              agent=index.agent, opener=index.opener)
-                if _page_group(self.learned_roots, follow) is not None and self.indexes[follow].snapshot.is_file():
+                if self.indexes[follow].snapshot.is_file():
                     self._replaying = True
             self.pending[key] = [r for r in reversed(links) if r["url"] not in self.exclude
                                  and (not self.prior_urls or fingerprint(r["url"]) not in self.prior_urls)]
@@ -739,6 +805,8 @@ class Feed:
     def tick(self, pool, *, visited=None):
         self._blocked = {}
         self._replaying = False
+        self._replays.intersection_update(self.futures)
+        self._replay_slots = max(0, self.hub.limits.connections - len(self._replays))
         self.inventory = {}
         forecast = {}
         if self.growth is not None and visited is None:
@@ -790,6 +858,8 @@ class Feed:
                 status[key] = "unavailable: " + type(exc).__name__
         for key in self.indexes.keys()-status.keys():
             status[key] = "reading"
+        failures = {k: i.last_failure for k, i in self.indexes.items() if i.last_failure}
         return dict(state="feeding" if any(status.values()) else "exhausted",
+                    **({"index_failures": failures} if failures else {}),
                     pending=status, created=added, inventory=self.inventory,
                     **({"replaying": True} if self._replaying else {}), **({"forecast": forecast} if forecast else {}))

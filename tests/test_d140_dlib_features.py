@@ -12,6 +12,8 @@ PROFILE = f'<a href="fife/03fife.html">{TYPE}</a>'
 APRIL = '<title>D-Lib Magazine (April 1999)</title>'
 FEATURE = '<a href="04image.html">featured collection</a>'
 BASE = 'https://www.dlib.org/dlib/'
+BRIEF = ('<img src="images/inbrief-label00.gif" alt="IN BRIEF"><br>'
+         '<strong><a href="10inbrief.html#BEACH">The Digital Performance Archive</a></strong>')
 
 
 def test_exact_source_binding_and_column_label_before_named_references():
@@ -80,6 +82,46 @@ def test_feed_keeps_the_pointers_identity_and_uses_a_separate_undated_reference_
                 provider="registered", format="html")
     leaf = source_tree.classify(task)
     assert leaf.series == "dlib-collections" and leaf.role == "reference" and leaf.year is None
+
+
+def test_in_brief_dispatches_one_document_with_the_lead_subsection_witness():
+    pytest.importorskip("zstandard")
+    from creeperman.d140 import directory_feed
+
+    header = '<title>D-Lib Magazine (October 2000)</title>'
+    raw = (header+'\n'+BRIEF+'<strong><a href="10inbrief.html#OTHER">A second report</a></strong>').encode()
+    lead, = directory_feed.candidates("dlib0010", raw)
+    assert lead == dict(origin_family="dlibfeature", key="dlib0010", index=issue_catalogs.PAGES["dlib0010"],
+                        index_sha256=hashlib.sha256(raw).hexdigest(), title="The Digital Performance Archive",
+                        position=[2, BRIEF.index("<a ")], href="10inbrief.html#BEACH",
+                        url=BASE+"october00/10inbrief.html", rank=1, edition="2000-10",
+                        period="October 2000", years=[2000])
+    assert not features.issue(lead["url"]+"#BEACH")
+    assert not dlib_directory.entries(lead["url"], raw)
+    assert not directory_feed.candidates("dlib0010", raw, include_collections=False)
+    plain, = features.candidates("dlib0010", raw.replace(b"#BEACH", b""))
+    assert plain["url"] == lead["url"]
+
+
+def test_old_in_brief_layout_requires_the_editorial_banner_not_the_navigation_icon():
+    raw = (b'<title>D-Lib Magazine (March 2000)</title>'
+           b'<a href="03inbrief.html"><img src="images/nav-in-brief.gif" alt="In Brief"></a>'
+           b'<img src="images/in-brief-short.gif" alt="In Brief"><tr><td><p>'
+           b'<a href="03inbrief.html#KITCHEN"><b>New Millennium, New SOSIG</b></a>')
+    lead, = features.candidates("dlib0003", raw)
+    assert lead["href"] == "03inbrief.html#KITCHEN" and lead["url"] == BASE+"march00/03inbrief.html"
+    assert not features.candidates("dlib0003", raw.replace(b"in-brief-short.gif", b"nav-in-brief.gif"))
+
+
+@pytest.mark.parametrize("a,b", [
+    ("10inbrief", "09inbrief"), ("10inbrief", "//other.example/10inbrief"),
+    ("10inbrief", "../october00/10inbrief"), ("#BEACH", "#OTHER#BEACH"), ("#BEACH", "?x"),
+    ("#BEACH", "#"), ("IN BRIEF", "NAV"), ("<strong>", "<strong hidden>"),
+    ("<a ", '<a href="other" '), ("</a>", ""), ("The Digital Performance Archive", ""),
+])
+def test_in_brief_rejects_ambiguous_or_nonlocal_links(a, b):
+    raw = '<title>D-Lib Magazine (October 2000)</title>'+BRIEF.replace(a, b)
+    assert not features.candidates("dlib0010", raw.encode())
 
 
 @pytest.mark.parametrize("bad", [

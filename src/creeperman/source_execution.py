@@ -190,11 +190,21 @@ def _reuse_original(path, expected, proof):
     return dict(expected), fingerprint, magic == b"\x1f\x8b"
 
 
+def _resolved_link(base, raw):
+    # urljoin parses the authority before safe_url can validate it. A
+    # malformed address in prose must not discard the surrounding document.
+    try:
+        resolved = urljoin(base, raw)
+    except ValueError:
+        return None
+    return safe_url(resolved)
+
+
 def _link(raw, source_url, context, position, **detail):
     if not raw or raw.startswith(("#", "mailto:", "javascript:")):
         return None
     doi = normalize_doi(raw)
-    url = "https://doi.org/" + doi if doi else safe_url(urljoin(source_url, raw))
+    url = "https://doi.org/" + doi if doi else _resolved_link(source_url, raw)
     if not url:
         return None
     return {"url": url, "raw_url": raw, "context": context,
@@ -275,7 +285,7 @@ def _html(stream, task, report, *, text_observer=None):
             yield "observation", row
         source_url = task["source_url"]
         if links.base_href:
-            source_url = safe_url(urljoin(source_url, links.base_href)) or source_url
+            source_url = _resolved_link(source_url, links.base_href) or source_url
         for raw, anchor, position in links.links:
             headings, item, region, rel = links.structure.get(tuple(position), ([], None, "", ""))
             row = _link(raw, source_url, anchor, position,

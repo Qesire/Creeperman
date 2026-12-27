@@ -182,6 +182,15 @@ def classify(task):
         if contract == "directory-"+name+"-v1" and historical_indexes.route(name, identity):
             _, _, rank, role, series, area = historical_indexes.ROUTES[name]
             return Leaf(rank, provider, role, series, name, area, year, _part(name))
+        if name == "djsmap" and contract.endswith("-v1"):
+            from . import djs_directory
+            if djs_directory.issue(identity):
+                return Leaf("A5", provider, "directory", "djs-mapping", "hotlinks", "us", year, _part(identity))
+        if contract.endswith("-v1"):
+            from . import reference_guides
+            if entry := reference_guides.category(name, identity):
+                category, area = entry
+                return Leaf("R", provider, "reference", name, category, area, year, _part(identity))
     if contract == "directory-datedarchive-v1" and fmt == "html":
         return Leaf("R", provider, "reference", "dated-archive", "newsletter", "global", year, _part(identity))
     if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
@@ -219,12 +228,18 @@ def classify(task):
         from . import edu_sites
         if article := edu_sites.issue(identity):
             return Leaf("A5", provider, "directory", "education-world", "guides", "us", year, _part(article))
+    if contract == "directory-webbynominees-v1" and fmt == "html":
+        from . import issue_catalogs
+        if identity == issue_catalogs.WEBBY_NOMINEES:
+            return Leaf("R", provider, "reference", "webby-awards", "nominees", "us", year, _part(identity))
     if contract == "directory-dlibfeature-v1" and fmt == "html":
         from . import dlib_features
         if edition := dlib_features.issue(identity):
             return Leaf("R", provider, "reference", "dlib-collections", "feature", "us", year, _part(edition))
     if contract == "directory-watchday-v1" and fmt == "html" and (day := watch_periods.daily_issue(identity)):
         return Leaf("A5", provider, "directory", "internet-watch", "daily", "jp", year, _part(day.isoformat()))
+    if contract == "directory-impress-v1" and fmt == "html" and (day := watch_periods.digest_issue(identity)):
+        return Leaf("R", provider, "reference", "internet-watch", "digest", "jp", year, _part(day.isoformat()))
     if (contract == "directory-impress-v1" and fmt == "html" and watch_periods.issue(identity)
             and not watch_periods.daily_issue(identity)):
         return Leaf("A5", provider, "directory", "internet-watch", "features", "jp", year, _part("kikaku"))

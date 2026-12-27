@@ -155,6 +155,37 @@ def test_current_html_never_uses_paper_year_or_year_mentions():
     assert manifest["source_document_id"] == "fixture-document"
 
 
+@pytest.mark.parametrize("fmt", ["html", "text"])
+def test_obscured_ftp_example_cannot_discard_other_document_references(fmt):
+    # A publisher masks an address in an FTP tutorial with a nonbreaking
+    # space. The scanned URL then ends halfway through a bracketed label.
+    address = "ftp://username:[email\xa0protected]/docs"
+    body = (f"<p>&lt;{address}&gt;</p>" if fmt == "html" else f"<{address}>")
+    _, rows = parse((body+"\nhttps://ok.example.org/report").encode(), fmt)
+    assert [r["record"]["url"] for r in rows if r["record_type"] == "source_link"] == [
+        "https://ok.example.org/report"]
+    observed, = [r["record"] for r in rows if r["record_type"] == "observation"]
+    assert observed["hostname"] == "ok.example.org" and observed["year_evidence_for_target"] is False
+
+
+@pytest.mark.parametrize("bad", [
+    '<a href="https://[invalid">broken authority</a>',
+    '<a href="//bad／host.example">invalid normalized authority</a>',
+    '<a href="https://user:pass@bad.example/">credentials</a>',
+    '<base href="https://[invalid">',
+])
+def test_invalid_html_link_or_base_preserves_valid_relative_links(bad):
+    _, rows = parse((bad+'<a href="good">Good</a>').encode(), "html")
+    assert [r["record"]["url"] for r in rows if r["record_type"] == "source_link"] == [
+        "https://source.example.org/good"]
+
+
+def test_invalid_tei_target_does_not_suppress_next_target_or_valid_ipv6():
+    _, rows = parse(b'<TEI><ref target="https://[oops https://[2001:db8::1]/ok">Test</ref></TEI>', "tei")
+    assert [r["record"]["url"] for r in rows if r["record_type"] == "source_link"] == [
+        "https://[2001:db8::1]/ok"]
+
+
 def test_observation_keeps_original_page_binding_separate_from_aggregate_input():
     record = {"hostname": "www.example.org", "original_url": "http://www.example.org/",
               "observed_year": 1998, "source_sha256": "1" * 64,

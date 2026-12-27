@@ -1,5 +1,5 @@
 """Forecast inventory and funding using the same queue as a real publisher."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import json
 from pathlib import Path
 
@@ -95,6 +95,91 @@ def test_live_consumption_with_slow_index_activates_peers(tmp_path):
     result = forecast.select(owner)
     assert result["demand"] > result["covered"] > 0
     assert result["index_p90_s"] == 30 and result["activated"] == ["lwn", "ariadne"]
+
+
+@pytest.mark.parametrize("stop", ["empty", "cooldown", "remote"])
+def test_last_wave_is_not_fresh_supply(tmp_path, stop):
+    hub, owner = hot(tmp_path)
+    now = hub.clock()
+    with database(hub.path, write=True) as db:
+        db.execute("""UPDATE tasks SET state='LEASED',lease_until=?
+            WHERE task_id IN (SELECT min(task_id) FROM tasks GROUP BY provider)""", (now+20,))
+        if stop == "empty":
+            db.execute("UPDATE tasks SET state='PRODUCED' WHERE state='READY'")
+        elif stop == "cooldown":
+            db.execute("UPDATE providers SET next_epoch=? WHERE provider='education'", (now+80,))
+        else:
+            db.execute("INSERT INTO provider_allowance VALUES('education',0,?,?)", (now+90, now))
+    result = forecast.select(owner)
+    assert result["inflight"] == 2 and result["inflight_by_provider"] == {"education": 1, "birzeit": 1}
+    assert result["covered"] == result["viable"] == 0
+    assert result["activated"] == ["lwn", "ariadne"]
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_local_parsing_does_not_occupy_a_network_slot(tmp_path, reuse):
+    hub, owner = hot(tmp_path)
+    now = hub.clock()
+    with database(hub.path, write=True) as db:
+        task, = db.execute("SELECT task_id FROM tasks WHERE provider='education' LIMIT 1").fetchone()
+        db.execute("INSERT INTO attempts(attempt_id,task_id,issued,requests_max) VALUES('done',?,?,?)",
+                   (task, now-2, 0 if reuse else 3))
+        db.execute("UPDATE tasks SET state='LEASED',attempt_id='done',lease_until=? WHERE task_id=?",
+                   (now+60, task))
+        if not reuse:
+            db.execute("INSERT INTO network_finished VALUES('done',?,?)", (now-1, b'{}'))
+    result = forecast.select(owner)
+    assert result["inflight"] == 0 and result["cover_by_provider"]["education"] == 1
+    assert not result["activated"]
+
+
+@pytest.mark.parametrize("status", ["queued", "finished", "cooldown", "remote", "bytes"])
+def test_unproductive_search_cannot_mask_an_independent_shortage(tmp_path, status):
+    hub, owner = hot(tmp_path)
+    now = hub.clock()
+    future = owner.futures["education"] = Future()
+    if status == "finished":
+        future.set_result(None)
+    elif status != "queued":
+        future.set_running_or_notify_cancel()
+    with database(hub.path, write=True) as db:
+        db.execute("UPDATE tasks SET state='PRODUCED' WHERE provider='education'")
+        if status == "cooldown":
+            db.execute("UPDATE providers SET next_epoch=? WHERE provider='education'", (now+60,))
+        elif status == "remote":
+            db.execute("INSERT INTO provider_allowance VALUES('education',2,?,?)", (now+90, now))
+        elif status == "bytes":
+            hub.providers["education"]["bytes"] = 4*MIB - 1
+    result = forecast.select(owner)
+    assert not result["warming"] and result["viable"] == 1
+    assert result["activated"] == ["lwn"]
+
+
+def test_running_search_credit_expires_across_same_origin_calendars(tmp_path, monkeypatch):
+    hub, owner = hot(tmp_path)
+    now = hub.clock()
+    hub.clock = lambda: now
+    with database(hub.path, write=True) as db:
+        db.execute("UPDATE tasks SET state='PRODUCED'")
+    for key in ("education", "eduearly", "birzeit"):
+        owner.futures[key] = Future()
+        owner.futures[key].set_running_or_notify_cancel()
+    first = forecast.select(owner)
+    assert first["warming"] == ["birzeit", "education"] and not first["activated"]
+    # Another index on the same host must not restart the clock.
+    owner.futures.pop("education").set_result(None)
+    now += first["index_p90_s"] + .5
+    monkeypatch.setattr(feed.Index, "read", lambda self, acquire: PAGES[self.key])
+    with ThreadPoolExecutor(2) as pool:
+        result = owner.tick(pool)["forecast"]
+        assert not result["warming"] and result["activated"] == ["lwn", "ariadne"]
+        for key in result["activated"]:
+            if key in owner.futures:
+                owner.futures[key].result(timeout=5)
+        owner.tick(pool)
+    with database(hub.path) as db:
+        assert {r[0] for r in db.execute("SELECT provider FROM tasks WHERE state='READY'")} == {"lwn", "ariadne"}
+    assert owner.futures["eduearly"].running() and owner.futures["birzeit"].running()
 
 
 def test_paid_snapshot_recovered_and_unavailable_standby_skipped(tmp_path):

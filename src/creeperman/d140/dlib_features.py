@@ -1,4 +1,4 @@
-"""Discover D-Lib's featured collections and named resource profiles.
+"""Discover D-Lib's featured collections, resource profiles and In Brief columns.
 
 The issuing month describes the magazine. These links are discovery leads
 only: neither their titles nor eventual references date a target website.
@@ -6,12 +6,12 @@ only: neither their titles nor eventual references date a target website.
 from __future__ import annotations
 
 import hashlib
+import re
 from urllib.parse import urljoin
 
 from .common import require
 from .historical_indexes import check_index
-from .issue_catalogs import DLIB, ISSUES, PAGES
-from .publisher_directories import _Page
+from .issue_catalogs import DLIB, ISSUES, PAGES, IssueContents
 
 FAMILY = "dlibfeature"
 
@@ -39,22 +39,9 @@ _PROFILES = {
        f"Networked Digital Library of Theses and Dissertations: Bridging the Gaps for Global Access - Part {part}"
        for part in (1, 2)},
 }
-_ISSUE_KEYS = {urljoin(PAGES[key], href): key for key, href in (*_FEATURES.items(), *_PROFILES)}
-
-
-class _Contents(_Page):
-    def __init__(self, body):
-        self.closed = set()
-        super().__init__(body)
-
-    def handle_endtag(self, tag):
-        # The shared parser recovers unclosed tags at EOF. An unfinished
-        # or nested anchor cannot witness an editorial label.
-        if tag == "a":
-            anchors = [item for name, item in self.stack if name == "a"]
-            if len(anchors) == 1 and anchors[0]:
-                self.closed.add(anchors[0].start)
-        super().handle_endtag(tag)
+_BRIEFS = {key: f"{number:02d}inbrief.html" for key, (family, number, _) in ISSUES.items()
+           if family in ("dlib00", "dlib01") or family == "dlib99" and number in (9, 11, 12)}
+_ISSUE_KEYS = {urljoin(PAGES[key], href): key for key, href in (*_FEATURES.items(), *_PROFILES, *_BRIEFS.items())}
 
 
 def issue(url):
@@ -65,6 +52,25 @@ def issue(url):
         return f"{DLIB[family]}-{number:02d}"
 
 
+def _brief_start(page, key):
+    """Locate the lead story under the issue's column banner, not its navigation icon."""
+    if key not in _BRIEFS:
+        return None
+    family, number, _ = ISSUES[key]
+    if (DLIB[family], number) < (2000, 9):
+        banner, layout = "images/in-brief-short.gif", ["tr", "td", "p", "a"]
+    else:
+        banner, layout = "images/inbrief-label00.gif", ["br", "strong", "a"]
+    marks = [tag for tag in page.find("img") if tag.attrs.get("src") == banner
+             and (tag.attrs.get("alt") or "").casefold() == "in brief"]
+    if len(marks) == 1:
+        start = marks[0].end
+        block = page.tags[start:start+len(layout)]
+        if [tag.tag for tag in block] == layout:
+            return block[-1].start
+    return None
+
+
 def candidates(key, body):
     require(key in ISSUES and isinstance(body, bytes), "expected D-Lib monthly contents bytes")
     try:
@@ -72,7 +78,7 @@ def candidates(key, body):
     except UnicodeDecodeError:
         text = body.decode("latin1")
     check_index(key, text)
-    page = _Contents(text.encode())
+    page = IssueContents(text.encode())
     family, _, month = ISSUES[key]
     year = DLIB[family]
     period = f"{month} {year}"
@@ -86,6 +92,7 @@ def candidates(key, body):
         return []
     digest = hashlib.sha256(body).hexdigest()
     found = {}
+    brief = _brief_start(page, key)
     for anchor in page.find("a"):
         href = anchor.attrs.get("href")
         title = page.text(anchor)
@@ -95,9 +102,14 @@ def candidates(key, body):
             rank = 3
         elif title == _PROFILES.get((key, href)):
             rank = 2
+        elif (anchor.start == brief and href.partition("#")[0] == _BRIEFS[key]
+              and ("#" not in href or re.fullmatch(r"[A-Z][A-Z0-9]*", href.partition("#")[2]))):
+            # One original contains multiple reports. Retain the exact
+            # subsection witness while dispatching only the parent document.
+            rank = 1
         else:
             continue
-        url = urljoin(PAGES[key], href)
+        url = urljoin(PAGES[key], href.partition("#")[0])
         if url not in found:
             found[url] = dict(origin_family=FAMILY, key=key, index=PAGES[key], index_sha256=digest,
                               position=list(anchor.pos), href=href, title=title, url=url, rank=rank,

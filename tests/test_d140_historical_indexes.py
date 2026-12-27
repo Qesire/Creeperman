@@ -9,7 +9,7 @@ pytest.importorskip("zstandard")
 
 from creeperman import source_execution
 from creeperman.d140 import directory_feed as feed, historical_indexes as hi, historical_review as review
-from creeperman.d140 import material_routes, potential, source_tree
+from creeperman.d140 import issue_catalogs, material_routes, potential, source_tree
 from creeperman.d140.common import MIB, database
 from creeperman.d140.frontier import Frontier
 from creeperman.d140.outbox import Outbox
@@ -74,6 +74,41 @@ def test_routes_can_be_ranked_without_assigning_year(key):
         assert material_routes.identify(dict(url=row["index"]))[0] == "metadata_only"
     if key == "labour":
         assert row["years"] == [1996, 1997]
+
+
+NOMINEES = (
+    b'<title>2000 | The Webby Awards</title>\n'
+    b'<li><a href="https://www.webbyawards.com/press/press-releases/'
+    b'the-webby-awards-2000-reveal-nominees-for-the-best-web-sites-of-the-year/" class="load-inline">'
+    b'The Webby Awards 2000 Reveal Nominees for the Best Web Sites of the Year</a></li>'
+)
+
+
+def test_nomination_lead_cannot_borrow_the_winner_review_or_an_annual_fact():
+    raw = PAGES["webby00"]+NOMINEES
+    winner, lead = feed.candidates("webby00", raw)
+    assert [winner] == feed.candidates("webby00", raw, include_collections=False)
+    assert lead["url"] == lead["href"] == issue_catalogs.WEBBY_NOMINEES
+    assert lead["origin_family"] == "webbynominees" and lead["years"] == [2000]
+    assert lead["index_sha256"] == hashlib.sha256(raw).hexdigest() and lead["position"] == [2, 4]
+    assert lead["index"] == feed.INDEXES["webby00"] and lead["rank"] < winner["rank"]
+    assert not hi.route("webby00", lead["url"]) and not review.identify(lead["url"])
+    leaf = source_tree.classify(dict(contract="directory-webbynominees-v1", format="html",
+                                     source_url=lead["url"], provider="webby", origin_family=lead["origin_family"]))
+    assert leaf.series == "webby-awards" and leaf.role == "reference" and leaf.year is None
+    assert not any(r.get("origin_family") for r in feed.candidates("webby98", PAGES["webby98"]+NOMINEES))
+
+
+@pytest.mark.parametrize("before,after", [
+    (b"2000 |", b"2001 |"), (b"-2000-reveal", b"-1998-reveal"), (b"Reveal Nominees", b"Reveal Winners"),
+    (b"-year/", b"-year/#anchor"), (b"year/\"", b"year/?query\""), (b"<li>", b"<li hidden>"),
+    (b"<a ", b'<a href="wrong" '), (b"</a>", b""), (b"www.webbyawards.com", b"other.example"),
+    (b"<li>", b'<option value="other" selected>2000</option><li>'),
+])
+def test_webby_rejects_unbound_or_ambiguous_nomination_lists(before, after):
+    assert before in NOMINEES
+    winner, = feed.candidates("webby00", PAGES["webby00"]+NOMINEES.replace(before, after))
+    assert hi.route("webby00", winner["url"])
 
 
 def test_adminet_requires_same_row_year_month_and_exact_public_route():

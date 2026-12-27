@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 import re
 
 from .common import require
+from .publisher_directories import _Page
 
 WEBBY = {
     "webby98": (1998, "1998-webby-awards-unveil-winners", "1998 Webby Awards Unveil Winners"),
@@ -13,6 +14,10 @@ WEBBY = {
 }
 DLIB = {"dlib98": 1998, "dlib99": 1999, "dlib00": 2000, "dlib01": 2001}
 PRESS = "https://www.webbyawards.com/press/press-releases/"
+# A nomination list is a separate discovery lead. Never add it to WEBBY,
+# which also defines the two approved winner-review originals.
+WEBBY_NOMINEES = PRESS+"the-webby-awards-2000-reveal-nominees-for-the-best-web-sites-of-the-year/"
+_NOMINEES_TITLE = "The Webby Awards 2000 Reveal Nominees for the Best Web Sites of the Year"
 ARCHIVE = "https://www.dlib.org/"
 CATALOGS = {"webby": PRESS, **{"dlibyear"+k[-2:]: ARCHIVE+f"back{y}.html" for k, y in DLIB.items()}}
 # Allowlist only. Each child requires an observed, same-edition catalog entry.
@@ -33,6 +38,42 @@ def original_pattern(family):
     paths = [PAGES[k][len(ARCHIVE)-1:].replace("contents.html", "clips.html")
              for k, (base, _, _) in ISSUES.items() if base == family]
     return "|".join(map(re.escape, paths))
+
+
+class IssueContents(_Page):
+    def __init__(self, body):
+        self.closed = set()
+        super().__init__(body)
+
+    def handle_endtag(self, tag):
+        # The shared parser recovers unclosed tags at EOF. An unfinished
+        # or nested anchor cannot witness an editorial label.
+        if tag == "a":
+            anchors = [item for name, item in self.stack if name == "a"]
+            if len(anchors) == 1 and anchors[0]:
+                self.closed.add(anchors[0].start)
+        super().handle_endtag(tag)
+
+
+def webby_nominees(text, index_hash):
+    """Bind the nomination release to the publisher's selected 2000 edition."""
+    page = IssueContents(text.encode())
+    selected = [(tag.attrs.get("value"), page.text(tag)) for tag in page.find("option")
+                if "selected" in tag.attrs]
+    if (page.title() != "2000 | The Webby Awards" or selected != [(PAGES["webby00"], "2000")]
+            or page.find("base")):
+        return None
+    for li in page.find("li"):
+        links = page.find("a", li)
+        if len(links) != 1:
+            continue
+        link = links[0]
+        if (link.start in page.closed and link.has("load-inline")
+                and link.attrs.get("href") == WEBBY_NOMINEES and page.text(link) == _NOMINEES_TITLE):
+            return dict(origin_family="webbynominees", index=PAGES["webby00"], index_sha256=index_hash,
+                        position=list(link.pos), href=link.attrs["href"], title=page.text(link),
+                        url=WEBBY_NOMINEES, rank=2, years=[2000])
+    return None
 
 
 class _Catalog(HTMLParser):

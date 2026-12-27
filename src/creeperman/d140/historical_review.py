@@ -12,6 +12,7 @@ from .. import source_review
 from . import historical_indexes as indexes, labour_directory, ncsa_directory, oxford_directory
 from . import adminet_directory, arsvi_directory, birzeit_directory, edu_sites, education_catalog, watch_periods, watch_review
 from . import botany_directory, dlib_directory, issue_catalogs, scout_subjects, webby_directory, webwatch_directory
+from . import djs_directory
 from .common import require
 
 PARSERS = {
@@ -22,6 +23,7 @@ PARSERS = {
     "edusites": edu_sites,
     "birzeit": birzeit_directory,
     "botany": botany_directory,
+    "djsmap": djs_directory,
     **{k: webby_directory for k in indexes.WEBBY},
     **{k: dlib_directory for k in indexes.DLIB},
     "ncsa": ncsa_directory,
@@ -38,6 +40,7 @@ ROUTES = {
     education_catalog.RECIPE: ("A5", "review", "monthly-editorial-site-review"),
     birzeit_directory.RECIPE: ("A5", "review", "birzeit-category-and-entry-date"),
     botany_directory.RECIPE: ("A5", "review", "daily-botanical-selection-and-issue"),
+    djs_directory.RECIPE: ("A5", "review", "djs-week-and-selected-website"),
     dlib_directory.RECIPE: ("A5", "review", "pointers-table-and-dated-masthead"),
     webby_directory.RECIPE: ("A5", "review", "award-list-and-visible-address"),
     oxford_directory.RECIPE: ("A5", "review", "cti-month-and-selected-website"),
@@ -57,6 +60,12 @@ def identify(url):
         parser = webby_directory if url.startswith(issue_catalogs.PRESS) else dlib_directory
         return "metadata_only", (parser.RECIPE,)
     for key, parser in PARSERS.items():
+        if key == "djsmap":
+            if url == parser.ROOT:
+                return "metadata_only", (parser.RECIPE,)
+            if parser.issue(url):
+                return "review_required", (parser.RECIPE,)
+            continue
         if key == "edusites":
             if url in edu_sites.PAGES.values() or url in edu_sites.CATALOGS.values():
                 return "metadata_only", (parser.RECIPE,)
@@ -93,7 +102,8 @@ def proposals(task, body, records):
     key, url = task["origin_family"], task["source_url"]
     require(key in PARSERS and task["contract"] == f"directory-{key}-v1"
             and task["format"] == "html" and
-            (PARSERS[key].issue(url) if key in ("education", "watchday", "edusites") else indexes.route(key, url)),
+            (PARSERS[key].issue(url) if key in ("education", "watchday", "edusites", "djsmap")
+             else indexes.route(key, url)),
             "wrong directory scope")
     require(isinstance(body, bytes) and task["input"] == {
         "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}, "unbound original")

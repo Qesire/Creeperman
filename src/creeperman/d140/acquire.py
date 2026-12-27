@@ -274,6 +274,7 @@ class Acquisition:
             self.group_clock.observe(rate=interval)
         if self.start_clock is not None and interval and url == self.url:
             self.start_clock.stop()
+        self.retry_indicated = delay is not None
         if delay is not None or status in (401, 403, 425, 429, 503):
             if self.start_clock is not None:
                 # Halt unstarted sibling sockets before this response is
@@ -541,7 +542,9 @@ class Acquisition:
             seen.add(url)
             if self.item_suffix and not urlsplit(url).path.endswith(self.item_suffix):
                 raise Stop("redirect_outside_grant", "blocked")
+            self.phase = "robots"
             self.authorize(url)
+            self.phase = "index" if self.lease.get("format") is None else "original"
             metadata = (self.memo and self.lease.get("format") == "periodical"
                         and url == self.url and not redirects and not exact and etag is None)
             if metadata:
