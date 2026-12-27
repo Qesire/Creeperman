@@ -115,3 +115,44 @@ def test_unbound_body_alone_never_creates_a_response(tmp_path, monkeypatch):
         assert db.execute("SELECT reason FROM discovery_attempts").fetchone()[0] == "interrupted"
         assert db.execute("SELECT count(*) FROM discovery_responses").fetchone()[0] == 0
     worker.close()
+
+
+@pytest.mark.parametrize("starts", [0, 7])
+def test_restart_keeps_dispatch_turn_but_denied_reservation_does_not_spend_it(tmp_path, monkeypatch, starts):
+    from creeperman.d140 import publisher_window as pw
+    from test_d140_publisher_discovery import body
+    from test_d140_publisher_efficiency import period, credits
+    from test_d140_publisher_feed import store
+
+    hub, worker, _, _, now = setup(tmp_path)
+    state, source = period(["快", "慢"])
+    for uri, raw in source.items():
+        if uri != d.HOME:
+            store(tmp_path, uri, raw)
+    prices = credits(state, lambda t, i: (10 if t == "快" else 1, 1000))
+    target = "慢" if starts == 7 else "快"
+    expected = next(t for t in state["pending"] if t["term"] == target)
+    latest = tmp_path/"print"/"latest.json"
+    save(latest, dict(at=now[0], until=now[0], host=pw.HOST, width=1, cost={},
+                      page_rotation=dict(starts=starts, cursor="")))
+    raw = body(2, [2], term=target, total=2, count=2)
+    feed = make(tmp_path, hub, responses(ROBOTS, (200, {}, raw)))
+
+    def advance():
+        return pw.advance(tmp_path, state, prices, agent=feed.agent, opener=feed.opener, clock=hub.clock,
+                          capacity=1, max_starts=1, owner=feed.owner)
+
+    before = latest.read_bytes()
+    assert advance()["state"] == "no_online_capacity" and latest.read_bytes() == before
+    assert worker.tick()["state"] == "waiting"
+    monkeypatch.setattr(feed.owner, "finish", disconnect)
+    with pytest.raises(ConnectionError, match="lost process"):
+        advance()
+    restored = make(tmp_path, hub, responses())
+    restored.owner.recover()
+    assert d._receipt(tmp_path, "print", expected["url"])[1] == raw
+    rotation = decode(latest.read_bytes())["page_rotation"]
+    assert rotation == dict(starts=(starts+1)%8, cursor=fingerprint(["zh", target]) if starts == 7 else "")
+    restored.owner.recover()
+    assert decode(latest.read_bytes())["page_rotation"] == rotation
+    worker.close()

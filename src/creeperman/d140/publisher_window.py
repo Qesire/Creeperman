@@ -376,9 +376,15 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
                 room = 1 if interval or not robots else window.width
                 while not pause and len(active) < room and sent < limit and clock() >= until:
                     t = dispatch.take(1 if interval else window.width)
-                    if owner is not None and not owner.reserve(t["url"]):
-                        return dict(state=owner.wait_reason, retry_after_s=owner.wait, pages=0,
-                                    requests=0, bytes=0)
+                    if owner is not None:
+                        if not owner.reserve(t["url"]):
+                            return dict(state=owner.wait_reason, retry_after_s=owner.wait, pages=0,
+                                        requests=0, bytes=0)
+                        # Commit the turn before the GET. Recovery can publish a
+                        # durable REPORT without ever re-entering this loop.
+                        # Keep all prior provider deadlines until completion.
+                        save(latest, dict(old, page_rotation=dispatch.rotation,
+                                          chapter_gap=dispatch.gap), replace=True)
                     job = pool.submit(_one, base, t, agent, dict(robots), interval, timeout, opener, clock, owner)
                     active[job] = t
                     sent += 1
