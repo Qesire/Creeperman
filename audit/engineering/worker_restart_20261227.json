@@ -1,0 +1,14 @@
+{
+  "acked": 116,
+  "attempts": 116,
+  "cleaned": 116,
+  "initial_slots": 2,
+  "interrupted_deposits": 2,
+  "net_eed": null,
+  "production": false,
+  "restart_slots": 1,
+  "resumed_reports": 2,
+  "selectors": 1954,
+  "source_requests": 0,
+  "tls_loopback": true
+}

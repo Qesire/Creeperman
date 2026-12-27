@@ -1,0 +1,561 @@
+{
+  "net_eed": null,
+  "network_requests": 0,
+  "production": false,
+  "snapshot": "2697883e86b051a7511eb7dac474684e6af19bdc536495c5b2b6f22e330f955d",
+  "trials": [
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "claims_per_rpc": {
+        "1": 116
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "issued_to_reported": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "peak_scheduler": {
+        "capacity": 1,
+        "parsers": 1,
+        "target": 1
+      },
+      "pool_pages_s": 41.779,
+      "pool_s": 2.7765,
+      "simulated_control_rtt_ms": 0,
+      "slot_pages": {
+        "0": 116
+      },
+      "slots": 1,
+      "through_cleanup_s": 2.9453
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "claims_per_rpc": {
+        "1": 117
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 2,
+        "starts_while_busy": 46
+      },
+      "issued_to_reported": {
+        "peak": 2,
+        "starts_while_busy": 70
+      },
+      "peak_scheduler": {
+        "capacity": 2,
+        "parsers": 2,
+        "target": 2
+      },
+      "pool_pages_s": 37.248,
+      "pool_s": 3.1142,
+      "simulated_control_rtt_ms": 0,
+      "slot_pages": {
+        "0": 58,
+        "1": 58
+      },
+      "slots": 2,
+      "through_cleanup_s": 3.2658
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 3,
+        "starts_while_busy": 34
+      },
+      "claims_per_rpc": {
+        "1": 89,
+        "2": 12,
+        "3": 2
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 4,
+        "starts_while_busy": 64
+      },
+      "issued_to_reported": {
+        "peak": 4,
+        "starts_while_busy": 111
+      },
+      "peak_scheduler": {
+        "capacity": 4,
+        "parsers": 4,
+        "target": 4
+      },
+      "pool_pages_s": 30.921,
+      "pool_s": 3.7515,
+      "simulated_control_rtt_ms": 0,
+      "slot_pages": {
+        "0": 29,
+        "1": 29,
+        "2": 30,
+        "3": 28
+      },
+      "slots": 4,
+      "through_cleanup_s": 3.9013
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 2,
+        "starts_while_busy": 8
+      },
+      "claims_per_rpc": {
+        "1": 111,
+        "2": 3
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 3,
+        "starts_while_busy": 57
+      },
+      "issued_to_reported": {
+        "peak": 3,
+        "starts_while_busy": 75
+      },
+      "peak_scheduler": {
+        "capacity": 147,
+        "parsers": 9,
+        "target": 9
+      },
+      "pool_pages_s": 36.715,
+      "pool_s": 3.1595,
+      "simulated_control_rtt_ms": 0,
+      "slot_pages": {
+        "0": 44,
+        "1": 40,
+        "2": 32
+      },
+      "slots": "auto",
+      "through_cleanup_s": 3.3034
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "claims_per_rpc": {
+        "1": 116
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "issued_to_reported": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "peak_scheduler": {
+        "capacity": 1,
+        "parsers": 1,
+        "target": 1
+      },
+      "pool_pages_s": 9.382,
+      "pool_s": 12.3635,
+      "simulated_control_rtt_ms": 40,
+      "slot_pages": {
+        "0": 116
+      },
+      "slots": 1,
+      "through_cleanup_s": 12.5395
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "claims_per_rpc": {
+        "1": 117
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "issued_to_reported": {
+        "peak": 2,
+        "starts_while_busy": 108
+      },
+      "peak_scheduler": {
+        "capacity": 2,
+        "parsers": 2,
+        "target": 2
+      },
+      "pool_pages_s": 15.978,
+      "pool_s": 7.2599,
+      "simulated_control_rtt_ms": 40,
+      "slot_pages": {
+        "0": 58,
+        "1": 58
+      },
+      "slots": 2,
+      "through_cleanup_s": 7.4881
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 3,
+        "starts_while_busy": 39
+      },
+      "claims_per_rpc": {
+        "1": 68,
+        "2": 24,
+        "3": 1
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 3,
+        "starts_while_busy": 49
+      },
+      "issued_to_reported": {
+        "peak": 4,
+        "starts_while_busy": 112
+      },
+      "peak_scheduler": {
+        "capacity": 4,
+        "parsers": 4,
+        "target": 4
+      },
+      "pool_pages_s": 22.823,
+      "pool_s": 5.0826,
+      "simulated_control_rtt_ms": 40,
+      "slot_pages": {
+        "0": 29,
+        "1": 30,
+        "2": 28,
+        "3": 29
+      },
+      "slots": 4,
+      "through_cleanup_s": 5.3781
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 2,
+        "starts_while_busy": 39
+      },
+      "claims_per_rpc": {
+        "1": 50,
+        "2": 35
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 3,
+        "starts_while_busy": 39
+      },
+      "issued_to_reported": {
+        "peak": 5,
+        "starts_while_busy": 114
+      },
+      "peak_scheduler": {
+        "capacity": 146,
+        "parsers": 9,
+        "target": 9
+      },
+      "pool_pages_s": 24.706,
+      "pool_s": 4.6951,
+      "simulated_control_rtt_ms": 40,
+      "slot_pages": {
+        "0": 25,
+        "1": 24,
+        "2": 22,
+        "3": 24,
+        "4": 21
+      },
+      "slots": "auto",
+      "through_cleanup_s": 5.0405
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 2,
+        "starts_while_busy": 38
+      },
+      "claims_per_rpc": {
+        "1": 53,
+        "2": 32,
+        "3": 1
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 3,
+        "starts_while_busy": 41
+      },
+      "issued_to_reported": {
+        "peak": 5,
+        "starts_while_busy": 113
+      },
+      "peak_scheduler": {
+        "capacity": 146,
+        "parsers": 9,
+        "target": 9
+      },
+      "pool_pages_s": 23.873,
+      "pool_s": 4.8591,
+      "simulated_control_rtt_ms": 40,
+      "slot_pages": {
+        "0": 25,
+        "1": 23,
+        "2": 23,
+        "3": 22,
+        "4": 23
+      },
+      "slots": "auto",
+      "through_cleanup_s": 5.2135
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 3,
+        "starts_while_busy": 62
+      },
+      "claims_per_rpc": {
+        "1": 93,
+        "2": 13
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 3,
+        "starts_while_busy": 28
+      },
+      "issued_to_reported": {
+        "peak": 4,
+        "starts_while_busy": 112
+      },
+      "peak_scheduler": {
+        "capacity": 4,
+        "parsers": 4,
+        "target": 4
+      },
+      "pool_pages_s": 24.158,
+      "pool_s": 4.8018,
+      "simulated_control_rtt_ms": 40,
+      "slot_pages": {
+        "0": 29,
+        "1": 31,
+        "2": 28,
+        "3": 28
+      },
+      "slots": 4,
+      "through_cleanup_s": 5.1051
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "claims_per_rpc": {
+        "1": 117
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "issued_to_reported": {
+        "peak": 2,
+        "starts_while_busy": 111
+      },
+      "peak_scheduler": {
+        "capacity": 2,
+        "parsers": 2,
+        "target": 2
+      },
+      "pool_pages_s": 15.656,
+      "pool_s": 7.4093,
+      "simulated_control_rtt_ms": 40,
+      "slot_pages": {
+        "0": 58,
+        "1": 58
+      },
+      "slots": 2,
+      "through_cleanup_s": 7.6356
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "claims_per_rpc": {
+        "1": 116
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "issued_to_reported": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "peak_scheduler": {
+        "capacity": 1,
+        "parsers": 1,
+        "target": 1
+      },
+      "pool_pages_s": 9.478,
+      "pool_s": 12.2393,
+      "simulated_control_rtt_ms": 40,
+      "slot_pages": {
+        "0": 116
+      },
+      "slots": 1,
+      "through_cleanup_s": 12.4227
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 2,
+        "starts_while_busy": 10
+      },
+      "claims_per_rpc": {
+        "1": 99,
+        "2": 9
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 3,
+        "starts_while_busy": 49
+      },
+      "issued_to_reported": {
+        "peak": 3,
+        "starts_while_busy": 91
+      },
+      "peak_scheduler": {
+        "capacity": 145,
+        "parsers": 9,
+        "target": 9
+      },
+      "pool_pages_s": 36.037,
+      "pool_s": 3.2189,
+      "simulated_control_rtt_ms": 0,
+      "slot_pages": {
+        "0": 40,
+        "1": 39,
+        "2": 37
+      },
+      "slots": "auto",
+      "through_cleanup_s": 3.3618
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 3,
+        "starts_while_busy": 30
+      },
+      "claims_per_rpc": {
+        "1": 79,
+        "2": 14,
+        "3": 4
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 4,
+        "starts_while_busy": 74
+      },
+      "issued_to_reported": {
+        "peak": 4,
+        "starts_while_busy": 110
+      },
+      "peak_scheduler": {
+        "capacity": 4,
+        "parsers": 4,
+        "target": 4
+      },
+      "pool_pages_s": 32.498,
+      "pool_s": 3.5695,
+      "simulated_control_rtt_ms": 0,
+      "slot_pages": {
+        "0": 29,
+        "1": 29,
+        "2": 29,
+        "3": 29
+      },
+      "slots": 4,
+      "through_cleanup_s": 3.705
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 2,
+        "starts_while_busy": 1
+      },
+      "claims_per_rpc": {
+        "1": 117
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 2,
+        "starts_while_busy": 23
+      },
+      "issued_to_reported": {
+        "peak": 2,
+        "starts_while_busy": 98
+      },
+      "peak_scheduler": {
+        "capacity": 2,
+        "parsers": 2,
+        "target": 2
+      },
+      "pool_pages_s": 38.407,
+      "pool_s": 3.0203,
+      "simulated_control_rtt_ms": 0,
+      "slot_pages": {
+        "0": 58,
+        "1": 58
+      },
+      "slots": 2,
+      "through_cleanup_s": 3.1602
+    },
+    {
+      "acked": 116,
+      "claim_rpc": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "claims_per_rpc": {
+        "1": 116
+      },
+      "cleaned": 116,
+      "grant_to_submit": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "issued_to_reported": {
+        "peak": 1,
+        "starts_while_busy": 0
+      },
+      "peak_scheduler": {
+        "capacity": 1,
+        "parsers": 1,
+        "target": 1
+      },
+      "pool_pages_s": 42.805,
+      "pool_s": 2.71,
+      "simulated_control_rtt_ms": 0,
+      "slot_pages": {
+        "0": 116
+      },
+      "slots": 1,
+      "through_cleanup_s": 2.8625
+    }
+  ],
+  "workers": 1
+}
