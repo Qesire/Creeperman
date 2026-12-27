@@ -361,15 +361,7 @@ class Node:
                     with ThreadPoolExecutor(max_workers=min(frontier.limits.connections,
                                                            len(service.indexes))) as pool:
                         def poll():
-                            result = service.tick(pool)
-                            if not args.continuous and service.futures:
-                                from concurrent.futures import wait
-                                wait(service.futures.values())
-                                first = result["created"]
-                                result = service.tick(pool)
-                                for key, count in first.items():
-                                    result["created"][key] = result["created"].get(key, 0) + count
-                            return result
+                            return service.tick(pool) if args.continuous else service.once(pool)
                         return _run(poll, args)
                 feeder = Feed(frontier, self.path(opts.pop("root")), history=queue,
                               acquire=args.acquire, **opts)

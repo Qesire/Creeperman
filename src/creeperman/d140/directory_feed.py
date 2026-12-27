@@ -17,12 +17,15 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
+from . import historical_indexes as historical
 from .acquire import Acquisition, Stop, open_source
 from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
 from .lsm_directory import ARCHIVE
 
 INDEXES = {
+    **historical.ROOTS,
+    **{next_key: historical.ROOTS[k]+"?page=1" for next_key, k in historical.CONTINUATIONS.items()},
     "lsm": ARCHIVE,
     "impress": "https://internet.watch.impress.co.jp/www/backno/kikaku.htm",
     "education": "https://www.educationworld.com/awards/past/months/arc_r0599.shtml",
@@ -118,42 +121,57 @@ class Index(Owner):
 
 
 class _Links(HTMLParser):
-    def __init__(self):
+    def __init__(self, key):
         super().__init__()
+        self.key = key
         self.items = []
-        self.section = self.link = None
+        self.section = self.link = self.toc = None
         self.previous = ""
 
     def handle_starttag(self, tag, attrs):
         if tag == "a":
             fields = dict(attrs)
             section = fields.get("name") or ""
-            if re.fullmatch(r"\d{4}", section):
+            if self.key == "gazette":
+                self.toc = re.fullmatch(r"toc([0-9]{1,3})", section)
+                if self.toc:
+                    self.section = None
+            elif re.fullmatch(r"\d{4}", section):
                 self.section = int(section)
             self.link = None
             if fields.get("href") and sum(k == "href" for k, _ in attrs) == 1:
                 self.link = [self.getpos(), self.section, self.previous, fields["href"], ""]
 
     def handle_endtag(self, tag):
+        if tag == "a":
+            self.toc = None
         if tag == "a" and self.link:
             self.items.append(self.link)
             self.link = None
 
     def handle_data(self, text):
+        if self.toc and "Table of Contents" in text:
+            issue = re.search(r"Issue #(\d+)", text)
+            year = re.search(r"\b(199[6-9]|200[01])\b", text)
+            if issue and year and int(issue[1]) == int(self.toc[1]):
+                self.section = (int(issue[1]), int(year[1]))
         if self.link:
             self.link[-1] += text
         if text.strip():
             self.previous = text.strip()
 
 
-def candidates(key, body):
+def candidates(key, body, *, next_pages=None):
     """Search observed links, binding article and edition dates to their indexes."""
     base = INDEXES[key]
-    parser = _Links()
+    page_key = key
+    key = historical.CONTINUATIONS.get(page_key, page_key)
+    parser = _Links(key)
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
         text = body.decode("cp932" if key == "impress" else "latin1")
+    historical.check_index(key, text)
     parser.feed(text)
     parser.close()
     if key == "education":
@@ -162,6 +180,9 @@ def candidates(key, body):
     index_hash = hashlib.sha256(body).hexdigest()
     found = {}
     for pos, section, before, href, label in parser.items:
+        if (next_pages is not None and page_key == key and key in historical.SUBJECTS
+                and href == urlsplit(base).path+"?page=1" and label.strip().casefold() == "next ›"):
+            next_pages.add(key+"2")
         if not label.strip() or re.search(r"[\x00-\x20\\#?]", href):
             continue
         try:
@@ -176,6 +197,13 @@ def candidates(key, body):
         if url in found:
             continue
         rank = 1
+        if key in historical.ROOTS:
+            years = historical.years(key, url, label, before, section)
+            if not years:
+                continue
+            found[url] = dict(url=url, rank=historical.ROUTES[key][1], years=list(years), index_sha256=index_hash,
+                              index=base, href=href, position=list(pos), title=" ".join(label.split()))
+            continue
         if key == "lsm":
             m = re.fullmatch(r"LSM\.(\d{4}-\d\d-\d\d)\.gz", href)
             if not m or label.strip() != href:
@@ -217,12 +245,12 @@ def candidates(key, body):
 def prepare(hub, key, provider, item, history=None):
     url = item["url"]
     semantics = source_semantics.describe(dict(
-        kind="file_descriptor", identity=url, url=url, metadata_locator=INDEXES[key]+"#"+fingerprint(item),
-        temporalCoverage=[str(item["year"])]))
+        kind="file_descriptor", identity=url, url=url, metadata_locator=item["index"]+"#"+fingerprint(item),
+        temporalCoverage=[str(y) for y in (item["years"] if "years" in item else [item["year"]])]))
     source = dict(source_id=key+"-"+fingerprint(url)[:24], source_url=url,
                   origin_family=key, source_role="original", source_semantics=semantics,
                   format="text" if key == "lsm" else "html")
-    if key == "lsm":
+    if key in ("lsm", "ncsa"):
         source["charset"] = "iso-8859-1"
     return hub.prepare(source, provider=provider, transport="https", contract="directory-"+key+"-v1",
                        priority=item["rank"], requests_max=3 if key == "education" else 2,
@@ -236,7 +264,11 @@ class Feed:
     def __init__(self, hub, root, *, providers, max_pending=3, history=None, acquire=False,
                  agent="Creeperman-D140", opener=open_source, exclude=()):
         require(hub.publisher and providers and set(providers) <= INDEXES.keys()
-                and len(set(providers.values())) == len(providers), "expected independent directory services")
+                and not set(providers).intersection(historical.CONTINUATIONS),
+                "expected registered directory roots")
+        hosts = {urlsplit(INDEXES[key]).hostname for key in providers}
+        require(len(hosts) == len(set(providers.values())), "one provider per directory host")
+        self.root = root
         self.indexes = {k: Index(hub, root, k, p, opener=opener, agent=agent) for k, p in providers.items()}
         self.limit = integer(max_pending, 1, hub.discovery["max_pending"])
         self.history, self.acquire = history, acquire
@@ -263,7 +295,8 @@ class Feed:
         added = 0
         while pending and added < min(self.limit-depth, demand):
             item = pending[-1]
-            prepared = prepare(hub, index.key, provider, item, self.history)
+            route = historical.CONTINUATIONS.get(index.key, index.key)
+            prepared = prepare(hub, route, provider, item, self.history)
             with database(hub.path, write=True) as db:
                 result = hub.register(db, prepared)
             pending.pop()
@@ -286,6 +319,8 @@ class Feed:
                         demand, reason = gate._demand(hub, db, hub.clock(), request, observe_pages=True)
                     if not demand:
                         return reason, 0
+                if any(self.indexes[k].provider == index.provider for k in self.futures):
+                    return "reading", 0
                 self.futures[key] = pool.submit(index.read, acquire=self.acquire)
             if not self.futures[key].done():
                 return "reading", 0
@@ -295,28 +330,58 @@ class Feed:
                 delay = 1 if reason in ("no_online_capacity", "buffered") else max(1, index.wait)
                 self.next_check[key] = time.monotonic() + delay
                 return reason, 0
-            links = candidates(key, body)
+            next_pages = set()
+            links = candidates(key, body, next_pages=next_pages)
             require(links, "index contains no recognized entries")
+            for follow in next_pages:
+                self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
+                                             agent=index.agent, opener=index.opener)
             self.pending[key] = [r for r in reversed(links) if r["url"] not in self.exclude]
         pending = self.pending[key]
         if not pending:
             return 0, 0
-        with collector_lock(index.state/"fill"):
+        # All issues on the Scout host share the same cap and fill lock.
+        lane = "scoutse" if historical.CONTINUATIONS.get(key, key) in historical.SUBJECTS else key
+        with collector_lock(self.root/lane/"fill"):
             count = self._fill(index, pending)
         return len(pending), count
 
-    def tick(self, pool):
-        added, status = {}, {}
-        for key, index in self.indexes.items():
+    def once(self, pool):
+        """Visit each root and observed continuation once, including shared providers."""
+        from concurrent.futures import wait
+
+        visited, created = {}, {}
+        while True:
+            result = self.tick(pool, visited=visited)
+            created.update(result["created"])
+            visited.update((k, v) for k, v in result["pending"].items() if v != "reading")
+            if len(visited) == len(self.indexes):
+                return dict(result, created=created)
+            if self.futures:
+                wait(list(self.futures.values()))
+
+    def tick(self, pool, *, visited=None):
+        added, status = {}, dict(visited or {})
+        # Rotate registered families after a successful enqueue, even when
+        # the provider has only one open place.
+        keys = list(self.indexes)
+        for key in keys:
+            if key in status:
+                continue
+            index = self.indexes[key]
             try:
                 status[key], count = self._step(key, index, pool)
                 if key in self.pending:
                     added[key] = count
+                if count and historical.CONTINUATIONS.get(key, key) in historical.SUBJECTS:
+                    self.indexes[key] = self.indexes.pop(key)
             except ValueError as exc:
                 # A schema or custody problem needs review, not a fresh GET.
                 status[key] = self.problems[key] = "review_needed: " + str(exc)
             except (OSError, CollectorBusy, sqlite3.OperationalError) as exc:
                 self.next_check[key] = time.monotonic() + 30
                 status[key] = "unavailable: " + type(exc).__name__
+        for key in self.indexes.keys()-status.keys():
+            status[key] = "reading"
         return dict(state="feeding" if any(status.values()) else "exhausted",
                     pending=status, created=added)

@@ -1,0 +1,114 @@
+"""An invented UK HE link table. No external requests or active review rule."""
+import hashlib
+import json
+
+import pytest
+
+from creeperman import source_execution, source_review
+from creeperman.d140 import webwatch_directory as ww
+
+
+STAMP = "Friday, 24th October 1997"
+TITLE = "Analysis of Links From Universities and Colleges Institutional Home Pages"
+PAGE = f"""<title>{TITLE}</title>
+<h1>Background</h1>
+<p>On the evening of {STAMP} the WebWatch project, based at UKOLN,
+ran a robot which retrieved HTML elements from institutional home pages of UK
+University and Colleges, as defined by the HESA list [1]. The robot successfully accessed 158 resources.</p>
+<h1>Analysis of Links</h1>
+"""
+START = """<table>
+<caption>Table 1 - Links To JISC Services From Institutional Home Pages</caption>
+<tr><th>Service and Nos. of Links</th><th>Linked from</th></tr>
+"""
+SITE = "http://library.example.org/"
+LINK = f'<a href="{SITE}"><tt>{SITE}</tt></a>'
+
+
+def row(anchor=LINK, name="Example College"):
+    return f'<tr><td>Service A - 1 link</td><td>{anchor} "{name}"</td></tr>'
+
+
+def document(*rows):
+    return (PAGE + START + "".join(rows) + "</table>").encode()
+
+
+def test_webwatch_matches_exact_original_parser_row_only():
+    raw = document(row(LINK.replace(SITE, "http://typo.example.org/", 1)), row())
+    [entry] = ww.entries(ww.URL, raw)
+    witness = entry["witness"]
+    assert entry["year"] == 1997 and witness["edition"] == "1997-10-24"
+    assert witness["recipe"] == "webwatch-hei-v1" and witness["source_url"] == ww.URL
+    assert witness["original_url"] == SITE and STAMP in witness["date_basis"]
+    assert "Linked from" in witness["entry_location"]
+    task = dict(schema=source_execution.SCHEMA, source_id="webwatch-1997", source_url=ww.URL,
+                origin_family="webwatch", format="html",
+                input=dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw)))
+    manifest, output = source_execution.parse_bytes(task, raw)
+    assert manifest["input"]["sha256"] == witness["input_sha256"]
+    rows = [json.loads(line) for line in output.splitlines()]
+    [match] = [r["record"] for r in rows if r["record_type"] == "observation"
+               and r["record"]["kind"] == "html_reference"
+               and source_review.directory_entry_selector(r["record"]) == entry["selector"]]
+    assert match["hostname"] == "library.example.org" and match["raw_reference"] == SITE
+    assert match["observed_year"] is None and match["year_evidence_for_target"] is False
+
+
+def test_webwatch_visible_url_cannot_override_another_href():
+    other = "http://other.example.org/"
+    valid = LINK.replace(SITE, other)
+    raw = document(row(LINK.replace(SITE, other, 1)), row(valid))
+    [entry] = ww.entries(ww.URL, raw)
+    assert entry["selector"]["reference"] == other
+
+
+@pytest.mark.parametrize("source", [ww.URL+"?page=1", ww.URL.replace("1997", "1998"),
+                                    ww.URL.replace("www.ukoln.ac.uk", "example.org")])
+def test_webwatch_report_identity(source):
+    assert not ww.entries(source, document(row()))
+
+
+@pytest.mark.parametrize("old,new", [(STAMP, "Friday, 24th October 1998"), (STAMP, ""),
+                                     (TITLE, "WebWatch navigation"), ("Linked from", "Linked to"),
+                                     ("retrieved", "did not retrieve")])
+def test_webwatch_evidence_must_bind_the_crawl_and_direction(old, new):
+    assert not ww.entries(ww.URL, document(row()).replace(old.encode(), new.encode()))
+
+
+@pytest.mark.parametrize("field", [SITE, LINK.replace(SITE, "http://example.org/", 1),
+                                    f'<a href="{SITE}">Example</a>', '<nav>'+LINK+'</nav>',
+                                    LINK.replace("<a ", "<a hidden "), LINK+LINK,
+                                    LINK.replace(SITE, "http://user@library.example.org/")])
+def test_webwatch_non_entries(field):
+    assert not ww.entries(ww.URL, document(row(field)))
+
+
+def test_webwatch_no_inheritance_from_a_neighboring_column_or_prose():
+    text = f'<tr><td>{LINK}</td><td>No link</td></tr>'
+    assert not ww.entries(ww.URL, document(text) + LINK.encode())
+
+
+def test_webwatch_optional_html_end_tags_keep_original_coordinates_and_roles():
+    # The report uses unclosed TD and TR, even for headers, and line breaks
+    # inside anchors. The first and last columns may contain other URLs.
+    header = START.replace("Table 1 - Links To JISC Services", "Table 5 - Links To Non-Computer Organisations")
+    header = header.replace("Service and Nos.", "Resource and Nos.").replace("</tr>", "<th>Comment</th>")
+    header = header.replace("<th>", "<td>").replace("</th>", "")
+    raw = (PAGE + header + "<TR><TD>None\n<TR><TD>" + LINK + "\n<TD>" +
+           LINK.replace("<a ", "<a\n") + '<br>"Sample College"\n<TD>' + LINK + "\n</table>").encode()
+    [record] = ww.entries(ww.URL, raw)
+    line = raw[:raw.index(b"<a\n")].count(b"\n") + 1
+    assert record["selector"]["position"] == [line, 4]
+    assert record["witness"]["table"].startswith("Table 5 - ")
+    assert record["witness"]["role"] == "linked_from"
+
+
+def test_webwatch_ambiguous_contexts_are_not_survey_rows():
+    raw = document(row())
+    for bad in (raw.replace(b"158 resources", b"no resources"),
+                raw.replace(b"Table 1", b"Table 5"),
+                raw.replace(b"<table>", b"<h1>References</h1><table>"),
+                raw.replace(b"<td>", b"<td rowspan=2>", 1),
+                raw.replace(b"<table>", b"<table hidden>"),
+                document(row(name="")), document(row(LINK + "http://another.example.org/"))):
+        assert not ww.entries(ww.URL, bad)

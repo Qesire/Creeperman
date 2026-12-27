@@ -1,0 +1,141 @@
+"""Closed-world issue routes for historical directories and candidate-only collections.
+
+A catalogue year describes a carrier. A target site requires its own entry
+witness in a separate review pass. Never synthesize an unobserved issue URL.
+"""
+from __future__ import annotations
+
+from datetime import date
+import re
+from urllib.parse import urlsplit
+
+from .common import require
+
+ROOTS = {
+    "ncsa": "https://www.kitchencloset.com/realstuff/ncsa/whats_new-archive/1996/",
+    "sparrow": "https://www.hedweb.com/siteoday/",
+    "stanford": "https://web.stanford.edu/group/swain/nsflibnews/index.html",
+    "labour": "https://www.labourstart.org/labour21.html",
+    "gazette": "https://linuxgazette.net/lg_index.html",
+    "webwatch": "https://www.ukoln.ac.uk/web-focus/webwatch/reports/hei-links-oct1997/index.html",
+    "nadigest": "https://na-digest.coecis.cornell.edu/na-digest-html/99/index.html",
+    "scoutse": "https://scout.wisc.edu/Reports/SciEng/archive",
+    "scoutbe": "https://scout.wisc.edu/Reports/BusEcon/archive",
+    "scoutss": "https://scout.wisc.edu/Reports/SocSci/archive",
+    "oxford": "https://users.ox.ac.uk/~ctitext2/news/archive.html",
+    "tldp": "https://tldp.org/HOWTO/Commercial-HOWTO.html",
+}
+
+SUBJECTS = {"scoutse": "Science & Engineering", "scoutbe": "Business & Economics",
+            "scoutss": r"Social Sciences(?: & Humanities)?"}
+# Only follow the second archive page through an observed Next link.
+CONTINUATIONS = {k+"2": k for k in SUBJECTS}
+
+# Path, rank, source-tree group, role, collection, area.
+ROUTES = {
+    "ncsa": (r"/realstuff/ncsa/whats_new-archive/1996/whats-new-960([1-6])\.html",
+             3, "A5", "directory", "ncsa-mosaic", "us"),
+    "sparrow": (r"/(?:siteoday/)?sotdfile\.htm|/siteoday/(?:199[89]|200[01])\.htm",
+                2, "A5", "directory", "golden-house-sparrow", "uk"),
+    "stanford": (r"/group/swain/nsflibnews/(1999|200[01])/stan([0-9]{2})([0-9]{2})([0-9]{2})\.html",
+                 2, "A5", "directory", "swain-library", "us"),
+    "labour": (r"/labour22\.html", 3, "A5", "directory", "labourstart", "global"),
+    "gazette": (r"/issue(09|[1-6][0-9]|7[0-3])/lg_bytes(?:\1)?\.html",
+                1, "R", "software-text", "linux-gazette", "global"),
+    "webwatch": (r"/web-focus/webwatch/reports/hei-links-oct1997/report\.html",
+                 3, "B3", "archive-index", "ukoln-webwatch", "uk"),
+    "nadigest": (r"/na-digest-html/99/v99n(0[1-9]|[1-4][0-9]|5[0-3])\.html",
+                 1, "R", "reference", "na-digest", "us"),
+
+    "oxford": (r"/~ctitext2/news/(may\.htm|(?:june|july|aug|sept|oct|nov|dec)\.html)",
+               3, "A5", "directory", "oxford-cti", "uk"),
+    "tldp": (r"/HOWTO/Commercial-HOWTO-([6-9]|1[0-9]|2[01])\.html",
+             2, "R", "software-index", "commercial-howto", "global"),
+}
+for key in SUBJECTS:
+    ROUTES[key] = ("/report/"+key[-2:]+r"/(199[7-9]|200[01])/([0-9]{2})([0-9]{2})",
+                   3, "A5", "directory", "internet-scout-"+key[-2:], "us")
+
+MONTHS = "January February March April May June July August September October November December".split()
+DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+
+
+def route(key, url):
+    if key not in ROUTES:
+        return None
+    root = urlsplit(ROOTS[key])
+    match = re.fullmatch(re.escape("https://"+root.netloc)+"(?:"+ROUTES[key][0]+")", url)
+    if match and (key in SUBJECTS or key == "stanford"):
+        if key == "stanford" and match[1][-2:] != match[2]:
+            return None
+        try:
+            date(int(match[1]), int(match.groups()[-2]), int(match.groups()[-1]))
+        except ValueError:
+            return None
+    return match
+
+
+def check_index(key, text):
+    if key == "tldp":
+        require(re.search(r"v5\.38,\s+7 March 1999\b", text), "wrong HOWTO edition")
+    if key == "ncsa":
+        require(re.search(r"<title>Index of /realstuff/ncsa/whats_new-archive/1996/?</title>", text, re.I),
+                "wrong Mosaic index")
+    if key == "webwatch":
+        require("UKOLN - WebWatch - Reports" in text and
+                "UK Universities and Colleges institutional home pages" in text, "wrong WebWatch report")
+    if key == "sparrow":
+        require("Golden House-Sparrow" in text, "unrecognized award index")
+    if key == "oxford":
+        require("CTI Textual Studies" in text, "wrong Oxford collection")
+
+
+def years(key, url, label, before, section):
+    """Check each displayed edition against the actual observed issue link."""
+    m = route(key, url)
+    if not m:
+        return ()
+    path = urlsplit(url).path
+    label = " ".join(label.split())
+    if key == "ncsa":
+        if label == path.rsplit("/", 1)[1]:
+            return (1996,)
+    elif key == "sparrow":
+        year = {"/sotdfile.htm":"1996", "/siteoday/sotdfile.htm":"1997"}.get(path, path[-8:-4])
+        if label == year:
+            return (int(year),)
+    elif key == "labour":
+        if re.search(r"websites of the week from 1996-1997,\s*$", before, re.I) and label == "click here":
+            return (1996, 1997)
+    elif key == "webwatch":
+        if label == "Report":
+            return (1997,)
+    elif key == "tldp":
+        if before == m[1]+".":
+            return (1999,)
+    elif key == "oxford":
+        names = ("may", "june", "july", "aug", "sept", "oct", "nov", "dec")
+        if label == MONTHS[4+names.index(m[1].split(".")[0])]+" '99":
+            return (1999,)
+    elif key == "gazette":
+        if (isinstance(section, tuple) and section[0] == int(m[1]) and label == "News Bytes"
+                and 1996 <= section[1] <= 2001):
+            return (section[1],)
+    elif key == "nadigest":
+        stamp = re.fullmatch(r"Digest for (\w+), (\w+) ([0-9]{1,2}), 1999", label)
+        if stamp and stamp[2] in MONTHS:
+            try:
+                day = date(1999, MONTHS.index(stamp[2])+1, int(stamp[3]))
+            except ValueError:
+                return ()
+            if DAYS[day.weekday()] == stamp[1]:
+                return (1999,)
+    elif key in SUBJECTS or key == "stanford":
+        day = date(int(m[1]), int(m.groups()[-2]), int(m.groups()[-1]))
+        month = MONTHS[day.month-1]
+        if key == "stanford":
+            if label == f"{day.year} {month} {day.day}":
+                return (day.year,)
+        elif re.fullmatch(rf"The Scout Report for {SUBJECTS[key]} - {month} 0?{day.day},\s*{day.year}", label):
+            return (day.year,)
+    return ()

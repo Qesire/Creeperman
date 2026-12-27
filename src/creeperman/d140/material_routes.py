@@ -15,7 +15,7 @@ import re
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from ..core import YEARS
-from . import lsm_directory, periodical_lists, publisher_discovery as publisher, retained_directory
+from . import historical_review, lsm_directory, periodical_lists, publisher_discovery as publisher, retained_directory
 from .common import decode, require
 
 
@@ -69,6 +69,7 @@ def edition(url, trial):
 # Multiple directions can lead to the same specialist. Unmapped directions
 # stay visible: enabling a scanner does not add a new review recipe.
 ROUTES = {
+    **historical_review.ROUTES,
     "pastinter-v1": ("A4", "edition", "catalogue-title-date-and-site"),
     "scout-v1": ("A5", "edition", "dated-issue-listing"),
     lsm_directory.SITE_RECIPE: ("R", "edition", "named-site-and-entered-date"),
@@ -194,6 +195,8 @@ def identify(row):
         return "invalid", ()
     if len(url) > 8192 or re.search(r"[\s\\\x00-\x1f\x7f]", url):
         return "invalid", ()
+    if proposal := historical_review.identify(url):
+        return proposal
     if url in fixed():
         name, size, hashes = fixed()[url]
         return _pin(row, size, hashes), (name,)

@@ -176,6 +176,12 @@ def classify(task):
         return Leaf("A4", provider, "directory", "pastinter", cat, area, year, subset)
     # Separate live inventory families even when deployments rename providers.
     # Index dates govern discovery, never the target website year.
+    if fmt == "html" and isinstance(contract, str) and contract.startswith("directory-"):
+        from . import historical_indexes
+        name = contract.removeprefix("directory-").removesuffix("-v1")
+        if contract == "directory-"+name+"-v1" and historical_indexes.route(name, identity):
+            _, _, rank, role, series, area = historical_indexes.ROUTES[name]
+            return Leaf(rank, provider, role, series, name, area, year, _part(name))
     if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
             r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", identity):
         return Leaf("R", provider, "software-index", "lsm", "text", "", year, _part(path))

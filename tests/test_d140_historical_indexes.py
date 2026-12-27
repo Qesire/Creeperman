@@ -1,0 +1,128 @@
+"""Real frontiers with tiny local historical indices and parser fixtures."""
+from concurrent.futures import ThreadPoolExecutor, wait
+import hashlib
+import json
+
+import pytest
+
+pytest.importorskip("zstandard")
+
+from creeperman import source_execution
+from creeperman.d140 import directory_feed as feed, historical_indexes as hi, historical_review as review
+from creeperman.d140 import material_routes, potential, source_tree
+from creeperman.d140.common import MIB, database
+from creeperman.d140.frontier import Frontier
+from creeperman.d140.outbox import Outbox
+from creeperman.d140.worker import Worker
+from test_d140_ncsa_directory import URL, issue, item
+
+
+def subject(key):
+    label = {"scoutse": "Science & Engineering", "scoutss": "Social Sciences",
+             "scoutbe": "Business & Economics"}[key]
+    return (f'<a href="/report/{key[-2:]}/2001/0606">The Scout Report for {label} - June 6, 2001</a>').encode()
+
+
+PAGES = {
+    "ncsa": (b'<title>Index of /realstuff/ncsa/whats_new-archive/1996/</title>'
+             b'<a href="whats-new-9601.html">whats-new-9601.html</a>'),
+    "stanford": b'<a href="2001/stan011214.html">2001 December 14</a>',
+    "sparrow": b'Golden House-Sparrow<a href="2001.htm">2001</a>',
+    "webwatch": (b'UKOLN - WebWatch - Reports UK Universities and Colleges institutional home pages'
+                 b'<a href="report.html">Report</a>'),
+    "labour": b'websites of the week from 1996-1997, <a href="labour22.html">click here</a>',
+    "nadigest": b'<a href="v99n51.html">Digest for Monday, December 27, 1999</a>',
+    "oxford": b'CTI Textual Studies<a href="may.htm">May \'99</a>',
+    "gazette": (b'<a name="toc73">Issue #73 Table of Contents 2001</a>'
+                b'<a href="issue73/lg_bytes.html">News Bytes</a>'),
+    "tldp": b'v5.38, 7 March 1999<br>6. <a href="Commercial-HOWTO-6.html">Web</a>',
+    **{key: subject(key) for key in hi.SUBJECTS},
+}
+
+
+@pytest.mark.parametrize("key", hi.ROOTS)
+def test_routes_can_be_ranked_without_assigning_year(key):
+    data = PAGES[key]
+    row, = feed.candidates(key, data+data)
+    url = row["url"]
+    assert row["index"] == feed.INDEXES[key] and row["index_sha256"] == hashlib.sha256(data+data).hexdigest()
+    assert not hi.route(key, url+"?a") and not hi.route(key, url.replace("https:", "http:"))
+    leaf = source_tree.classify(dict(contract=f"directory-{key}-v1", format="html", source_url=url,
+                                    provider="registered", origin_family=key))
+    assert leaf.series == hi.ROUTES[key][4] and leaf.year is None and potential.rating(leaf, {})[0] > 0
+    if key in review.PARSERS:
+        assert material_routes.identify(dict(url=url))[0] == "review_required"
+        assert material_routes.identify(dict(url=row["index"]))[0] == "metadata_only"
+    if key == "labour":
+        assert row["years"] == [1996, 1997]
+
+
+def test_calendars_and_scope():
+    for key, a, b in [("scoutss", b"0606", b"0607"), ("scoutss", b"0606", b"0230"),
+                      ("stanford", b"stan01", b"stan00"), ("scoutbe", b"/be/", b"/se/"),
+                      ("gazette", b"toc73", b"toc72"), ("nadigest", b"Monday", b"Sunday"),
+                      ("labour", b"1996", b"1995")]:
+        assert not feed.candidates(key, PAGES[key].replace(a, b))
+    with pytest.raises(ValueError):
+        feed.candidates("tldp", PAGES["tldp"].replace(b"1999", b"2000"))
+
+
+def test_next_page_inherits_one_scout_budget(tmp_path, monkeypatch):
+    hub = Frontier(tmp_path/"hub", data_kind="recorded", consumer_id="pc",
+                   workers={"d": ["discovery"], "a": ["html"]},
+                   providers={"scout": dict(hosts=["scout.wisc.edu"], interval_s=0, window_seconds=3600,
+                                            requests=20, bytes=64*MIB)},
+                   discovery=dict(node="d", low=2, high=6, providers={"scout": dict(requests_max=2, bytes_max=3*MIB)}),
+                   publisher=dict(reserve_bytes=0, claimants=["a"]))
+    box = Outbox(tmp_path/"box", "a", "recorded", soft=128*MIB, hard=256*MIB, reserve=0)
+    worker = Worker(box, hub, capabilities=["html"])
+    assert worker.tick()["state"] == "waiting"
+    worker.close()
+    with pytest.raises(ValueError):
+        feed.Feed(hub, tmp_path, providers={"scoutse2": "scout"})
+    data = {k: PAGES[k] for k in hi.SUBJECTS}
+    link = '<a href="/Reports/SciEng/archive?page=1">Next ›</a>'.encode()
+    data["scoutse"] += link
+    data["scoutse2"] = PAGES["scoutse"].replace(b"2001", b"1999")
+    follow = set()
+    feed.candidates("scoutse", data["scoutse"].replace(b"page=1", b"page=2"), next_pages=follow)
+    assert not follow
+    monkeypatch.setattr(feed.Index, "read", lambda self, acquire: data[self.key])
+    skip = [feed.candidates(k, data[k])[0]["url"] for k in ("scoutse", "scoutbe")]
+    owner = feed.Feed(hub, tmp_path, providers={k: "scout" for k in hi.SUBJECTS}, max_pending=2, exclude=skip)
+    submitted = []
+    original = hub.prepare
+
+    def capture(source, **kwargs):
+        submitted.append(source["source_semantics"])
+        return original(source, **kwargs)
+
+    monkeypatch.setattr(hub, "prepare", capture)
+    with ThreadPoolExecutor(3) as pool:
+        state = owner.once(pool)
+    assert state["state"] == "exhausted"
+    assert set(owner.indexes) == set(data)
+    with database(hub.path) as db:
+        tasks = [json.loads(row[0]) for row in db.execute("SELECT description FROM tasks")]
+    assert len(tasks) == 2 and {t["origin_family"] for t in tasks} == {"scoutss", "scoutse"}
+    assert any(feed.INDEXES["scoutse2"]+"#" in json.dumps(t) for t in submitted)
+    extra = feed.Feed(hub, tmp_path, providers={"scoutbe": "scout"}, max_pending=2)
+    with ThreadPoolExecutor(1) as pool:
+        extra.tick(pool)
+        wait(list(extra.futures.values()))
+        assert extra.tick(pool)["created"]["scoutbe"] == 0
+
+
+def test_only_one_verified_selector_per_native_row():
+    body = issue(item())
+    task = dict(schema=source_execution.SCHEMA, source_url=URL, source_id="fixture",
+                origin_family="ncsa", contract="directory-ncsa-v1", format="html",
+                input=dict(bytes=len(body), sha256=hashlib.sha256(body).hexdigest()))
+    _, raw = source_execution.parse_bytes(task, body)
+    rows = list(map(json.loads, raw.splitlines()))
+    assert len(review.proposals(task, body, rows)) == 1
+    assert not review.proposals(task, body, rows + rows)
+    with pytest.raises(ValueError):
+        review.proposals(task, body+b" ", rows)
+    with pytest.raises(ValueError):
+        review.proposals(dict(task, source_id="other"), body, rows)

@@ -17,12 +17,12 @@ DIRECTORY = "https://web.archive.org/web/20000506123456id_/http://dmoz.org/Regio
 
 
 def test_registry_covers_the_actual_implementations():
-    direct = set(custodian_awards.PROFILES) | set(directory_bot.RECIPES)
+    direct = set(custodian_awards.PROFILES) | set(directory_bot.RECIPES) | set(m.historical_review.ROUTES)
     assert set(m.ROUTES) == direct | {m.periodical_lists.RECIPE, m.retained_directory.VERSION}
     matrix = m.coverage()
     assert set(matrix) == set(portfolio.DIRECTIONS)
     assert not matrix["A1"] and not matrix["C"]
-    assert set(matrix["B3"]) == {"jisc", "drum"}
+    assert set(matrix["B3"]) == {"jisc", "drum", "webwatch-hei-v1"}
     assert {key for group in matrix.values() for key in group} == set(m.ROUTES) | {
         rule["id"] for rule in source_review.adopted_review_rules({})}
     assert len(m.fixed()) == 13
