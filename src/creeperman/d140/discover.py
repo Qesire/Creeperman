@@ -92,16 +92,19 @@ class Owner:
         require(grant["source_url"] == request["discovery"]["url"], "wrong discovery grant")
         return grant
 
-    def _record(self, grant, cost, reason, *, phase, response=None):
+    def _record(self, grant, cost, reason, *, phase, response=None, publication=None):
         event = {"attempt_id": grant["attempt_id"], "grant_id": grant["grant_id"], "cost": cost,
                  "reason": reason}
         if response is not None:
             event["response"] = {"bytes": len(response), "sha256": hashlib.sha256(response).hexdigest()}
         report = {"request_id": uid(), "node_id": self.node, "discovery": event}
-        save(self.journal, {"phase": phase, "report": report}, replace=True)
+        record = {"phase": phase, "report": report}
+        if publication is not None:
+            record["publication"] = publication  # local metadata, never sent to the Frontier
+        save(self.journal, record, replace=True)
         self.receipt = {"attempt_id": grant["attempt_id"], "provider": grant["provider"], **cost}
 
-    def recover(self):
+    def recover(self, *, publish=None):
         """No restart executes a second GET, including a lost claim response."""
         if not self.journal.exists():
             return
@@ -116,6 +119,9 @@ class Owner:
         body = record["report"]
         response = self.control.report_batch(self.node, body)
         require(response["attempt_id"] == body["discovery"]["attempt_id"], "wrong discovery confirmation")
+        if "publication" in record:
+            require(publish is not None, "missing local discovery publisher")
+            publish(record["publication"])
         self._clear()
         return response
 

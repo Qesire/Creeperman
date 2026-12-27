@@ -5,6 +5,7 @@ discovery identity, durable grant journal, provider budget and live demand.
 No row here is a settlement or an annual approval.
 """
 import hashlib
+from itertools import islice
 from pathlib import Path
 from time import monotonic
 
@@ -13,7 +14,7 @@ from ..locking import collector_lock
 from . import directory_bot, publisher_directories as pd, publisher_discovery as discovery
 from . import publisher_stream, publisher_window as window
 from .acquire import open_source
-from .common import MIB, database, fingerprint, identifier, integer, mkdir, require, save
+from .common import MIB, checked, database, decode, digest, fingerprint, identifier, integer, mkdir, require, save
 from .discover import Owner
 from .http_memory import Memory
 
@@ -45,20 +46,78 @@ class _Journal(Owner):
         self.started = monotonic()
         return self.grant is not None
 
+    @staticmethod
+    def _charges(cost):
+        return {k: v for k, v in cost.items() if k not in ("network", "rules_saved", "rules_from")}
+
     def _cost(self, cost):
-        return dict({k: v for k, v in cost.items() if k not in ("network", "rules_saved", "rules_from")},
-                    elapsed_ms=round((monotonic()-self.started)*1000))
+        return dict(self._charges(cost), elapsed_ms=round((monotonic()-self.started)*1000))
 
     def debit(self, cost):
         self._record(self.grant, self._cost(cost), "interrupted", phase="RUN")
 
-    def finish(self, result, raw):
+    def stage(self, result, raw):
         reason = result.get("error") or "publisher_http_" + str(result["code"])
-        self._record(self.grant, self._cost(result["cost"]), reason, phase="REPORT", response=raw)
-        reply = self.recover()
+        self._record(self.grant, self._cost(result["cost"]), reason, phase="REPORT", response=raw,
+                     publication=result if raw is not None else None)
+
+    def _publish(self, result):
+        base = self.producer.root/"print"
+        marker = base/"attempts"/(identifier(result["attempt"])+".json")
+        save(marker, result, replace=True)
+        save(base/(fingerprint(result["url"])+".json"), result)
+
+    def finish(self, result):
+        # _one already holds the publisher session. Keep REPORT durable
+        # through both local writes, even if the server accepted a replay.
+        reply = super().recover(publish=self._publish)
         # Keep the original robots response only after its paid grant
         # was confirmed. Acquisition re-evaluates each target path.
         self.memory.commit(dict(attempt_id=self.grant["attempt_id"], cost=result["cost"], outcome="done"), reply)
+
+    def recover(self):
+        if not self.journal.is_file():
+            return
+        base = self.producer.root/"print"
+        with collector_lock(base/"session"):
+            record = decode(self.journal.read_bytes())
+            if record["phase"] == "CLAIM":
+                return super().recover()
+            event = record["report"]["discovery"]
+            cost = event["cost"]
+            page = record.get("publication")
+            if page is None and cost.get("last_status") == 200 and not cost["unknown"]:
+                # Older owners published a marker before advancing RUN
+                # to REPORT. Only inspect the archive on legacy recovery.
+                for path in (base/"attempts").glob("*.json"):
+                    old = decode(path.read_bytes())
+                    if old.get("discovery_attempt") == event["attempt_id"] and old["state"] == "received":
+                        require(page is None and path.name == old["attempt"]+".json", "ambiguous publisher receipt")
+                        page = old
+            if page is not None:
+                ref = dict(sha256=digest(page["sha256"]), bytes=integer(page["bytes"]))
+                marker = base/"attempts"/(identifier(page["attempt"])+".json")
+                prior = decode(marker.read_bytes())
+                with database(self.control.path) as db:
+                    grant = db.execute("""SELECT url_sha256 FROM discovery_attempts WHERE attempt_id=?
+                        AND grant_id=? AND node_id=? AND provider=? AND lane='pages'""",
+                        (event["attempt_id"], event["grant_id"], self.node, self.producer.provider)).fetchone()
+                require(grant and grant["url_sha256"] == fingerprint(page["url"])
+                        and prior.get("discovery_attempt") == page["discovery_attempt"] == event["attempt_id"]
+                        and prior["attempt"] == page["attempt"] and prior["url"] == page["url"]
+                        and (prior["state"] == "reserved" or prior == page) and page["provider"] == window.HOST
+                        and page["state"] == "received" and page["code"] == cost["last_status"] == 200
+                        and not cost["unknown"] and self._charges(page["cost"]) ==
+                        {k: v for k, v in cost.items() if k != "elapsed_ms"}, "unbound publisher receipt")
+                checked(base/(ref["sha256"]+".body"), ref["bytes"], ref["sha256"])
+                if record["phase"] == "RUN":
+                    event.update(reason="publisher_http_200", response=ref)
+                require(record["phase"] in ("RUN", "REPORT") and event.get("response") == ref,
+                        "wrong publisher response")
+                if "publication" not in record:
+                    record.update(phase="REPORT", publication=page)
+                    save(self.journal, record, replace=True)
+            return super().recover(publish=self._publish)
 
 
 def _source(page, entries):
@@ -104,6 +163,9 @@ class Feed:
                                   lane="pages", agent=agent, clock=self.clock, limits=frontier.limits)
         self.checkpoint = self.work/"state.json"
         self._previous = None
+        self._coverage = None
+        self._book_sha = self._catalog = None
+        self._projection = None
         self.version = directory_bot.implementation("pastinter-v1")
         with database(frontier.path, schema=DDL):
             pass
@@ -120,41 +182,110 @@ class Feed:
                     AND EXISTS (SELECT 1 FROM publisher_inputs p WHERE p.task=b.task_id)
                 LIMIT ?)""", (self.limit,)).fetchone()[0]
 
-    def _read(self):
-        # Rebuild from raw bytes on process start. Only this instance's
-        # verified in-memory traversal may suppress an HTML re-parse.
-        state = discovery.discover(self.plan, discovery.retained(self.root), previous=self._previous)
+    def _unchanged(self, load, receipts):
+        # Inspect the open ends first: an arriving Next can go straight to
+        # discovery without scanning the previous chain an extra time.
+        old = self._previous
+        if not old or old["problems"] or old["sampled"] or old["plan"] != self.plan:
+            return False
+        try:
+            if any(load(p["site"], p["url"]) is not None for p in old["pending"]):
+                return False
+            for p in old["pages"].values():
+                if load(p["site"], p["url"]) is None or receipts[p["url"]]["sha256"] != p["sha256"]:
+                    return False
+        except (ValueError, KeyError, OSError, TypeError):
+            # Reconcile normally: a broken page may hide valid descendants.
+            return False
+        return True
+
+    def _read(self, receipts=None):
+        # Verify every receipt and the actual bytes on every traversal.
+        # Never retain raw pages, trust an mtime or restore a cached graph
+        # from disk. Receipt-only changes still refresh ordering and cost.
+        if receipts is None:
+            receipts = {}
+
+        def load(site, url):
+            original = discovery._receipt(self.root, site, url)
+            if original:
+                receipts[url] = original[0]
+                return original[1]
+
+        if self._unchanged(load, receipts):
+            return self._previous
+        receipts.clear()
+        state = discovery.discover(self.plan, load, previous=self._previous)
         if not self._previous or self._previous["digest"] != state["digest"]:
             discovery.checkpoint(self.checkpoint, state)
+            self._coverage = discovery.coverage(state)
         self._previous = state
         return state
 
-    def _prices(self, state, catalog):
-        # Only actual search pages compete here. Do not transfer credit
-        # from unrelated detail captures, or skip the normal audit path
-        # when compiling evidence for review.
-        def inputs():
-            for page in state["pages"].values():
-                if page["kind"] == "search":
-                    original = discovery._receipt(self.root, "print", page["url"])
-                    require(original and original[0]["sha256"] == page["sha256"],
+    def _books(self):
+        url = pd.PRINT+"/books"
+        original = discovery._receipt(self.root, "print", url)
+        if not original:
+            return None
+        if original[0]["sha256"] != self._book_sha:
+            self._catalog = pd.books(url, original[1])
+            self._book_sha = original[0]["sha256"]
+        return self._catalog
+
+    def _prices(self, state, catalog, receipts=None):
+        # publisher_stream.select credits the first observation of a key.
+        # Reuse only a complete chronological prefix with identical costs,
+        # parser and catalogue. Backfill or withdrawal forces a full replay.
+        edition = fingerprint([self.version, catalog])
+        schedule = []
+        for page in state["pages"].values():
+            if page["kind"] != "search":
+                continue
+            if receipts is None:
+                original = discovery._receipt(self.root, "print", page["url"])
+                receipt = original and original[0]
+            else:
+                receipt = receipts[page["url"]]
+            require(receipt and receipt["sha256"] == page["sha256"], "publisher receipt changed after traversal")
+            schedule.append(discovery.retained_record(receipt, None)[:2])
+        schedule.sort(key=lambda row: (row[0], row[1]["url"]))
+        start, prior, credits = 0, set(), {}
+        if self._projection:
+            version, prefix, seen, saved = self._projection
+            if version == edition and schedule[:len(prefix)] == prefix:
+                start, prior, credits = len(prefix), seen, saved
+        if start != len(schedule):
+            def inputs():
+                for at, ref in schedule[start:]:
+                    item = discovery._receipt(self.root, "print", ref["url"])
+                    require(item and discovery.retained_record(*item)[:2] == (at, ref),
                             "publisher receipt changed after traversal")
-                    yield discovery.retained_record(*original)
-        result = publisher_stream.project_all(self.work/"projection.sqlite", _Sample(), years={},
-                                              catalog=catalog, inputs=inputs(), prior=set())
-        return result["credits"]
+                    yield at, ref, item[1]
+
+            result = publisher_stream.project_all(self.work/"projection.sqlite", _Sample(), years={},
+                                                  catalog=catalog, inputs=inputs(), prior=prior)
+            # No B, exclusions, settled keys or evidence filtering here.
+            # 'entries' covers exactly the distinct keys outside prior.
+            prior = prior.union((e["year"], e["selector"]["hostname"]) for _, e, _ in result["entries"])
+            credits = {**credits, **result["credits"]}
+        self._projection = edition, schedule, prior, credits
+        return {url: credit.copy() for url, credit in credits.items()}
 
     def _admit(self, state, catalog, room, counts):
         edition = fingerprint([self.version, catalog])
+        pages = (p for p in state["pages"].values() if p["kind"] == "search")
+        pending, waiting = [], 0
         with database(self.frontier.path) as db:
-            pending = []
-            for p in state["pages"].values():
-                if p["kind"] != "search":
-                    continue
-                key = fingerprint([p["url"], p["sha256"], edition])
-                if not db.execute("SELECT 1 FROM publisher_inputs WHERE page=?", (key,)).fetchone():
-                    pending.append((key, p))
-        for key, p in pending[:room]:
+            # Batch indexed lookups while preserving traversal order. Count
+            # the tail without retaining another copy of the whole backlog.
+            while chunk := list(islice(pages, 256)):
+                batch = {fingerprint([p["url"], p["sha256"], edition]): p for p in chunk}
+                marks = ",".join("?" for _ in batch)
+                for (key,) in db.execute(f"SELECT page FROM publisher_inputs WHERE page IN ({marks})", tuple(batch)):
+                    del batch[key]
+                waiting += len(batch)
+                pending.extend(islice(batch.items(), room-len(pending)))
+        for key, p in pending:
             raw = discovery.retained(self.root)("print", p["url"])
             require(raw is not None and hashlib.sha256(raw).hexdigest() == p["sha256"], "changed publisher receipt")
             entries = pd.entries(p["url"], raw, catalog=catalog)
@@ -171,7 +302,7 @@ class Feed:
             counts["entries"] += len(entries)
             counts["created"] += len(result["created"]) if result else 0
             counts["without_entries"] += int(not entries)
-        return max(0, len(pending)-room)
+        return waiting-len(pending)
 
     def tick(self):
         with collector_lock(self.work/"turn"):
@@ -180,17 +311,16 @@ class Feed:
             depth = self._depth()
             if depth >= self.limit:
                 return dict(state="backpressure", depth=depth, created=0, poll_after_s=.5)
-            state = self._read()
-            load = discovery.retained(self.root)
-            books = load("print", pd.PRINT+"/books")
-            catalog = books and pd.books(pd.PRINT+"/books", books)
-            if not catalog or not load("print", discovery.HOME):
+            receipts = {}
+            state = self._read(receipts)
+            catalog = self._books()
+            if not catalog or discovery.HOME not in receipts:
                 return dict(state="missing_inputs", created=0, poll_after_s=30)
             counts = dict(checked=0, created=0, entries=0, without_entries=0)
             remaining = self._admit(state, catalog, self.limit-depth, counts)
             wave = None
             if self.owner and not counts["checked"] and state["pending"]:
-                wave = window.advance(self.root, state, self._prices(state, catalog), agent=self.agent,
+                wave = window.advance(self.root, state, self._prices(state, catalog, receipts), agent=self.agent,
                                       capacity=1, timeout=self.frontier.limits.timeout, clock=self.clock,
                                       opener=self.opener, max_starts=1, owner=self.owner)
                 # Re-discover even on idle. The window may just have restored
@@ -198,7 +328,7 @@ class Feed:
                 if wave.get("received_pages") or wave["state"] in ("idle", "cooldown"):
                     state = self._read()
                     remaining = self._admit(state, catalog, self.limit-depth, counts)
-            coverage = discovery.coverage(state)
+            coverage = self._coverage
             status = ("replenishing" if counts["checked"] else
                       "review_needed" if coverage["problems"] and not coverage["pending"] else
                       "exhausted" if coverage["complete"] else

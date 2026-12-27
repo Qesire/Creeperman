@@ -162,8 +162,11 @@ def _sealed_editions(db):
     return queued
 
 
-def _demand(frontier, db, now, request):
+def _demand(frontier, db, now, request, *, observe_pages=False):
     cfg = frontier.discovery
+    if observe_pages:
+        require(request["lane"] == "pages" and request.get("provider") in cfg["providers"],
+                "only a local page-demand probe can skip lease refresh")
     caps = set(request["formats"])
     require(caps and caps <= set(native.FORMATS) and
             (caps == {"periodical"} if request["lane"] == "periodical" else "periodical" not in caps),
@@ -185,7 +188,8 @@ def _demand(frontier, db, now, request):
         if state["state"] != "DONE" and not (
                 ahead and state["state"] == "PENDING" and feed["name"].startswith("d112-")):
             return 0, "awaiting_supply"
-    dispatch.refresh(db, now)
+    if not observe_pages:
+        dispatch.refresh(db, now)
     if frontier.publisher:
         from .publication import demand
         provider = request.get("provider")

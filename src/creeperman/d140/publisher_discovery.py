@@ -140,10 +140,13 @@ def retained_record(receipt, raw):
     # with select() using the URL as the deterministic tie breaker.
     order = ("at" not in receipt, seconds(receipt.get("at", 0)))
     ref = {k: receipt[k] for k in ("url", "sha256", "bytes")}
-    if receipt.get("seconds") is not None:
-        elapsed = seconds(receipt["seconds"])
-        if elapsed:
-            ref["elapsed_ms"] = math.ceil(elapsed * 1000)
+    elapsed = seconds(receipt["seconds"]) if receipt.get("seconds") is not None else 0
+    if "page_get_ns" in receipt:
+        # Round up once, after combining header and body timings. Older
+        # receipts cannot disaggregate the origin's shared robots retrieval.
+        ref["elapsed_ms"] = (integer(receipt["page_get_ns"], 1) + 999_999) // 1_000_000
+    elif elapsed:
+        ref["elapsed_ms"] = math.ceil(elapsed * 1000)
     return order, ref, raw
 
 

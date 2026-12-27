@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from ..locking import collector_lock
 from ..runtime_resources import parser_slots
 from . import publisher_discovery as discovery
-from .acquire import Acquisition, Stop, open_source
+from .acquire import Acquisition, Stop, is_network_opener, open_source
 from .common import MIB, checked, decode, fingerprint, integer, mkdir, publish, require, save, seconds, sync, uid
 
 SIZE = 5 * MIB
@@ -206,12 +206,19 @@ def _one(base, task, agent, robots, interval, timeout, opener, clock, owner=None
     try:
         tx.authorize(uri)
         buf = io.BytesIO()
+        # The first page pays for shared rules and pacing. Only attribute its
+        # own GET to the query. Offline playback uses its recorded clock.
+        before = tx.network.copy() if is_network_opener(opener) else None
         status, headers = tx.get(uri, buf, SIZE, exact=False, passthrough=True)
         result.update(code=status, headers={k: headers[k] for k in ("content-type", "etag", "last-modified",
                       "retry-after", "content-length") if k in headers})
         if status == 200:
             raw = buf.getvalue()
             result.update(sha256=_store(base, raw), bytes=len(raw))
+            if before and tx.network["requests"] == before["requests"] + 1:
+                elapsed = sum(tx.network[k] - before[k] for k in ("header_ns", "body_ns"))
+                if elapsed > 0:
+                    result["page_get_ns"] = elapsed
     except Stop as exc:
         result.update(code=0, error=exc.reason)
         # No page on this origin can make progress until DNS works. Keep
@@ -220,11 +227,15 @@ def _one(base, task, agent, robots, interval, timeout, opener, clock, owner=None
             cost["retry_after_s"] = max(30, cost.get("retry_after_s", 0))
     result.update(**provenance, cost=cost, state="received" if result["code"] == 200 else "incomplete",
                   seconds=max(0, clock()-started), reported=clock())
-    save(marker, result, replace=True)
-    if result["code"] == 200:
-        save(base / (fingerprint(uri)+".json"), result)
+    # A granted success is visible to retained readers only after the
+    # Frontier has confirmed the exact body. The journal owns publication.
+    if owner is None or result["code"] != 200:
+        save(marker, result, replace=True)
+        if result["code"] == 200:
+            save(base / (fingerprint(uri)+".json"), result)
     if owner is not None:
-        owner.finish(result, raw if result["code"] == 200 else None)
+        owner.stage(result, raw if result["code"] == 200 else None)
+        owner.finish(result)
     return result, tx.robots
 
 

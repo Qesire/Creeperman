@@ -345,15 +345,17 @@ class Node:
             return seal(args.source, self.kind)
         if cmd == "publisher-feed":
             from .publisher_feed import Feed
-            from .history import inventory_databases
+            from .history import inventory_databases, seed_provider_history
             frontier = self.frontier()
             opts = dict(cfg["publisher_feed"])
             history = cfg.get("supply", {}).get("history")
             with inventory_databases(self.path(history) if history else None,
-                                     kind=self.kind) as (_, queue, _):
+                                     kind=self.kind) as (_, queue, checksum):
+                if cfg.get("isolation") == "old_provider_paused" and frontier.providers and queue is not None:
+                    seed_provider_history(frontier, queue, checksum)
                 feeder = Feed(frontier, self.path(opts.pop("root")), history=queue,
                               acquire=args.acquire, **opts)
-                return _run(feeder.tick, args)
+                return _run(feeder.tick, args, publisher=feeder if args.acquire else None)
         if cmd == "supply":
             from .history import inventory_databases, seed_provider_history
             from .supply import Supply
@@ -510,6 +512,32 @@ def _wait_local(inbox, until, stop_file):
 _DEMAND_WAIT = ("no_online_capacity", "awaiting_supply", "buffered")
 
 
+def _wait_publisher(feeder, until, stop_file):
+    """Observe workers and eligible stock locally. Only tick() can reserve a GET."""
+    from . import gate
+    from .common import database
+
+    frontier = feeder.frontier
+    request = dict(feeder.owner._request()["discovery"], provider=feeder.provider)
+    with database(frontier.path) as db:
+        db.execute("PRAGMA query_only=ON")
+        version = None
+        while time.monotonic() < until:
+            if stop_file and stop_file.exists():
+                return
+            # A new claimant could have committed before this connection
+            # opened. Inspect the initial snapshot as well as later changes.
+            current = db.execute("PRAGMA data_version").fetchone()[0]
+            if version != current:
+                version = current
+                with db:
+                    db.execute("BEGIN")
+                    room, _ = gate._demand(frontier, db, frontier.clock(), request, observe_pages=True)
+                if room:
+                    return
+            time.sleep(min(.25, max(0, until-time.monotonic())))
+
+
 def _delay(command, result, *, idle_turns=0):
     retry = result.get("retry_after_s", 0)
     if command == "publisher-feed" and "poll_after_s" in result:
@@ -534,7 +562,7 @@ def _delay(command, result, *, idle_turns=0):
     return max(30, result.get("retry_after_s", 40)) + random.uniform(0, 10)
 
 
-def _run(job, args, *, changed=None):
+def _run(job, args, *, changed=None, publisher=None):
     from .transport import RemoteError
     from .vault import StoragePressure
     if args.command == "discover":
@@ -573,6 +601,13 @@ def _run(job, args, *, changed=None):
             job.pool.close()
         until = time.monotonic() + _delay(args.command, result, idle_turns=idle_turns)
         idle_turns = idle_turns + 1 if result["state"] in _DEMAND_WAIT else 0
+        if publisher is not None and result["state"] in _DEMAND_WAIT:
+            try:
+                _wait_publisher(publisher, until, args.stop_file)
+                continue
+            except (OSError, sqlite3.OperationalError):
+                # A busy local observer must leave the original delay intact.
+                pass
         if args.command == "consume" and result["state"] == "idle":
             _wait_local(job.inbox, until, args.stop_file)
             continue
