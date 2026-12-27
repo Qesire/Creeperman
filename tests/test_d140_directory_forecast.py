@@ -21,7 +21,7 @@ def hot(tmp_path, *, standby=("lwn", "ariadne"), announce=True):
     path.write_bytes(sample.read_bytes())
     node = cli.Node(path)
     hub = node.frontier()
-    assert len(hub.providers) == 20 and all(p["requests"] is p["bytes"] is None
+    assert len(hub.providers) == 23 and all(p["requests"] is p["bytes"] is None
                                            and p["interval_s"] == 0 for p in hub.providers.values())
     if announce:
         worker = Worker(Outbox(tmp_path/"box", "a", "recorded", soft=128*MIB, hard=256*MIB, reserve=0),

@@ -185,6 +185,18 @@ def classify(task):
     if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
             r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", identity):
         return Leaf("R", provider, "software-index", "lsm", "text", "", year, _part(path))
+    if contract == "directory-seltzer-v1" and fmt == "html":
+        from . import ioad
+        if edition := ioad.issue(identity):
+            return Leaf("R", provider, "reference", "internet-on-a-disk", "newsletter", "us", year, _part(edition))
+    if contract == "directory-debian-v1" and fmt == "html":
+        from . import debian_issues
+        if edition := debian_issues.issue(identity):
+            return Leaf("R", provider, "reference", "debian-weekly", "newsletter", "global", year, _part(edition))
+    if contract == "directory-w3news-v1" and fmt == "html":
+        from . import w3_news
+        if edition := w3_news.issue(identity):
+            return Leaf("R", provider, "reference", "w3c-news", "resources", "global", year, _part(edition))
     if contract == "directory-naarchive-v1" and fmt == "html":
         from . import na_archive
         if edition := na_archive.issue(identity):

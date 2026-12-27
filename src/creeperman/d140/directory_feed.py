@@ -18,7 +18,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
 from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
-from . import na_archive, uk_surveys, watch_columns, watch_periods
+from . import debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
 from .acquire import Acquisition, PeerBackoff, Stop, open_source
 from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
@@ -45,11 +45,15 @@ INDEXES = {
     **na_archive.PAGES,
     **watch_columns.CATALOGS,
     **watch_columns.PAGES,
+    "seltzer": ioad.ROOT,
+    **debian_issues.ROOTS,
+    **w3_news.ROOTS,
+    **w3_news.PAGES,
 }
 _ARCHIVES = (issue_catalogs, education_catalog, watch_periods, edu_sites, na_archive, watch_columns)
 CATALOGS = {k: mod for mod in _ARCHIVES for k in mod.CATALOGS}
 # An intermediate table of contents can itself contain complete, dated entries.
-PAGES = {k for mod in _ARCHIVES for k in mod.PAGES} | {"edusitearchive", "watchdaily"}
+PAGES = {k for mod in _ARCHIVES for k in mod.PAGES} | {"edusitearchive", "watchdaily"} | w3_news.PAGES.keys()
 
 
 def index_hops(key):
@@ -68,6 +72,10 @@ def original_requests(key):
 
 
 def _family(page):
+    if page in debian_issues.ROOTS:
+        return "debian"
+    if page in w3_news.ROOTS or page in w3_news.PAGES:
+        return "w3news"
     if page in na_archive.CATALOGS or page in na_archive.PAGES:
         return "naarchive"
     if page in watch_columns.CATALOGS or page in watch_columns.PAGES:
@@ -270,6 +278,12 @@ class _Links(HTMLParser):
 
 def candidates(key, body, *, next_pages=None, include_collections=True):
     """Search observed links, binding article and edition dates to their indexes."""
+    if key == "seltzer":
+        return ioad.candidates(body)
+    if key in debian_issues.ROOTS:
+        return debian_issues.candidates(key, body)
+    if key in w3_news.ROOTS or key in w3_news.PAGES:
+        return w3_news.candidates(key, body, next_pages)
     if key in na_archive.PAGES:
         return na_archive.candidates(key, body)
     if key in watch_columns.PAGES:
@@ -511,7 +525,8 @@ class Feed:
                 return reason, 0
             next_pages = set()
             links = candidates(key, body, next_pages=next_pages, include_collections=self.include_collections)
-            require(links or (key in CATALOGS and next_pages), "index contains no recognized entries")
+            require(links or (key in CATALOGS and next_pages) or key in w3_news.ROOTS or key in w3_news.PAGES,
+                    "index contains no recognized entries")
             for follow in sorted(next_pages):
                 self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
                                              agent=index.agent, opener=index.opener)

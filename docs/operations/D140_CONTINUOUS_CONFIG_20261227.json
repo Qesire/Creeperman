@@ -306,6 +306,42 @@
         "adaptive": {
           "initial_s": 5
         }
+      },
+      "seltzer": {
+        "hosts": [
+          "www.seltzerbooks.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "debian": {
+        "hosts": [
+          "chronicles.debian.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "w3news": {
+        "hosts": [
+          "www.w3.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
       }
     },
     "discovery": {
@@ -393,6 +429,18 @@
         "adminet": {
           "requests_max": 2,
           "bytes_max": 3145728
+        },
+        "seltzer": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "debian": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "w3news": {
+          "requests_max": 2,
+          "bytes_max": 3145728
         }
       }
     },
@@ -421,7 +469,10 @@
         "lsm",
         "ariadne",
         "lwn",
-        "adminet"
+        "adminet",
+        "seltzer",
+        "debian",
+        "w3news"
       ]
     }
   }
