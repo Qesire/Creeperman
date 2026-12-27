@@ -1,0 +1,873 @@
+{
+  "role": "frontier",
+  "data_kind": "recorded",
+  "isolation": "separate_quota",
+  "state": "hub",
+  "directory_feed": {
+    "expand_registered": true,
+    "root": "directory-indexes",
+    "providers": {
+      "webby": "webby",
+      "dlibyear98": "dlib98",
+      "dlibyear00": "dlib98",
+      "impress": "impress",
+      "education": "education",
+      "arsvi": "arsvi",
+      "birzeit": "birzeit",
+      "eduearly": "education",
+      "edu00": "education",
+      "edu01": "education",
+      "dlibyear99": "dlib98",
+      "dlibyear01": "dlib98",
+      "scoutss": "scoutse",
+      "scoutbe": "scoutse",
+      "scoutse": "scoutse",
+      "stanford": "stanford",
+      "nadigest": "nadigest",
+      "gazette": "gazette",
+      "tldp": "tldp",
+      "ncsa": "ncsa",
+      "sparrow": "sparrow",
+      "labour": "labour",
+      "webwatch": "webwatch",
+      "oxford": "oxford",
+      "lsm": "lsm",
+      "ariadne": "ariadne",
+      "lwn": "lwn",
+      "adminet": "adminet",
+      "djsmap": "djsmap",
+      "istlweb": "istlweb",
+      "freepint": "freepint",
+      "epinet": "epinet",
+      "grimme": "grimme",
+      "tidbits": "tidbits",
+      "kleinman": "kleinman",
+      "netanswers": "netanswers"
+    },
+    "standby": [
+      "djsmap",
+      "istlweb",
+      "freepint",
+      "epinet",
+      "grimme",
+      "adminet",
+      "ariadne",
+      "lwn",
+      "impress",
+      "arsvi",
+      "ncsa",
+      "oxford",
+      "stanford",
+      "webby",
+      "labour",
+      "webwatch",
+      "sparrow",
+      "lsm",
+      "gazette",
+      "nadigest",
+      "tldp",
+      "dlib98",
+      "education",
+      "birzeit",
+      "scoutse",
+      "kleinman",
+      "netanswers",
+      "tidbits"
+    ],
+    "growth": {
+      "providers": [
+        "clir",
+        "ntk",
+        "spi",
+        "linuxfr",
+        "bis",
+        "gulliver",
+        "irn",
+        "childlit",
+        "solar",
+        "mysqlnews",
+        "thesync",
+        "gimpnews"
+      ],
+      "profile": "growth/profile.json"
+    }
+  },
+  "frontier": {
+    "consumer_id": "pc",
+    "workers": {
+      "d": [
+        "discovery"
+      ],
+      "a": [
+        "html",
+        "text"
+      ]
+    },
+    "providers": {
+      "webby": {
+        "hosts": [
+          "www.webbyawards.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "dlib98": {
+        "hosts": [
+          "www.dlib.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "impress": {
+        "hosts": [
+          "internet.watch.impress.co.jp"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "education": {
+        "hosts": [
+          "www.educationworld.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "arsvi": {
+        "hosts": [
+          "www.arsvi.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "birzeit": {
+        "hosts": [
+          "palestineonline.net"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "scoutse": {
+        "hosts": [
+          "scout.wisc.edu"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "stanford": {
+        "hosts": [
+          "web.stanford.edu"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "nadigest": {
+        "hosts": [
+          "na-digest.coecis.cornell.edu"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "gazette": {
+        "hosts": [
+          "linuxgazette.net"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "tldp": {
+        "hosts": [
+          "tldp.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "ncsa": {
+        "hosts": [
+          "www.kitchencloset.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "sparrow": {
+        "hosts": [
+          "www.hedweb.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "labour": {
+        "hosts": [
+          "www.labourstart.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "webwatch": {
+        "hosts": [
+          "www.ukoln.ac.uk"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "oxford": {
+        "hosts": [
+          "users.ox.ac.uk"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "lsm": {
+        "hosts": [
+          "www.ibiblio.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "ariadne": {
+        "hosts": [
+          "ariadne.ac.uk"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "lwn": {
+        "hosts": [
+          "lwn.net"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "adminet": {
+        "hosts": [
+          "admi.net"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "seltzer": {
+        "hosts": [
+          "www.seltzerbooks.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "debian": {
+        "hosts": [
+          "chronicles.debian.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "w3news": {
+        "hosts": [
+          "www.w3.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "clir": {
+        "hosts": [
+          "www.clir.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "ntk": {
+        "hosts": [
+          "www.ntk.net"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "spi": {
+        "hosts": [
+          "www.spi-inc.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "linuxfr": {
+        "hosts": [
+          "linuxfr.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "bis": {
+        "hosts": [
+          "www.bis.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "gulliver": {
+        "hosts": [
+          "gulliver.ifsic.univ-rennes1.fr"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "irn": {
+        "hosts": [
+          "www.hw.ac.uk"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "childlit": {
+        "hosts": [
+          "people.ucalgary.ca"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "solar": {
+        "hosts": [
+          "www.lmsal.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "mysqlnews": {
+        "hosts": [
+          "www.mysql.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "thesync": {
+        "hosts": [
+          "www.thesync.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "gimpnews": {
+        "hosts": [
+          "www.xach.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "crln": {
+        "hosts": [
+          "crln.acrl.org"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "djsmap": {
+        "hosts": [
+          "www.djsmapping.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "istlweb": {
+        "hosts": [
+          "webdoc.sub.gwdg.de"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "freepint": {
+        "hosts": [
+          "www.jinfo.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "epinet": {
+        "hosts": [
+          "epi.socinfo.fr"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "grimme": {
+        "hosts": [
+          "www.grimme-online-award.de"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "tidbits": {
+        "hosts": [
+          "tidbits.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "kleinman": {
+        "hosts": [
+          "www.kleinman.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "netanswers": {
+        "hosts": [
+          "www.savetz.com"
+        ],
+        "requests": null,
+        "bytes": null,
+        "window_seconds": 3600,
+        "interval_s": 0,
+        "adaptive": {
+          "initial_s": 5
+        }
+      }
+    },
+    "discovery": {
+      "node": "d",
+      "low": 2,
+      "high": 6,
+      "online_s": 180,
+      "providers": {
+        "webby": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "dlib98": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "impress": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "education": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "arsvi": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "birzeit": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "scoutse": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "stanford": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "nadigest": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "gazette": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "tldp": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "ncsa": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "sparrow": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "labour": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "webwatch": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "oxford": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "lsm": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "ariadne": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "lwn": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "adminet": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "seltzer": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "debian": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "w3news": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "clir": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "ntk": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "spi": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "linuxfr": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "bis": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "gulliver": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "irn": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "childlit": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "solar": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "mysqlnews": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "thesync": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "gimpnews": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "crln": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "djsmap": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "istlweb": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "freepint": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "epinet": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "grimme": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "tidbits": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "kleinman": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "netanswers": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        }
+      }
+    },
+    "publisher": {
+      "reserve_bytes": 0,
+      "claimants": [
+        "a"
+      ],
+      "parallel": [
+        "webby",
+        "dlib98",
+        "impress",
+        "education",
+        "arsvi",
+        "birzeit",
+        "scoutse",
+        "stanford",
+        "nadigest",
+        "gazette",
+        "tldp",
+        "ncsa",
+        "sparrow",
+        "labour",
+        "webwatch",
+        "oxford",
+        "lsm",
+        "ariadne",
+        "lwn",
+        "adminet",
+        "seltzer",
+        "debian",
+        "w3news",
+        "clir",
+        "ntk",
+        "spi",
+        "linuxfr",
+        "bis",
+        "gulliver",
+        "irn",
+        "childlit",
+        "solar",
+        "mysqlnews",
+        "thesync",
+        "gimpnews",
+        "crln",
+        "djsmap",
+        "istlweb",
+        "freepint",
+        "epinet",
+        "grimme",
+        "tidbits",
+        "kleinman",
+        "netanswers"
+      ]
+    }
+  }
+}
