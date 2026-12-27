@@ -30,6 +30,9 @@ from creeperman.d140.frontier import Frontier
 from creeperman.d140.inbox import Inbox
 
 
+ORIGINS = ("education", "lsm", "impress")
+
+
 class Recorded:
     def __init__(self, source):
         events = json.loads((source/"events.json").read_bytes())
@@ -47,7 +50,8 @@ class Recorded:
             require(hashlib.sha256(body).hexdigest() == r["sha"], "changed response")
             delay = median(item["duration"] for item in rows if item["url"] == url)
             self.data[url] = (r, body, delay)
-        for key, index in df.INDEXES.items():
+        for key in ORIGINS:
+            index = df.INDEXES[key]
             self.exclude.extend(r["url"] for r in df.candidates(key, self.data[index][1])
                                 if r["url"] not in self.data)
 
@@ -75,7 +79,7 @@ class Recorded:
 
 
 def execute(base, capture):
-    keys = list(df.INDEXES)
+    keys = list(ORIGINS)
     policies = {k:dict(interval_s=2, adaptive=dict(initial_s=5), window_seconds=3600, requests=24,
                        bytes=64*MIB, hosts=[urlsplit(df.INDEXES[k]).hostname]) for k in keys}
     hub = Frontier(base/"hub", workers={"d":["discovery"], "a":["html","text"]},
@@ -134,15 +138,30 @@ def execute(base, capture):
     return measure(hub, capture, began)
 
 
+def debits(db):
+    # The providers table rolls over on the hour. Compare its live window
+    # with that window's receipts, then compare all receipts with the wire.
+    windows, total = Counter(), Counter()
+    for provider, window, requests in db.execute("""
+            SELECT provider,window,json_extract(CAST(cost AS TEXT),'$.requests') FROM discovery_attempts
+            UNION ALL SELECT t.provider,a.window,a.requests FROM attempts a JOIN tasks t USING(task_id)"""):
+        windows[provider, window] += requests
+        total[provider] += requests
+    for provider, window, requests in db.execute("SELECT provider,window,requests FROM providers"):
+        require(windows[provider, window] == requests, "wrong current window")
+    require(max(windows.values()) <= 24, "exceeded window")
+    return total
+
+
 def measure(hub, capture, began):
     with database(hub.path) as db:
         rows = [dict(r) for r in db.execute("""SELECT t.provider,t.task_id,a.issued,a.reported,a.reason,
             a.outcome,a.retry_after,a.late,t.enqueued,coalesce(n.at,a.reported) AS released
             FROM attempts a JOIN tasks t USING(task_id)
             LEFT JOIN network_finished n ON a.attempt_id=n.attempt_id ORDER BY a.issued""")]
-        budget = {k:v for k,v in db.execute("SELECT provider,requests FROM providers")}
+        budget = debits(db)
         signed = db.execute("SELECT count(*) FROM batches WHERE received IS NOT NULL AND state='CLEANED'").fetchone()[0]
-    require(budget == Counter(c[0] for c in capture.calls) and max(budget.values()) <= 24, "wrong debit")
+    require(budget == Counter(c[0] for c in capture.calls), "wrong debit")
     limited, = [a for a in rows if a["reason"] == "service_backoff_429"]
     lo, hi = limited["reported"], limited["reported"]+30
     require(limited["retry_after"] == 30 and not any(lo < c[2] < hi for c in capture.calls

@@ -1,0 +1,63 @@
+{
+  "role": "frontier",
+  "data_kind": "recorded",
+  "isolation": "separate_quota",
+  "state": "hub",
+  "directory_feed": {
+    "root": "directory-indexes",
+    "max_pending": 2,
+    "providers": {
+      "ncsa": "ncsa",
+      "sparrow": "sparrow",
+      "stanford": "stanford",
+      "labour": "labour",
+      "gazette": "gazette",
+      "webwatch": "webwatch",
+      "nadigest": "nadigest",
+      "scoutse": "scoutse",
+      "scoutbe": "scoutse",
+      "scoutss": "scoutse",
+      "oxford": "oxford",
+      "tldp": "tldp"
+    }
+  },
+  "frontier": {
+    "consumer_id": "pc",
+    "workers": {"d": ["discovery"], "a": ["html", "text"]},
+    "providers": {
+      "ncsa": {"hosts": ["www.kitchencloset.com"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "sparrow": {"hosts": ["www.hedweb.com"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "stanford": {"hosts": ["web.stanford.edu"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "labour": {"hosts": ["www.labourstart.org"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "gazette": {"hosts": ["linuxgazette.net"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "webwatch": {"hosts": ["www.ukoln.ac.uk"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "nadigest": {"hosts": ["na-digest.coecis.cornell.edu"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "scoutse": {"hosts": ["scout.wisc.edu"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "oxford": {"hosts": ["users.ox.ac.uk"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}},
+      "tldp": {"hosts": ["tldp.org"], "requests": 20, "bytes": 67108864, "window_seconds": 3600, "interval_s": 2, "adaptive": {"initial_s": 5}}
+    },
+    "discovery": {
+      "node": "d",
+      "low": 2,
+      "high": 6,
+      "online_s": 180,
+      "providers": {
+        "ncsa": {"requests_max": 2, "bytes_max": 3145728},
+        "sparrow": {"requests_max": 2, "bytes_max": 3145728},
+        "stanford": {"requests_max": 2, "bytes_max": 3145728},
+        "labour": {"requests_max": 2, "bytes_max": 3145728},
+        "gazette": {"requests_max": 2, "bytes_max": 3145728},
+        "webwatch": {"requests_max": 2, "bytes_max": 3145728},
+        "nadigest": {"requests_max": 2, "bytes_max": 3145728},
+        "scoutse": {"requests_max": 2, "bytes_max": 3145728},
+        "oxford": {"requests_max": 2, "bytes_max": 3145728},
+        "tldp": {"requests_max": 2, "bytes_max": 3145728}
+      }
+    },
+    "publisher": {
+      "reserve_bytes": 0,
+      "claimants": ["a"],
+      "parallel": ["ncsa", "sparrow", "stanford", "labour", "gazette", "webwatch", "nadigest", "scoutse", "oxford", "tldp"]
+    }
+  }
+}

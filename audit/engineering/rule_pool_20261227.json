@@ -1,0 +1,325 @@
+{
+  "attempts": 69,
+  "candidates": 462,
+  "delivery": {
+    "by_source": {
+      "gazette": {
+        "PRODUCED": 9,
+        "bytes": 381489,
+        "hosts_seen": 394,
+        "indexed": 61,
+        "observations": 1858
+      },
+      "labour": {
+        "PRODUCED": 1,
+        "bytes": 66899,
+        "distinct_pairs": 44,
+        "exclusive_pairs": 44,
+        "hosts_seen": 59,
+        "indexed": 1,
+        "observations": 157,
+        "periods": 46,
+        "proposals": 46
+      },
+      "nadigest": {
+        "PRODUCED": 9,
+        "bytes": 362435,
+        "hosts_seen": 110,
+        "indexed": 50,
+        "observations": 172
+      },
+      "ncsa": {
+        "PRODUCED": 6,
+        "bytes": 2293266,
+        "distinct_pairs": 4851,
+        "exclusive_pairs": 4851,
+        "hosts_seen": 4934,
+        "indexed": 6,
+        "observations": 13539,
+        "periods": 125,
+        "proposals": 6637
+      },
+      "oxford": {
+        "PRODUCED": 8,
+        "bytes": 69458,
+        "distinct_pairs": 28,
+        "exclusive_pairs": 28,
+        "hosts_seen": 35,
+        "indexed": 8,
+        "observations": 205,
+        "periods": 8,
+        "proposals": 29,
+        "retries": 2
+      },
+      "scoutbe": {
+        "PRODUCED": 2,
+        "bytes": 148975,
+        "distinct_pairs": 69,
+        "exclusive_pairs": 65,
+        "hosts_seen": 98,
+        "indexed": 92,
+        "observations": 644,
+        "periods": 2,
+        "proposals": 75
+      },
+      "scoutse": {
+        "PRODUCED": 3,
+        "bytes": 192825,
+        "distinct_pairs": 114,
+        "exclusive_pairs": 111,
+        "hosts_seen": 124,
+        "indexed": 95,
+        "observations": 637,
+        "periods": 3,
+        "proposals": 137
+      },
+      "scoutss": {
+        "PRODUCED": 3,
+        "bytes": 216317,
+        "distinct_pairs": 98,
+        "exclusive_pairs": 93,
+        "hosts_seen": 146,
+        "indexed": 91,
+        "observations": 790,
+        "periods": 3,
+        "proposals": 125
+      },
+      "sparrow": {
+        "PRODUCED": 6,
+        "bytes": 185935,
+        "hosts_seen": 1277,
+        "indexed": 6,
+        "observations": 1669
+      },
+      "stanford": {
+        "PRODUCED": 6,
+        "bytes": 344618,
+        "hosts_seen": 255,
+        "indexed": 35,
+        "observations": 452,
+        "retries": 4
+      },
+      "tldp": {
+        "PRODUCED": 8,
+        "bytes": 150807,
+        "hosts_seen": 59,
+        "indexed": 16,
+        "observations": 268,
+        "retries": 1
+      },
+      "webwatch": {
+        "PRODUCED": 1,
+        "bytes": 18279,
+        "distinct_pairs": 33,
+        "exclusive_pairs": 33,
+        "hosts_seen": 69,
+        "indexed": 1,
+        "observations": 152,
+        "periods": 1,
+        "proposals": 49
+      }
+    },
+    "by_year": {
+      "1996": 4858,
+      "1997": 70,
+      "1999": 91,
+      "2001": 212
+    },
+    "completed": 62,
+    "distinct_pairs": 5231,
+    "hosts_seen": 7286,
+    "hosts_without_proposal": 2096,
+    "ncsa_links": {
+      "empty_root_slash": 1880,
+      "exact": 4757
+    },
+    "net_eed": null,
+    "observations": 20543,
+    "original_bytes": 4431303,
+    "queued": 62,
+    "segments": 72,
+    "suggested": 7098
+  },
+  "hosts": 10,
+  "indexes": 15,
+  "pool": 12,
+  "requests": 168,
+  "review_sha256": "7e99b49789b70f705a62a57b72deb747c173efd792367eea096cba11bed1db54",
+  "sha256": "027f97681d11c95953fb5611579baeffdd5244ef241545f5c3df656545d9e20e",
+  "timing": {
+    "acquisition": {
+      "parallel_s": 204.096,
+      "peak": 10,
+      "seconds": 306.6225
+    },
+    "backoffs": [
+      {
+        "completed_elsewhere": 7,
+        "later_completed": true,
+        "provider": "tldp",
+        "providers": [
+          "gazette",
+          "nadigest",
+          "ncsa",
+          "oxford",
+          "sparrow",
+          "stanford"
+        ],
+        "seconds": 30.0
+      },
+      {
+        "completed_elsewhere": 4,
+        "later_completed": true,
+        "provider": "oxford",
+        "providers": [
+          "ncsa",
+          "sparrow",
+          "tldp"
+        ],
+        "seconds": 30.0
+      },
+      {
+        "completed_elsewhere": 3,
+        "later_completed": true,
+        "provider": "stanford",
+        "providers": [
+          "ncsa",
+          "sparrow",
+          "tldp"
+        ],
+        "seconds": 30.0
+      },
+      {
+        "completed_elsewhere": 0,
+        "later_completed": true,
+        "provider": "stanford",
+        "providers": [],
+        "seconds": 30.0
+      },
+      {
+        "completed_elsewhere": 0,
+        "later_completed": true,
+        "provider": "oxford",
+        "providers": [],
+        "seconds": 30.0
+      },
+      {
+        "completed_elsewhere": 1,
+        "later_completed": true,
+        "provider": "stanford",
+        "providers": [
+          "gazette"
+        ],
+        "seconds": 30.0
+      },
+      {
+        "completed_elsewhere": 0,
+        "later_completed": true,
+        "provider": "stanford",
+        "providers": [],
+        "seconds": 30.0
+      }
+    ],
+    "median_original_s": 5.3924,
+    "original_overlap_lower_bound": {
+      "parallel_s": 91.3782,
+      "peak": 9,
+      "seconds": 177.4099
+    },
+    "window_targets": [
+      9,
+      11
+    ]
+  },
+  "unavailable_robots": {
+    "debsrc": 403,
+    "nebraska": 503,
+    "ntk": 503
+  },
+  "windows": {
+    "499545": {
+      "charged": {
+        "debsrc": {
+          "bytes": 0,
+          "requests": 1
+        },
+        "gazette": {
+          "bytes": 741908,
+          "requests": 20
+        },
+        "labour": {
+          "bytes": 106501,
+          "requests": 4
+        },
+        "nadigest": {
+          "bytes": 409429,
+          "requests": 20
+        },
+        "ncsa": {
+          "bytes": 2297747,
+          "requests": 14
+        },
+        "nebraska": {
+          "bytes": 0,
+          "requests": 1
+        },
+        "ntk": {
+          "bytes": 0,
+          "requests": 1
+        },
+        "oxford": {
+          "bytes": 58887,
+          "requests": 17
+        },
+        "scoutse": {
+          "bytes": 494600,
+          "requests": 20
+        },
+        "sparrow": {
+          "bytes": 188760,
+          "requests": 14
+        },
+        "stanford": {
+          "bytes": 288972,
+          "requests": 19
+        },
+        "tldp": {
+          "bytes": 162847,
+          "requests": 20
+        },
+        "webwatch": {
+          "bytes": 20705,
+          "requests": 4
+        }
+      },
+      "curl_bytes": 4775049,
+      "statuses": {
+        "200": 127,
+        "403": 1,
+        "404": 18,
+        "503": 9
+      }
+    },
+    "499546": {
+      "charged": {
+        "oxford": {
+          "bytes": 15665,
+          "requests": 4
+        },
+        "scoutse": {
+          "bytes": 294680,
+          "requests": 7
+        },
+        "stanford": {
+          "bytes": 68043,
+          "requests": 2
+        }
+      },
+      "curl_bytes": 378780,
+      "statuses": {
+        "200": 11,
+        "404": 2
+      }
+    }
+  }
+}
