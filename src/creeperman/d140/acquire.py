@@ -136,6 +136,7 @@ class Acquisition:
         self.lease = lease
         from . import request_clock
         self.group_clock = request_clock.shared(self.grant)
+        self.start_clock = None
         self.memo = getattr(progress, "http_memory", None)
         self.observation_clock = observation_clock or getattr(progress, "observation_clock", clock)
         self.url = self.grant["source_url"]
@@ -235,7 +236,13 @@ class Acquisition:
             delay = max(delay or 0, reset - now if math.isfinite(reset) else 0, 30)
         if self.group_clock:
             self.group_clock.observe(rate=interval)
+        if self.start_clock is not None and interval and url == self.url:
+            self.start_clock.stop()
         if delay is not None or status in (401, 403, 425, 429, 503):
+            if self.start_clock is not None:
+                # Halt unstarted sibling sockets before this response is
+                # journaled, acknowledged or observed by the coordinator.
+                self.start_clock.stop()
             # Explicit access refusals remain separate from temporary pressure.
             fallback = 3600 if status in (401, 403) else 30
             if self.pace and status not in (401, 403) and delay is not None:
@@ -316,6 +323,8 @@ class Acquisition:
             self.pace.sample["complete"] = False
         self.persist(self.cost)
         try:
+            if self.start_clock is not None:
+                self.start_clock.before_open(self)
             self._deadline()
             self.previous = self.clock()
             options = {"check_deadline": self._deadline} if _takes_deadline(self.opener) else {}
@@ -405,7 +414,7 @@ class Acquisition:
                     self.cost["interval_s"] = self.interval = self.pace.interval()
                 return code, headers
         except Stop as exc:
-            if exc.reason in ("grant_expired", "robots_time_window"):
+            if exc.reason in ("grant_expired", "robots_time_window", "publisher_paused"):
                 # Deadline checks only run before this physical HTTP request.
                 self.cost["requests"] -= 1
             self.cost["unknown"] = False

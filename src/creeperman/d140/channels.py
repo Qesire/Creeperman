@@ -100,6 +100,7 @@ class Calls:
         self.claim_seconds = 0.0
         self.granted_at = self.submit_at = None
         self.retained_html = False
+        self.network_grant = False
         self.control_bound = False
         self.format = None
         self.narrow = False
@@ -147,6 +148,8 @@ class Calls:
                 task = result["tasks"][0]
                 self.format = task.get("format")
                 self.retained_html = self.format == "html" and task.get("transport") == "retained"
+                # A cached continuation also has transport=https but no GET.
+                self.network_grant = task.get("grant", {}).get("requests_max", 0) > 0
         elif self.granted_at is not None and "network_done" in body["renew"] and result["renewal"]["active"]:
             self.released = True
             # Keep replacement overlap when even the faster of the two
@@ -361,7 +364,17 @@ def run(node, args, log):
             offer = max(quotes.room(now, len(network), offer), releases)
             if local and local.active:
                 offer = min(offer, max(0, local.limit(flow.capacity)-len(running)))
-            if offer and flow.offer(now, len(running), offer) > live[0]:
+            # A zero quote describes only the instant of the last grant.
+            # When every current lane is occupied, leave one idle scout
+            # for a later arrival without fabricating positive headroom.
+            # It still takes the normal long-poll, cooldown and retry path.
+            growth = offer
+            if (not growth and flow.automatic and not paused and not probing and not recovering
+                    and len(running) == flow.target < flow.capacity
+                    and now >= max(next_probe, quotes.forecast)
+                    and any(jobs[k].frontier.network_grant for k in network)):
+                growth = 1
+            if growth and flow.offer(now, len(running), growth) > live[0]:
                 updated = 0.0
             if now >= updated:
                 # Limit *new* claims by current RAM. Never revoke a running

@@ -14,7 +14,7 @@ from ..locking import collector_lock
 from . import directory_bot, publisher_directories as pd, publisher_discovery as discovery
 from . import publisher_stream, publisher_window as window
 from .acquire import open_source
-from .common import MIB, checked, database, decode, digest, fingerprint, identifier, integer, mkdir, require, save
+from .common import MIB, checked, database, decode, digest, fingerprint, identifier, integer, mkdir, require, save, seconds
 from .discover import Owner
 from .http_memory import Memory
 
@@ -136,7 +136,7 @@ class Feed:
 
     def __init__(self, frontier, root, *, terms, provider, max_pending, shared_inputs,
                  output_max_bytes=4*MIB, agent="Creeperman-D140", history=None,
-                 acquire=False, opener=open_source):
+                 acquire=False, opener=open_source, concurrency="auto", start_interval_s=0):
         self.frontier = frontier
         self.kind = frontier.kind
         require(self.kind == "recorded" and shared_inputs is True,
@@ -153,14 +153,22 @@ class Feed:
         self.agent, self.opener = agent, opener
         self.routes = {provider: dict(provider=provider, output_max_bytes=self.output, bytes_max=window.SIZE)}
         self.owner = None
+        self.lanes = {}
+        self.confirmed = Memory()
+        # Explicit provider consent is independent of the worker pool.
+        parallel = frontier.publisher and provider in frontier.publisher["parallel"]
+        cap = min(self.limit, frontier.limits.connections, frontier.limits.window)
+        self.width = min(cap, integer(concurrency, 1)) if concurrency != "auto" else cap
+        self.spacing = seconds(start_interval_s)
+        self.pipelined = acquire and bool(parallel) and (self.width > 1 or self.spacing > 0)
+        require(not acquire or not self.spacing or parallel, "start pacing requires a windowed publisher")
         if acquire:
             cfg = frontier.discovery
             require(cfg and cfg.get("publisher_provider") == provider and provider in cfg["providers"]
                     and window.HOST in frontier.providers[provider]["hosts"]
                     and cfg["providers"][provider]["requests_max"] >= 2,
                     "missing publisher discovery budget")
-            self.owner = _Journal(self.work/"grants", frontier, self, node=cfg["node"], kind=self.kind,
-                                  lane="pages", agent=agent, clock=self.clock, limits=frontier.limits)
+            self.owner = self._lane(0)
         self.checkpoint = self.work/"state.json"
         self._previous = None
         self._coverage = None
@@ -169,6 +177,25 @@ class Feed:
         self.version = directory_bot.implementation("pastinter-v1")
         with database(frontier.path, schema=DDL):
             pass
+
+    def _lane(self, slot):
+        if slot not in self.lanes:
+            root = self.work/"grants"
+            if slot:
+                root = root/("slot-"+str(integer(slot,1)))
+                require(not root.is_symlink(), "linked publisher journal")
+            self.lanes[slot] = _Journal(root, self.frontier, self, node=self.frontier.discovery["node"],
+                    kind=self.kind, lane="pages", agent=self.agent, clock=self.clock, limits=self.frontier.limits)
+        return self.lanes[slot]
+
+    def _recover(self):
+        self.owner.recover()
+        # A smaller current window must still finish every earlier report.
+        for prior in sorted(self.owner.state.glob("slot-*/request.json")):
+            slot = int(prior.parent.name[5:])
+            require(prior.parent.name == f"slot-{slot}" and slot > 0 and not prior.is_symlink(),
+                    "invalid publisher journal")
+            self._lane(slot).recover()
 
     def _depth(self):
         # Buffered originals and delivered-but-unacknowledged batches both
@@ -304,10 +331,10 @@ class Feed:
             counts["without_entries"] += int(not entries)
         return waiting-len(pending)
 
-    def tick(self):
+    def tick(self, *, stop=None, progress=None):
         with collector_lock(self.work/"turn"):
             if self.owner:
-                self.owner.recover()
+                self._recover()
             depth = self._depth()
             if depth >= self.limit:
                 return dict(state="backpressure", depth=depth, created=0, poll_after_s=.5)
@@ -320,12 +347,26 @@ class Feed:
             remaining = self._admit(state, catalog, self.limit-depth, counts)
             wave = None
             if self.owner and not counts["checked"] and state["pending"]:
+                def receive():
+                    nonlocal state, remaining
+                    observed = {}
+                    state = self._read(observed)
+                    room = max(0, self.limit-self._depth())
+                    remaining = self._admit(state, catalog, room, counts)
+                    return state, self._prices(state, catalog, observed)
+
+                def update(row):
+                    progress({**row, **counts})
+
+                rolling = (receive, stop, update if progress else None) if self.pipelined else None
+                starts = None if stop is not None else self.limit-depth
                 wave = window.advance(self.root, state, self._prices(state, catalog, receipts), agent=self.agent,
-                                      capacity=1, timeout=self.frontier.limits.timeout, clock=self.clock,
-                                      opener=self.opener, max_starts=1, owner=self.owner)
+                                      capacity=self.width if rolling else 1, timeout=self.frontier.limits.timeout,
+                                      clock=self.clock, opener=self.opener, owner=self.owner, rolling=rolling,
+                                      max_starts=starts if rolling else 1)
                 # Re-discover even on idle. The window may just have restored
                 # a lost final receipt without making an HTTP request.
-                if wave.get("received_pages") or wave["state"] in ("idle", "cooldown"):
+                if (not rolling and wave.get("received_pages")) or wave["state"] in ("idle", "cooldown"):
                     state = self._read()
                     remaining = self._admit(state, catalog, self.limit-depth, counts)
             coverage = self._coverage

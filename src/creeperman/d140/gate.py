@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS discovery_attempts(
  window INTEGER,issued REAL,expires REAL,requests_max INTEGER,bytes_max INTEGER,reported REAL,reason TEXT,
  cost BLOB,report_hash TEXT,receipt BLOB);
 CREATE INDEX IF NOT EXISTS discovery_history ON discovery_attempts(lane,issued);
+CREATE INDEX IF NOT EXISTS active_searches ON discovery_attempts(provider,lane,expires)
+ WHERE reported IS NULL;
 CREATE TABLE IF NOT EXISTS discovery_responses(
  attempt_id TEXT PRIMARY KEY REFERENCES discovery_attempts,sha256 TEXT,bytes INTEGER);
 """
@@ -270,6 +272,15 @@ def claim(frontier, db, node, body, now):
         result["pull_sources"] = True
     if not demand:
         return result
+    if publisher and frontier.publisher and provider in frontier.publisher["parallel"]:
+        # Reserve downstream space for pages whose bodies have not arrived
+        # yet. This decision shares the writer transaction with the grant.
+        active, duplicate = db.execute("""SELECT count(*),max(url_sha256=?) FROM discovery_attempts
+            WHERE provider=? AND lane='pages' AND reported IS NULL AND expires>?""",
+            (fingerprint(request["url"]), provider, now)).fetchone()
+        if active >= demand or duplicate:
+            return {**result, "demand": 0, "state": "search_inflight", "retry_after_s": 1}
+        result["demand"] -= active
     if "url" not in request:
         if frontier.publisher and lane == "pages":
             result["page_hosts"] = sorted({host for key in cfg["providers"]

@@ -147,7 +147,7 @@ class Dispatch:
 
 def _cooldown(record):
     cost = record["cost"]
-    return max(record.get("until", 0), record["at"] +
+    return max(record.get("until", 0), record.get("start_after", 0), record["at"] +
                max(cost.get("retry_after_s", 0), cost.get("interval_s", 0)))
 
 
@@ -172,7 +172,7 @@ def _retry_at(failed_at, count):
     return failed_at + min(3600, 30 * 2**min(7, count-1))
 
 
-def _one(base, task, agent, robots, interval, timeout, opener, clock, owner=None):
+def _one(base, task, agent, robots, interval, timeout, opener, clock, owner=None, *, rolling=False, starts=None):
     uri, request = task["url"], uid()
     started = clock()
     marker = mkdir(base / "attempts") / (request + ".json")
@@ -200,6 +200,8 @@ def _one(base, task, agent, robots, interval, timeout, opener, clock, owner=None
     tx = Acquisition(lease, cost, report, agent=agent, timeout=timeout, clock=clock, opener=opener)
     if owner is not None:
         tx.memo = owner.memory
+    if starts is not None:
+        tx.start_clock = starts
     tx.robots.update(robots)
     report(cost)
     result = {}
@@ -225,6 +227,8 @@ def _one(base, task, agent, robots, interval, timeout, opener, clock, owner=None
         # this on the attempt too, in case latest.json is never committed.
         if exc.reason == "network_gaierror":
             cost["retry_after_s"] = max(30, cost.get("retry_after_s", 0))
+    if starts is not None:
+        result["start_after"] = getattr(tx, "start_after", 0)
     result.update(**provenance, cost=cost, state="received" if result["code"] == 200 else "incomplete",
                   seconds=max(0, clock()-started), reported=clock())
     # A granted success is visible to retained readers only after the
@@ -235,7 +239,8 @@ def _one(base, task, agent, robots, interval, timeout, opener, clock, owner=None
             save(base / (fingerprint(uri)+".json"), result)
     if owner is not None:
         owner.stage(result, raw if result["code"] == 200 else None)
-        owner.finish(result)
+        if not rolling:
+            owner.finish(result)
     return result, tx.robots
 
 
@@ -290,7 +295,7 @@ def timeout_for(samples, *, initial=30):
 
 
 def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=time, opener=open_source,
-            max_starts=None, owner=None):
+            max_starts=None, owner=None, rolling=None):
     """One asynchronous wave, with congestion feedback and no repeated successful requests.
 
     The first response establishes site rules. Explicit spacing serializes
@@ -302,7 +307,10 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
     """
     if max_starts is not None and not integer(max_starts, 0):
         return dict(state="paused", pages=0, requests=0, bytes=0)
-    if owner is not None:
+    if rolling is not None:
+        require(owner is not None and owner.producer.pipelined and owner.producer.owner is owner,
+                "unregistered publisher pipeline")
+    elif owner is not None:
         require(capacity == 1 and max_starts == 1, "one grant per publisher turn")
     capacity = parser_slots() if capacity is None else integer(capacity, 1)
     require(agent.strip() and (timeout is None or integer(timeout, 1)), "an identifying user agent and timeout are required")
@@ -329,7 +337,7 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
             # An overlapping sibling may have saved latest.json after this
             # attempt but before its response was incorporated into that file.
             ended = item["expires_at"] if item.get("error") == "interrupted" else item["reported"]
-            until = max(until, _cooldown(dict(at=ended, cost=item["cost"])))
+            until = max(until, _cooldown(dict(at=ended, cost=item["cost"], start_after=item.get("start_after", 0))))
             if item["state"] == "incomplete":
                 failures[url] = max(failures.get(url, 0), ended)
                 counts[url] += 1
@@ -359,6 +367,10 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
             if math.isfinite(retry):
                 return dict(state="cooldown", until=retry, deferred=deferred, outstanding=len(outstanding))
             return dict(state="idle", outstanding=len(outstanding))
+        if rolling:
+            from .publisher_pipeline import run
+            return run(owner.producer, old, state, tasks, failures, counts, outstanding, retry,
+                       capacity, max_starts, timeout, *rolling)
         dispatch = Dispatch(tasks, _chapters(root, tasks), state["plan"]["searches"],
                             failures, old.get("chapter_gap"),
                             rotation=old.get("page_rotation", dict(starts=0, cursor="")))

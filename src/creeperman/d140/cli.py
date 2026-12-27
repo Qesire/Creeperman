@@ -355,7 +355,14 @@ class Node:
                     seed_provider_history(frontier, queue, checksum)
                 feeder = Feed(frontier, self.path(opts.pop("root")), history=queue,
                               acquire=args.acquire, **opts)
-                return _run(feeder.tick, args, publisher=feeder if args.acquire else None)
+                job = feeder.tick
+                if feeder.pipelined and args.continuous:
+                    def stopping():
+                        return bool((args.stop_file and args.stop_file.exists())
+                                    or (args.pause_file and args.pause_file.exists()))
+                    def job():
+                        return feeder.tick(stop=stopping, progress=_log)
+                return _run(job, args, publisher=feeder if args.acquire else None)
         if cmd == "supply":
             from .history import inventory_databases, seed_provider_history
             from .supply import Supply
