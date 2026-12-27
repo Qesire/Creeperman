@@ -258,7 +258,7 @@ def claim(frontier, db, node, body, now):
     require(type(publisher) is bool, "invalid publisher request")
     index = request.get("directory_index")
     if index is not None:
-        from .directory_feed import INDEXES
+        from .directory_feed import INDEXES, index_requests
         require(isinstance(index, str) and index in INDEXES and lane == "pages" and not publisher
                 and provider and request.get("url") == INDEXES[index]
                 and request["formats"] == ["text" if index == "lsm" else "html"],
@@ -313,9 +313,10 @@ def claim(frontier, db, node, body, now):
         return {**result, "state": "region_not_authorized"}
     ceiling = cfg["providers"][provider]
     periodical = lane == "periodical"
+    requests = ceiling["requests_max"] if periodical or publisher else 1
     if index is not None:
-        require(ceiling["requests_max"] >= 2, "budget directory robots check")
-    requests = ceiling["requests_max"] if periodical or publisher else (2 if index is not None else 1)
+        requests = index_requests(index)
+        require(ceiling["requests_max"] >= requests, "budget directory robots check")
     require(not publisher or requests >= 2, "budget the publisher robots request")
     require(not periodical or requests >= 2, "budget the IA robots request")
     reserve = {"provider": provider, "reuse": None, "requests_max": requests, "bytes_max": ceiling["bytes_max"]}

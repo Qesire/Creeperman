@@ -10,10 +10,13 @@ import hashlib
 
 from .. import source_review
 from . import historical_indexes as indexes, labour_directory, ncsa_directory, oxford_directory
-from . import scout_subjects, webwatch_directory
+from . import botany_directory, dlib_directory, issue_catalogs, scout_subjects, webby_directory, webwatch_directory
 from .common import require
 
 PARSERS = {
+    "botany": botany_directory,
+    **{k: webby_directory for k in indexes.WEBBY},
+    **{k: dlib_directory for k in indexes.DLIB},
     "ncsa": ncsa_directory,
     "oxford": oxford_directory,
     "labour": labour_directory,
@@ -21,6 +24,9 @@ PARSERS = {
     **{key: scout_subjects for key in indexes.SUBJECTS},
 }
 ROUTES = {
+    botany_directory.RECIPE: ("A5", "review", "daily-botanical-selection-and-issue"),
+    dlib_directory.RECIPE: ("A5", "review", "pointers-table-and-dated-masthead"),
+    webby_directory.RECIPE: ("A5", "review", "award-list-and-visible-address"),
     oxford_directory.RECIPE: ("A5", "review", "cti-month-and-selected-website"),
     labour_directory.RECIPE: ("A5", "review", "labour-award-week-and-printed-address"),
     ncsa_directory.RECIPE: ("A5", "review", "mosaic-day-and-displayed-website"),
@@ -30,6 +36,13 @@ ROUTES = {
 
 
 def identify(url):
+    for page, root in issue_catalogs.CATALOGS.items():
+        if url == root:
+            parser = webby_directory if page == "webby" else dlib_directory
+            return "metadata_only", (parser.RECIPE,)
+    if url in issue_catalogs.PAGES.values():
+        parser = webby_directory if url.startswith(issue_catalogs.PRESS) else dlib_directory
+        return "metadata_only", (parser.RECIPE,)
     for key, parser in PARSERS.items():
         if url == indexes.ROOTS[key] or (key in indexes.SUBJECTS and url == indexes.ROOTS[key]+"?page=1"):
             return "metadata_only", (parser.RECIPE,)
@@ -51,8 +64,13 @@ def proposals(task, body, records):
         "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}, "unbound original")
     found = Counter()
     for row in records:
+        if row["record_type"] != "observation":
+            continue
         observation = row["record"]
-        if row["record_type"] != "observation" or observation.get("kind") != "html_reference":
+        if key in indexes.WEBBY:
+            if observation.get("kind") != "text_url" or observation.get("reference_role") != "visible_text":
+                continue
+        elif observation.get("kind") != "html_reference":
             continue
         require(observation["source_original_url"] == url and observation["source_id"] == task["source_id"]
                 and observation["origin_family"] == key, "foreign HTML reference")

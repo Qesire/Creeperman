@@ -10,8 +10,10 @@ import re
 from urllib.parse import urlsplit
 
 from .common import require
+from .issue_catalogs import DLIB, ISSUES, MONTHS, PAGES, WEBBY, original_pattern
 
 ROOTS = {
+    "botany": "https://www.ou.edu/cas/botany-micro/bot-linx/index.shtml",
     "ncsa": "https://www.kitchencloset.com/realstuff/ncsa/whats_new-archive/1996/",
     "sparrow": "https://www.hedweb.com/siteoday/",
     "stanford": "https://web.stanford.edu/group/swain/nsflibnews/index.html",
@@ -26,6 +28,8 @@ ROOTS = {
     "tldp": "https://tldp.org/HOWTO/Commercial-HOWTO.html",
 }
 
+ROOTS.update({key: PAGES[key] for key in (*WEBBY, *DLIB)})
+
 SUBJECTS = {"scoutse": "Science & Engineering", "scoutbe": "Business & Economics",
             "scoutss": r"Social Sciences(?: & Humanities)?"}
 # Only follow the second archive page through an observed Next link.
@@ -33,6 +37,8 @@ CONTINUATIONS = {k+"2": k for k in SUBJECTS}
 
 # Path, rank, source-tree group, role, collection, area.
 ROUTES = {
+    "botany": (r"/cas/botany-micro/bot-linx/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(9[6-9]|0[01])\.shtml",
+               3, "A5", "directory", "botanical-links", "us"),
     "ncsa": (r"/realstuff/ncsa/whats_new-archive/1996/whats-new-960([1-6])\.html",
              3, "A5", "directory", "ncsa-mosaic", "us"),
     "sparrow": (r"/(?:siteoday/)?sotdfile\.htm|/siteoday/(?:199[89]|200[01])\.htm",
@@ -52,11 +58,14 @@ ROUTES = {
     "tldp": (r"/HOWTO/Commercial-HOWTO-([6-9]|1[0-9]|2[01])\.html",
              2, "R", "software-index", "commercial-howto", "global"),
 }
+for key, (_, slug, _) in WEBBY.items():
+    ROUTES[key] = ("/press/press-releases/"+re.escape(slug)+"/", 3, "A5", "directory", "webby-awards", "us")
+for key in DLIB:
+    ROUTES[key] = (original_pattern(key), 3, "A5", "directory", "dlib-pointers", "us")
 for key in SUBJECTS:
     ROUTES[key] = ("/report/"+key[-2:]+r"/(199[7-9]|200[01])/([0-9]{2})([0-9]{2})",
                    3, "A5", "directory", "internet-scout-"+key[-2:], "us")
 
-MONTHS = "January February March April May June July August September October November December".split()
 DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
 
 
@@ -76,6 +85,13 @@ def route(key, url):
 
 
 def check_index(key, text):
+    if key in WEBBY:
+        require(f'<option value="{ROOTS[key]}" selected>{WEBBY[key][0]}</option>' in text,
+                "wrong Webby press archive")
+    if key in ISSUES:
+        family, _, month = ISSUES[key]
+        require(f"<title>D-Lib Magazine ({month} {DLIB[family]})</title>".casefold() in text.casefold(),
+                "wrong D-Lib issue")
     if key == "tldp":
         require(re.search(r"v5\.38,\s+7 March 1999\b", text), "wrong HOWTO edition")
     if key == "ncsa":
@@ -97,6 +113,16 @@ def years(key, url, label, before, section):
         return ()
     path = urlsplit(url).path
     label = " ".join(label.split())
+    if key == "botany":
+        year = 1900+int(m[2]) if m[2].startswith("9") else 2000+int(m[2])
+        if label in MONTHS and label[:3].lower() == m[1] and section == year:
+            return (year,)
+        return ()
+    if key in WEBBY:
+        year, _, expected = WEBBY[key]
+        return (year,) if label == expected else ()
+    if key in DLIB:
+        return (DLIB[key],) if label.casefold() == "pointers in this column" else ()
     if key == "ncsa":
         if label == path.rsplit("/", 1)[1]:
             return (1996,)

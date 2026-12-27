@@ -17,7 +17,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
-from . import historical_indexes as historical
+from . import historical_indexes as historical, issue_catalogs
 from .acquire import Acquisition, Stop, open_source
 from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
@@ -25,11 +25,25 @@ from .lsm_directory import ARCHIVE
 
 INDEXES = {
     **historical.ROOTS,
+    **issue_catalogs.CATALOGS,
+    **issue_catalogs.PAGES,
     **{next_key: historical.ROOTS[k]+"?page=1" for next_key, k in historical.CONTINUATIONS.items()},
     "lsm": ARCHIVE,
     "impress": "https://internet.watch.impress.co.jp/www/backno/kikaku.htm",
     "education": "https://www.educationworld.com/awards/past/months/arc_r0599.shtml",
 }
+
+
+def index_requests(key):
+    # Oklahoma serves its rules via one same-origin HTTP redirect. The Hub
+    # still checks the provider ceiling and reserves all physical requests.
+    return 3 if key == "botany" else 2
+
+
+def _family(page):
+    if page in issue_catalogs.ISSUES:
+        return issue_catalogs.ISSUES[page][0]
+    return historical.CONTINUATIONS.get(page, page)
 
 
 class Index(Owner):
@@ -71,17 +85,35 @@ class Index(Owner):
         self._verified(item)
         save(self.snapshot, item)
 
+    def _expanded_grant(self, item):
+        if item.get("blocked") != "request_grant_exhausted" or item.get("url") != self.url:
+            return False
+        allowed = index_requests(self.key)
+        if allowed > self.control.discovery["providers"][self.provider]["requests_max"]:
+            return False
+        with database(self.control.path) as db:
+            receipt = db.execute("""SELECT requests_max FROM discovery_attempts
+                WHERE attempt_id=? AND provider=? AND node_id=? AND url_sha256=? AND lane='pages'
+                AND reason='request_grant_exhausted' AND reported<expires""",
+                (item.get("attempt_id"), self.provider, self.node, fingerprint(self.url))).fetchone()
+        return bool(receipt and receipt[0] < allowed)
+
     def read(self, *, acquire=False):
         with collector_lock(self.state/"turn"):
             self.recover(publish=self._publish)
             if self.review.exists():
-                reason = decode(self.review.read_bytes()).get("blocked")
+                item = decode(self.review.read_bytes())
+                reason = item.get("blocked")
                 require(isinstance(reason, str), "incomplete directory review")
-                raise ValueError("blocked directory index " + reason)
+                if not acquire or not self._expanded_grant(item):
+                    raise ValueError("blocked directory index " + reason)
+                self.review.replace(self.state/("review-"+fingerprint(item)+".json"))
             if self.snapshot.exists():
                 return self._verified(decode(self.snapshot.read_bytes()))
             if not acquire:
                 return None
+            require(self.control.discovery["providers"][self.provider]["requests_max"] >= index_requests(self.key),
+                    "budget directory robots check")
             request = self._request(self.url)
             request["discovery"]["directory_index"] = self.key
             save(self.journal, {"phase": "CLAIM", "request": request})
@@ -136,7 +168,7 @@ class _Links(HTMLParser):
                 self.toc = re.fullmatch(r"toc([0-9]{1,3})", section)
                 if self.toc:
                     self.section = None
-            elif re.fullmatch(r"\d{4}", section):
+            elif self.key != "botany" and re.fullmatch(r"\d{4}", section):
                 self.section = int(section)
             self.link = None
             if fields.get("href") and sum(k == "href" for k, _ in attrs) == 1:
@@ -150,6 +182,10 @@ class _Links(HTMLParser):
             self.link = None
 
     def handle_data(self, text):
+        if self.key == "botany" and not self.link:
+            year = re.search(r"\b([12][0-9]{3})\s*:?\s*$", text)
+            if year:
+                self.section = int(year[1])
         if self.toc and "Table of Contents" in text:
             issue = re.search(r"Issue #(\d+)", text)
             year = re.search(r"\b(199[6-9]|200[01])\b", text)
@@ -165,13 +201,18 @@ def candidates(key, body, *, next_pages=None):
     """Search observed links, binding article and edition dates to their indexes."""
     base = INDEXES[key]
     page_key = key
-    key = historical.CONTINUATIONS.get(page_key, page_key)
+    key = _family(page_key)
     parser = _Links(key)
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
         text = body.decode("cp932" if key == "impress" else "latin1")
-    historical.check_index(key, text)
+    if key in issue_catalogs.CATALOGS:
+        observed = issue_catalogs.children(key, text)
+        if next_pages is not None:
+            next_pages.update(observed)
+        return []
+    historical.check_index(page_key, text)
     parser.feed(text)
     parser.close()
     if key == "education":
@@ -183,10 +224,16 @@ def candidates(key, body, *, next_pages=None):
         if (next_pages is not None and page_key == key and key in historical.SUBJECTS
                 and href == urlsplit(base).path+"?page=1" and label.strip().casefold() == "next ›"):
             next_pages.add(key+"2")
-        if not label.strip() or re.search(r"[\x00-\x20\\#?]", href):
+        target = href
+        if key in historical.DLIB:
+            number = issue_catalogs.ISSUES[page_key][1]
+            if href != f"{number:02d}clips.html#pointers":
+                continue
+            target = href.split("#")[0]
+        if not label.strip() or re.search(r"[\x00-\x20\\#?]", target):
             continue
         try:
-            parsed = urlsplit(urljoin(base, href))
+            parsed = urlsplit(urljoin(base, target))
         except ValueError:
             continue
         if parsed.netloc != urlsplit(base).netloc or parsed.scheme not in ("http", "https"):
@@ -253,7 +300,7 @@ def prepare(hub, key, provider, item, history=None):
     if key in ("lsm", "ncsa"):
         source["charset"] = "iso-8859-1"
     return hub.prepare(source, provider=provider, transport="https", contract="directory-"+key+"-v1",
-                       priority=item["rank"], requests_max=3 if key == "education" else 2,
+                       priority=item["rank"], requests_max=3 if key == "education" else index_requests(key),
                        bytes_max=4*MIB, input_max_bytes=3*MIB,
                        output_max_bytes=8*MIB, history_db=history)
 
@@ -264,7 +311,7 @@ class Feed:
     def __init__(self, hub, root, *, providers, max_pending=3, history=None, acquire=False,
                  agent="Creeperman-D140", opener=open_source, exclude=()):
         require(hub.publisher and providers and set(providers) <= INDEXES.keys()
-                and not set(providers).intersection(historical.CONTINUATIONS),
+                and not set(providers).intersection(historical.CONTINUATIONS.keys() | issue_catalogs.PAGES.keys()),
                 "expected registered directory roots")
         hosts = {urlsplit(INDEXES[key]).hostname for key in providers}
         require(len(hosts) == len(set(providers.values())), "one provider per directory host")
@@ -275,6 +322,7 @@ class Feed:
         self.exclude = set(exclude)
         self.pending, self.next_check, self.futures = {}, {}, {}
         self.problems = {}
+        self.cooldowns = {}
 
     def _fill(self, index, pending):
         from . import gate
@@ -295,7 +343,7 @@ class Feed:
         added = 0
         while pending and added < min(self.limit-depth, demand):
             item = pending[-1]
-            route = historical.CONTINUATIONS.get(index.key, index.key)
+            route = _family(index.key)
             prepared = prepare(hub, route, provider, item, self.history)
             with database(hub.path, write=True) as db:
                 result = hub.register(db, prepared)
@@ -310,7 +358,11 @@ class Feed:
             return "waiting", 0
         if key not in self.pending:
             if key not in self.futures:
+                if any(self.indexes[k].provider == index.provider for k in self.futures):
+                    return "reading", 0
                 if self.acquire and not any(p.exists() for p in (index.journal, index.snapshot, index.review)):
+                    if time.monotonic() < self.cooldowns.get(index.provider, 0):
+                        return "cooldown", 0
                     from . import gate
                     hub = index.control
                     with database(hub.path) as db:
@@ -319,8 +371,6 @@ class Feed:
                         demand, reason = gate._demand(hub, db, hub.clock(), request, observe_pages=True)
                     if not demand:
                         return reason, 0
-                if any(self.indexes[k].provider == index.provider for k in self.futures):
-                    return "reading", 0
                 self.futures[key] = pool.submit(index.read, acquire=self.acquire)
             if not self.futures[key].done():
                 return "reading", 0
@@ -329,19 +379,22 @@ class Feed:
                 reason = getattr(index, "wait_reason", "missing_index")
                 delay = 1 if reason in ("no_online_capacity", "buffered") else max(1, index.wait)
                 self.next_check[key] = time.monotonic() + delay
+                if reason == "cooldown" or reason.startswith("service_backoff_"):
+                    self.cooldowns[index.provider] = self.next_check[key]
                 return reason, 0
             next_pages = set()
             links = candidates(key, body, next_pages=next_pages)
-            require(links, "index contains no recognized entries")
-            for follow in next_pages:
+            require(links or (key in issue_catalogs.CATALOGS and next_pages), "index contains no recognized entries")
+            for follow in sorted(next_pages):
                 self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
                                              agent=index.agent, opener=index.opener)
             self.pending[key] = [r for r in reversed(links) if r["url"] not in self.exclude]
         pending = self.pending[key]
         if not pending:
             return 0, 0
-        # All issues on the Scout host share the same cap and fill lock.
-        lane = "scoutse" if historical.CONTINUATIONS.get(key, key) in historical.SUBJECTS else key
+        # Use the same lock across feeds, including those configured with
+        # disjoint subsets of the collections on a shared host.
+        lane = next(k for k, url in INDEXES.items() if urlsplit(url).hostname == urlsplit(index.url).hostname)
         with collector_lock(self.root/lane/"fill"):
             count = self._fill(index, pending)
         return len(pending), count
@@ -364,7 +417,11 @@ class Feed:
         added, status = {}, dict(visited or {})
         # Rotate registered families after a successful enqueue, even when
         # the provider has only one open place.
-        keys = list(self.indexes)
+        # Interleave the same month across years while the two D-Lib
+        # archives share a single budget. Other providers retain rotation.
+        issues = iter(sorted((k for k in self.indexes if k in issue_catalogs.ISSUES),
+                             key=lambda k: issue_catalogs.ISSUES[k][1]))
+        keys = [next(issues) if k in issue_catalogs.ISSUES else k for k in self.indexes]
         for key in keys:
             if key in status:
                 continue
@@ -373,7 +430,8 @@ class Feed:
                 status[key], count = self._step(key, index, pool)
                 if key in self.pending:
                     added[key] = count
-                if count and historical.CONTINUATIONS.get(key, key) in historical.SUBJECTS:
+                if count and any(k != key and other.provider == index.provider
+                                 for k, other in self.indexes.items()):
                     self.indexes[key] = self.indexes.pop(key)
             except ValueError as exc:
                 # A schema or custody problem needs review, not a fresh GET.

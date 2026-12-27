@@ -24,6 +24,7 @@ def subject(key):
 
 
 PAGES = {
+    "botany": b'<p>1998: <a href="jul98.shtml">July</a></p>',
     "ncsa": (b'<title>Index of /realstuff/ncsa/whats_new-archive/1996/</title>'
              b'<a href="whats-new-9601.html">whats-new-9601.html</a>'),
     "stanford": b'<a href="2001/stan011214.html">2001 December 14</a>',
@@ -36,6 +37,12 @@ PAGES = {
     "gazette": (b'<a name="toc73">Issue #73 Table of Contents 2001</a>'
                 b'<a href="issue73/lg_bytes.html">News Bytes</a>'),
     "tldp": b'v5.38, 7 March 1999<br>6. <a href="Commercial-HOWTO-6.html">Web</a>',
+    **{key: (f'<option value="{feed.INDEXES[key]}" selected>{year}</option>'
+             f'<a href="/press/press-releases/{slug}/">{title}</a>').encode()
+       for key, (year, slug, title) in hi.WEBBY.items()},
+    **{key: (f'<TITLE>D-Lib Magazine (January {year})</TITLE>'
+             '<a href="01clips.html#pointers">Pointers in this Column</a>').encode()
+       for key, year in hi.DLIB.items()},
     **{key: subject(key) for key in hi.SUBJECTS},
 }
 
@@ -126,3 +133,105 @@ def test_only_one_verified_selector_per_native_row():
         review.proposals(task, body+b" ", rows)
     with pytest.raises(ValueError):
         review.proposals(dict(task, source_id="other"), body, rows)
+
+
+def test_archive_children_require_exact_observed_edition_links():
+    for k, body, expected in (
+        ("webby", f'<option value="{feed.INDEXES["webby98"]}">1998</option>', "webby98"),
+        ("dlibyear98", '<p class="archive"><span>February 1998 &#150; Volume 4 Issue 2</span>'
+         ' [&nbsp;<a href="dlib/february98/02contents.html">Full Contents</a>&nbsp;]</p>', "dlib9802"),
+    ):
+        pages = set()
+        assert not feed.candidates(k, body.encode(), next_pages=pages)
+        assert pages == {expected}
+        assert material_routes.identify({"url": feed.INDEXES[expected]})[0] == "metadata_only"
+        for bad in (body.replace("1998", "2000", 1), body.replace('">', '?other">'),
+                    body.replace(">1998<", ">2000<").replace("Volume 4", "Volume 6"), body.replace("https:", "http:").replace("Issue 2", "Issue 4")):
+            pages.clear()
+            feed.candidates(k, bad.encode(), next_pages=pages)
+            assert not pages
+
+
+def test_pointers_only_remove_exact_section_fragment():
+    page = PAGES["dlib98"].replace(b"January", b"February").replace(b"01clips", b"02clips")
+    row, = feed.candidates("dlib9802", page)
+    assert row["url"].endswith("/february98/02clips.html") and row["href"] == "02clips.html#pointers"
+    assert row["index"] == feed.INDEXES["dlib9802"]
+    for bad in (b"02clips.html#news", b"03clips.html#pointers", b"02clips.html?out#pointers"):
+        assert not feed.candidates("dlib9802", page.replace(b"02clips.html#pointers", bad))
+    with pytest.raises(ValueError):
+        feed.candidates("dlib0002", page)
+
+
+def _online(root, key, ceiling=3):
+    from urllib.parse import urlsplit
+
+    hub = Frontier(root/"hub", data_kind="recorded", consumer_id="pc",
+                   workers={"d": ["discovery"], "a": ["html"]},
+                   providers={"site": dict(hosts=[urlsplit(feed.INDEXES[key]).hostname], interval_s=0,
+                                            window_seconds=3600, requests=20, bytes=64*MIB)},
+                   discovery=dict(node="d", low=2, high=6, providers={"site": dict(requests_max=ceiling, bytes_max=3*MIB)}),
+                   publisher=dict(reserve_bytes=0, claimants=["a"]))
+    box = Outbox(root/"box", "a", "recorded", soft=128*MIB, hard=256*MIB, reserve=0)
+    worker = Worker(box, hub, capabilities=["html"])
+    assert worker.tick()["state"] == "waiting"
+    worker.close()
+    return hub
+
+
+def test_robot_redirect_budget_includes_index_and_original(tmp_path, monkeypatch):
+    from d140_support import responses
+    rules = [(301, {"Location": "/home/robots.txt"}, b""), (200, {}, b"User-agent: *\nAllow: /\n")]
+    hub = _online(tmp_path, "botany")
+    idx = feed.Index(hub, tmp_path, "botany", "site",
+                     opener=responses(*rules, *rules, (200, {}, PAGES["botany"])))
+    with monkeypatch.context() as old:
+        old.setattr(feed, "index_requests", lambda key: 2)
+        with pytest.raises(ValueError, match="request_grant_exhausted"):
+            idx.read(acquire=True)
+        with pytest.raises(ValueError, match="request_grant_exhausted"):
+            idx.read(acquire=True)
+    with pytest.raises(ValueError, match="request_grant_exhausted"):
+        idx.read(acquire=False)
+    assert idx.read(acquire=True) == PAGES["botany"]
+    assert idx.read(acquire=True) == PAGES["botany"]
+    with database(hub.path) as db:
+        assert db.execute("select requests from providers").fetchone()[0] == 5
+    candidate, = feed.candidates("botany", PAGES["botany"])
+    assert feed.prepare(hub, "botany", "site", candidate)[5] == 3
+    assert len(list(idx.state.glob("review-*.json"))) == 1
+
+
+def test_robot_ceiling_before_claim_and_no_cross_host(tmp_path):
+    from d140_support import responses
+    hub = _online(tmp_path/"small", "botany", ceiling=2)
+    idx = feed.Index(hub, tmp_path/"small", "botany", "site", opener=responses())
+    with pytest.raises(ValueError, match="budget directory"):
+        idx.read(acquire=True)
+    assert not idx.journal.exists()
+    hub = _online(tmp_path/"full", "botany")
+    idx = feed.Index(hub, tmp_path/"full", "botany", "site",
+                     opener=responses((301, {"Location": "https://other.example.org/robots.txt"}, b"")))
+    for _ in range(2):
+        with pytest.raises(ValueError, match="invalid_robots_redirect"):
+            idx.read(acquire=True)
+
+
+def test_catalog_shared_provider_cooldown_does_not_hide_snapshots(tmp_path, monkeypatch):
+    hub = _online(tmp_path, "dlibyear98")
+    owner = feed.Feed(hub, tmp_path, providers={"dlibyear98": "site", "dlibyear00": "site"}, acquire=True)
+    calls = []
+
+    def read(idx, acquire):
+        calls.append(idx.key)
+        idx.wait = 30
+        idx.wait_reason = "cooldown"
+        return None
+
+    monkeypatch.setattr(feed.Index, "read", read)
+    with ThreadPoolExecutor(1) as pool:
+        owner.once(pool)
+        assert calls == ["dlibyear98"]
+        owner.indexes["dlibyear00"].snapshot.touch()
+        owner.once(pool)
+        assert calls == ["dlibyear98", "dlibyear00"]
