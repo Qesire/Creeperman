@@ -1,0 +1,311 @@
+"""Learn directory searches and review yield from acknowledged D140 originals.
+
+The private journal is local to the operator. It contains no source bodies.
+Its atomic projection can be copied to a Frontier, where explicit provider
+scope and a fresh grant are still mandatory. Nothing here writes to B or A.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import gzip
+import hashlib
+from pathlib import Path
+import re
+import time
+from urllib.parse import urlsplit
+
+from .. import source_pages, source_review
+from . import directory_yield, evidence, issue_growth, material_routes, native, proposal_overlap
+from .common import (DEFAULT_LIMITS, MIB, bind, database, decode, digest, fingerprint, identifier,
+                     integer, mkdir, require, save, seconds, wire)
+
+SCHEMA = "d140.directory-growth.v1"
+DDL = """
+CREATE TABLE IF NOT EXISTS debits(
+ aid TEXT PRIMARY KEY, signature TEXT, provider TEXT, reported REAL, requests INTEGER, volume INTEGER,
+ duration REAL, objects INTEGER, failures INTEGER, reviewed TEXT, original TEXT);
+CREATE TABLE IF NOT EXISTS pairs(
+ provider TEXT, pair TEXT, first_seen REAL, PRIMARY KEY(provider,pair)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS citations(
+ url TEXT, provider TEXT, parent TEXT, aid TEXT, witness BLOB, PRIMARY KEY(url,provider,parent)) WITHOUT ROWID;
+"""
+_LIST = re.compile(r"(?:^|/)(?:backissues|backno|archives?|issues|newsletters?|bulletins?|news|whatsnew|"
+                   r"magazines?|directories|journals?|webguide|reviews?)(?:/|\.html?|/index\.html?)?$", re.I)
+_LABEL = re.compile(r"\b(?:annuaire|sites? (?:of the (?:day|week|month|year)|du jour)|"
+                    r"(?:cool|great|best|top|hot) (?:web ?)?sites?|web (?:awards?|directory)|"
+                    r"internet (?:resources|guides?)|newsletter|issue archive|ntknow|ntk)\b|"
+                    r"バックナンバー|注目サイト|サイト大賞|网站评选", re.I)
+_PATH = re.compile(r"https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._~/-]*)?")
+_UNSAFE = re.compile(r"(?i)token|password|logout|login|sign[-_]?in|credential|private|[a-z0-9]{40,}|"
+                     r"\.(?:zip|gz|exe|jpg|gif|pdf|png|mp[34]|doc|iso)$")
+# Printed titles categorize an index only. These signals never qualify an external site.
+def signal(url, label):
+    if _LIST.search(urlsplit(url).path):
+        return "archive"
+    if _LABEL.search(label):
+        return "editorial"
+    return issue_growth.classify("", label) if label and not label.startswith(("http:", "https:")) else None
+
+
+def public(value):
+    if not (isinstance(value, str) and len(value) <= 512 and _PATH.fullmatch(value)
+            and not _UNSAFE.search(value)):
+        return None
+    url = source_pages.page_url(value)
+    if not url:
+        return None
+    parsed = urlsplit(url)
+    if (parsed.hostname.endswith((".local", ".internal", ".localhost", ".onion")) or "//" in parsed.path
+            or len(parsed.hostname) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                                                     for label in parsed.hostname.split("."))):
+        return None
+    return "https://" + parsed.hostname + parsed.path
+
+
+def lead(row, parent):
+    """Only literal, public navigation anchors. Never promote generated source_link rows."""
+    if not (row.get("kind") == "html_reference" and row.get("tag") == "a"
+            and row.get("attribute") == "href" and row.get("reference_role") == "navigation"
+            and row.get("source_original_url") == parent and not row.get("rewrite")
+            and (row.get("extraction") or {}).get("status", "accepted") == "accepted"):
+        return None
+    raw = row.get("raw_reference")
+    if not isinstance(raw, str) or len(raw) > 512 or not _PATH.fullmatch(raw):
+        return None
+    url = public(raw)
+    if not url or public(row.get("original_url")) != url:
+        return None
+    host = urlsplit(url).hostname
+    if row.get("hostname") != host or host.removeprefix("www.") == urlsplit(parent).hostname.removeprefix("www."):
+        return None
+    text = row.get("anchor_text")
+    label = " ".join(text.split())[:160] if isinstance(text, str) else ""
+    kind = signal(url, label)
+    pos = row.get("position")
+    if not kind or not (isinstance(pos, list) and len(pos) == 2 and all(type(n) is int for n in pos)
+                        and pos[0] > 0 and pos[1] >= 0):
+        return None
+    return dict(url=url, href=raw, label=label, position=pos, signal=kind)
+
+
+def inspect_document(folder, task, a, parts, entries, limits=DEFAULT_LIMITS):
+    """Consume the entire receipt group before publishing even the first lead."""
+    from . import historical_review
+
+    ordered = sorted(parts, key=lambda b: b["manifest"]["subbatch_index"])
+    binding = native.validate_sequence([b["manifest"] for b in ordered])
+    parent = task["source_url"]
+    require(task["data_kind"] == "recorded" and task["task_id"] == a["task_id"]
+            and not a["late"] and not a["unknown"] and a["reason"] == "document_verified"
+            and a["outcome"] == "complete" and a["reported"] < a["expires"]
+            and binding["input"]["bytes"] == a["details"]["input_verified_bytes"],
+            "unverified directory original")
+    wanted, matches, links = {}, Counter(), {}
+    for e in entries:
+        (recipe, source, sha), _, pair = proposal_overlap._entry(e)
+        selector = source_review._entry_selector_key(e["selector"])
+        require(selector and selector not in wanted and (source, sha) == (parent, binding["input"]["sha256"])
+                and task["origin_family"] in historical_review.PARSERS
+                and material_routes.identify(task) == ("review_required", (recipe,)), "unbound proposal")
+        wanted[selector] = pair
+    hasher = hashlib.sha256()
+    for b in ordered:
+        m, ack, batch = b["manifest"], b["receipt"], digest(b["batch_id"])
+        require(b["state"] == "CLEANED" and not b["lost"] and b["reported"] <= b["received"]
+                and b["reported"] <= b["retired"] == b["cleaned"]
+                and m["task_id"] == task["task_id"] and m["attempt_id"] == b["attempt_id"] == a["attempt_id"]
+                and batch == m["batch_id"] == ack["batch_id"] and m["payload_sha256"] == ack["sha256"]
+                and b["node_id"] == m["node_id"] == ack["node_id"] == a["node_id"], "unacknowledged segment")
+        for item in evidence.records(Path(folder)/(batch+".ndjson.zst"), task, m, limits):
+            hasher.update(wire(item) + b"\n")
+            if item["record_type"] != "observation":
+                continue
+            row = item["record"]
+            if wanted and row.get("source_original_url") == parent and not row["year_evidence_for_target"] \
+                    and row["observed_year"] is None and (row.get("extraction") or {}).get("status", "accepted") == "accepted":
+                key = source_review._directory_entry_key(row)
+                if key in wanted:
+                    matches[key] += 1
+            if found := lead(row, parent):
+                links.setdefault(found["url"], dict(found, source_sha256=binding["input"]["sha256"],
+                                                    batch=batch, record_line=item["record_line"]))
+    require(hasher.hexdigest() == binding["result"]["sha256"], "parser group changed")
+    require(all(matches[key] == 1 for key in wanted), "missing or ambiguous proposal")
+    return links, set(wanted.values())
+
+
+def record(db, provider, a, *, task=None, parts=(), folder=None, entries=None, limits=DEFAULT_LIMITS):
+    """Idempotent across restarts, including later arrival of a pinned review."""
+    name, aid = identifier(provider), identifier(a["attempt_id"])
+    c = a["cost"] if task is None else a
+    if not c["requests"] or c["unknown"] or a["reported"] is None or a["reported"] >= a["expires"] or a.get("late"):
+        return False
+    count = integer(c["requests"], 1, a["requests_max"])
+    size = integer(c["bytes"], 0, a["bytes_max"])
+    elapsed = seconds(a["reported"] - a["issued"])
+    ok = task is not None and a["outcome"] == "complete"
+    original = None
+    if task is not None:
+        require(task["task_id"] == a["task_id"] and task["data_kind"] == "recorded"
+                and task["provider"] == provider, "foreign directory task")
+        original = fingerprint(task["source_url"]) if ok else None
+    require(entries is None or ok, "review on an unsuccessful task")
+    token = fingerprint(entries) if entries is not None else None
+    signature = fingerprint([name, a["issued"], a["reported"], count, size, original, a.get("task_id"),
+                             a["reason"], sorted(b["batch_id"] for b in parts)])
+    previous = db.execute("SELECT signature,reviewed FROM debits WHERE aid=?", (aid,)).fetchone()
+    if previous:
+        require(previous[0] == signature and (not token or previous[1] in (None, token)), "changed receipt")
+        if not token or previous[1] == token:
+            return False
+    links, keys = inspect_document(folder, task, a, parts, entries or [], limits) if ok else ({}, set())
+    db.execute("""INSERT INTO debits VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                  ON CONFLICT(aid) DO UPDATE SET reviewed=excluded.reviewed""",
+               (aid, signature, name, a["reported"], count, size, elapsed, int(ok),
+                int(task is not None and not ok), token, original))
+    for url, item in links.items():
+        db.execute("INSERT OR IGNORE INTO citations VALUES(?,?,?,?,?)",
+                   (url, name, task["source_url"], aid, wire(item)))
+    db.executemany("""INSERT INTO pairs VALUES(?,?,?) ON CONFLICT(provider,pair)
+                      DO UPDATE SET first_seen=min(first_seen,excluded.first_seen)""",
+                   [(name, fingerprint(pair), a["reported"]) for pair in keys])
+    return True
+
+
+def pinned(path, expected):
+    with gzip.open(path, "rb") as f:
+        body = f.read(256*MIB + 1)
+    require(len(body) <= 256*MIB, "oversized directory receipts")
+    data = decode(body)
+    require(fingerprint(data) == digest(expected), "untrusted directory receipts")
+    return data
+
+
+def capture(db, root, trace, review):
+    run = pinned(root/"events.json.gz", trace)
+    screened = pinned(root/"review.json.gz", review)
+    tasks = {q["task_id"]: q for q in run["queue"]}
+    parts = defaultdict(list)
+    for b in run["parts"]:
+        parts[b["attempt_id"]].append(b)
+    require(run["config"]["data_kind"] == "recorded" and len(tasks) == len(run["queue"]),
+            "unexpected capture")
+    added = 0
+    for g in run["grants"]:
+        added += record(db, g["provider"], g)
+    for a in run["attempts"]:
+        q = tasks[a["task_id"]]
+        if a["outcome"] == "complete":
+            require(q["state"] == "PRODUCED", "unconfirmed original")
+        added += record(db, q["provider"], a, task=q["task"], folder=root/"evidence",
+                        parts=parts.pop(a["attempt_id"], ()), entries=screened.pop(a["attempt_id"], None))
+    require(not screened and not parts, "unmatched directory receipts")
+    return added
+
+
+def statistics(db, through=1e16):
+    stats = {}
+    for r in db.execute("""SELECT provider,sum(requests),sum(volume),sum(duration),sum(objects),sum(failures)
+                           FROM debits WHERE reported<? GROUP BY provider""", (through,)):
+        name, requests, size, elapsed, n, failures = r
+        pairs, = db.execute("SELECT count(*) FROM pairs WHERE provider=? AND first_seen<?",
+                            (name, through)).fetchone()
+        stats[name] = dict(requests=requests, bytes=size, seconds=elapsed, objects=n,
+                           failures=failures, distinct_pairs=pairs)
+    return directory_yield.validate(stats)
+
+
+def projection(db):
+    stats = statistics(db)
+    values = directory_yield.scores(stats, stats)
+    roots = {}
+    for url, name, parent, aid, blob in db.execute("SELECT * FROM citations ORDER BY url, provider, parent"):
+        row = roots.setdefault(url, dict(parents=set(), witnesses=0, best=-1.))
+        row["parents"].add(name)
+        row["witnesses"] += 1
+        if values[name] > row["best"]:
+            row.update(best=values[name], witness=dict(decode(blob), parent=parent, provider=name, attempt_id=aid))
+    leads = [dict(witness=v["witness"], parents=sorted(v["parents"]), witnesses=v["witnesses"])
+             for _, v in sorted(roots.items(), key=lambda kv: (-len(kv[1]["parents"]), -kv[1]["best"],
+                                                               -kv[1]["witnesses"], kv[0]))]
+    return dict(schema=SCHEMA, stats=stats, leads=leads,
+                originals=sorted({r[0] for r in db.execute("SELECT original FROM debits WHERE original IS NOT NULL")}))
+
+
+def main(argv=None):
+    from ..locking import collector_lock
+    from . import directory_watch
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--capture", nargs=3, action="append", metavar=("FOLDER", "EVENTS_PIN", "REVIEW_PIN"))
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--frontier", type=Path, help="read-only Frontier sqlite file")
+    parser.add_argument("--evidence", type=Path, help="PC directory with signed-off zstd segments")
+    parser.add_argument("--review", nargs=2, metavar=("REVIEW_JSON_GZ", "PIN"))
+    parser.add_argument("--follow", action="store_true")
+    parser.add_argument("--interval", type=float, default=5.)
+    parser.add_argument("--stop-file", type=Path)
+    args = parser.parse_args(argv)
+    require(args.capture or args.frontier, "expected pinned receipts or a local recorded Frontier")
+    require(bool(args.frontier) == bool(args.evidence) and
+            (args.frontier or not (args.follow or args.review)) and seconds(args.interval) > 0,
+            "invalid live directory inputs")
+    root = mkdir(args.state)
+    target = root/"profile.json"
+    reviews = pinned(Path(args.review[0]), args.review[1]) if args.review else None
+    captures = args.capture or []
+    with collector_lock(root/"learn"):
+        initial = True
+        while True:
+            with database(root/"growth.sqlite", write=True, schema=DDL if initial else None) as db:
+                if initial:
+                    bind(db, "growth", [SCHEMA, "recorded"])
+                added = sum(capture(db, Path(folder), events, review) for folder, events, review in captures)
+                if args.frontier:
+                    added += directory_watch.ingest(db, args.frontier, args.evidence, reviews)
+                publish = initial or added or not target.is_file()
+                if publish:
+                    result = projection(db)
+            # A crash before publication is repaired unconditionally on restart.
+            if publish:
+                save(target, result, replace=True)
+                hosts = {urlsplit(i["witness"]["url"]).hostname for i in result["leads"]}
+                print(wire(dict(added=added, hosts=len(hosts), leads=len(result["leads"]),
+                                profile_sha256=fingerprint(result), stats=result["stats"])).decode(), flush=True)
+            if not args.follow or (args.stop_file and args.stop_file.exists()):
+                break
+            initial, captures = False, []
+            time.sleep(args.interval)
+
+
+def profile(path, hub, allowed):
+    """Intersect observed anchor URLs with operator-authorized provider groups.
+
+    Only the trusted local feed calls this routine. No remote claim can enroll
+    itself. The network code never follows an arbitrary parent or redirect.
+    """
+    data = decode(path.read_bytes())
+    require(data["schema"] == SCHEMA and hub.kind == "recorded", "wrong directory profile")
+    stats = directory_yield.validate(data["stats"])
+    seen = {digest(k) for k in data["originals"]}
+    hosts = {host: name for name in allowed for host in hub.providers[name]["hosts"]}
+    found = {}
+    for item in data["leads"]:
+        w = item["witness"]
+        url = w["url"]
+        service = hosts.get(urlsplit(url).hostname)
+        if not service or fingerprint(url) in seen or service in item["parents"]:
+            continue
+        require(public(w["href"]) == url and public(url) == url and signal(url, w["label"]) == w["signal"]
+                and w["signal"] and w["provider"] in item["parents"] and w["provider"] in stats
+                and fingerprint(w["parent"]) in seen and urlsplit(w["parent"]).hostname not in hub.providers[service]["hosts"]
+                and digest(w["source_sha256"]) and digest(w["batch"]) and identifier(w["attempt_id"])
+                and integer(w["record_line"], 1) and len(w["position"]) == 2
+                and integer(w["position"][0], 1) and integer(w["position"][1]) >= 0, "bad directory lead")
+        found["learned-"+fingerprint(url)] = service, w
+    return stats, seen, found
+
+
+if __name__ == "__main__":
+    main()

@@ -633,6 +633,8 @@ class Frontier(ProviderBudget):
             while soft and capacity and len(result["tasks"]) < limit:
                 if self.scoped:
                     denied = sorted(set(denied) | blocked | outlets.holds(db, node, now))
+                elif blocked:
+                    denied = sorted(set(denied) | blocked)
                 fit = {"memory": memory, "denied": denied, "fallback": fallback}
                 rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
                                            limit=self.decision_window if model or measure else 1, versions=versions,
@@ -655,6 +657,10 @@ class Frontier(ProviderBudget):
                 row, selection, reference, proposed = routing.paired(
                     db, rows, model, node=node, capacity=capacity, scratch=scratch, volume=volume,
                     network=costs, enabled=steer)
+                if (self.publisher and not row["reuse"] and row["requests_max"]
+                        and gate.yield_to_index(db, row["provider"], now)):
+                    blocked.add(row["provider"])
+                    continue
                 task = decode(row["description"])
                 if used + len(row["description"]) + len(wire(task["source_url"])) + 1280 > self.limits.rpc:
                     break

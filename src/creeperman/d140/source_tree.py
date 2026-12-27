@@ -182,6 +182,8 @@ def classify(task):
         if contract == "directory-"+name+"-v1" and historical_indexes.route(name, identity):
             _, _, rank, role, series, area = historical_indexes.ROUTES[name]
             return Leaf(rank, provider, role, series, name, area, year, _part(name))
+    if contract == "directory-datedarchive-v1" and fmt == "html":
+        return Leaf("R", provider, "reference", "dated-archive", "newsletter", "global", year, _part(identity))
     if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
             r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", identity):
         return Leaf("R", provider, "software-index", "lsm", "text", "", year, _part(path))

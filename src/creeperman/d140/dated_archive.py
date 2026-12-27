@@ -1,0 +1,152 @@
+"""Discover dated newsletter issues on the issuing archive's own host.
+
+Dates identify the carrier only. References in an issue remain undated leads.
+No URL is assembled from a printed calendar or inferred issue number.
+"""
+from datetime import date
+import hashlib
+import re
+from urllib.parse import urljoin, urlsplit
+
+from ..core import YEARS
+from ..source_pages import page_url
+from .common import require
+from .publisher_directories import _MONTHS, _Page
+
+_MONTH = {label.lower(): i for i, month in enumerate(_MONTHS, 1) for label in (month, month[:3])}
+_PUBLICATION = re.compile(r"\b(?:issues?|news(?:letters?)?|weekly|digest|bulletin|magazine|journal|ntk(?:now)?|need to know)\b", re.I)
+_ARCHIVE = re.compile(r"\b(?:archives?|index|(?:back|past|previous) issues)\b", re.I)
+_UNRELATED = re.compile(r"\b(?:error|404|not found|access denied|sign in|login|unavailable)\b", re.I)
+_NOISE = re.compile(r"(?:^|[-_ /])(?:ads?|advert(?:s|ising|isement)?|sponsor(?:s|ed)?|tracking|track|click|"
+                    r"redirect|affiliate|menu|nav|navigation|banner|sidebar|footer|pager|login|logout|private)"
+                    r"(?:[-_ /]|$)", re.I)
+_STAMP = re.compile(
+    r"(?:(?:issue|newsletter|number|no\b\.?)\s*#?([0-9]+)?\s*[-:,]?\s*)?"
+    r"(?:(?:([0-9]{1,2}) )?([a-z]+)(?:\s*[/–-]\s*([a-z]+))? (?:([0-9]{1,2}),? )?([0-9]{4})"
+    r"|([0-9]{4})-([0-9]{2})-([0-9]{2})|([0-9]{2})/([0-9]{2})/([0-9]{2}|[0-9]{4}))"
+    r"(?:[, –-]+(?:number|issue|no\b\.?)\s*#?([0-9]+))?", re.I)
+_PATH = re.compile(
+    r"/(?:[A-Za-z0-9_-]+/)*(199[6-9]|200[01])(?:[/-]([0-9]{2})(?:[/-]([0-9]{2}))?)?"
+    r"(?:/([a-z][a-z0-9_-]*))?(?:/|\.s?html?)?", re.I)
+
+
+class _ArchivePage(_Page):
+    def __init__(self, raw):
+        self.closed = set()
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            super().__init__(raw.decode("latin1").encode())
+            self.sha256 = hashlib.sha256(raw).hexdigest()
+        else:
+            super().__init__(raw)
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if (any(_NOISE.search(fields.get(k) or "") for k in ("class", "id", "role", "rel"))
+                or re.search(r"visibility\s*:\s*hidden", fields.get("style") or "", re.I)):
+            attrs = [*attrs, ("hidden", "")]
+        super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.stack and self.stack[-1][0] == tag:
+            item = self.stack[-1][1]
+            if item:
+                self.closed.add(item.start)
+        super().handle_endtag(tag)
+
+
+def _published(label, path, host):
+    """Check agreement with the URL at the printed calendar precision."""
+    match = _STAMP.fullmatch(label.lower())
+    if not match:
+        return None
+    before, d1, name, end, d2, yyyy, iso, mm, dd, day, month, short, after = match.groups()
+    year, path_month, path_day, slug = path.groups()
+    if (before and after) or (d1 and d2) or (end and (d1 or d2)):
+        return None
+    number = before or after
+    if short:
+        # DD/MM/YY is NTK's printed convention. The path supplies the century.
+        if host != "www.ntk.net" or not path_day or not year.endswith(short):
+            return None
+        mm, dd = month, day
+    elif (yyyy or iso) != year:
+        return None
+    start = _MONTH.get(name, 0) if name else int(mm)
+    stop = _MONTH.get(end, 0) if end else start
+    if not 1 <= start <= stop <= 12 or (path_month and not start <= int(path_month) <= stop):
+        return None
+    stamp = d1 or d2 or dd
+    if path_day and (not stamp or int(path_day) != int(stamp)):
+        return None
+    if not path_day:
+        # A year or month listing is not itself a dated issue.
+        if not slug or not _PUBLICATION.search(slug.replace("_", " ")):
+            return None
+    elif slug and slug.lower() != "index":
+        return None
+    if host == "www.clir.org" and (not number or slug != "clir-issues-number-"+number or not path_month):
+        return None
+    if slug:
+        ordinal = re.search(r"(?:issues?|number|no)[-_]?([0-9]+)$", slug, re.I)
+        if ordinal and ordinal[1] != number:
+            return None
+    if stamp:
+        try:
+            return date(int(year), start, int(stamp)).isoformat()
+        except ValueError:
+            return None
+    return f"{year}-{start:02d}" + (f"/{year}-{stop:02d}" if end else "")
+
+
+def candidates(base, body):
+    require(isinstance(base, str) and isinstance(body, bytes), "expected dated archive and bytes")
+    site = urlsplit(base)
+    require(site.scheme == "https" and site.hostname and site.netloc == site.hostname and page_url(base)
+            and not site.hostname.endswith((".local", ".internal", ".localhost", ".onion"))
+            and not site.query and not site.fragment, "wrong archive origin")
+    page = _ArchivePage(body)
+    title = page.title()
+    headings = " ".join(page.text(t) for t in page.tags if t.tag in ("h1", "h2"))
+    subject = title + " " + headings
+    ntk = site.hostname == "www.ntk.net" and re.search(r"\b(?:need to know|ntk(?:now)?)\b", title, re.I)
+    if (not title or _UNRELATED.search(title) or not _PUBLICATION.search(subject)
+            or not (_ARCHIVE.search(subject) or ntk) or page.find("base")):
+        return []
+    if site.hostname == "www.clir.org" and not (re.search(r"\bclir\b", title, re.I)
+                                                 and re.search(r"\bclir issues archive\b", headings, re.I)):
+        return []
+    if site.hostname == "www.ntk.net" and not ntk:
+        return []
+    found, conflicts = {}, set()
+    section = None
+    for tag in page.tags:
+        if tag.tag in ("h1", "h2", "h3"):
+            text = page.text(tag)
+            section = text if re.fullmatch(r"[0-9]{4}", text) else None
+        if (tag.tag != "a" or tag.start not in page.closed or "ping" in tag.attrs or page.find("a", tag)
+                or any(name.startswith("on") for name in tag.attrs)):
+            continue
+        href = tag.attrs.get("href") or ""
+        if (not re.fullmatch(r"(?:https?://[A-Za-z0-9.-]+/)?[a-zA-Z0-9_./-]+", href)
+                or "//" in href.split("://")[-1] or ".." in href):
+            continue
+        target = urlsplit(urljoin(base, href))
+        if target.netloc != site.netloc or _NOISE.search(target.path):
+            continue
+        path = _PATH.fullmatch(target.path)
+        if not path or int(path[1]) not in YEARS or len(re.findall(r"\b(?:19|20)[0-9]{2}\b", target.path)) != 1:
+            continue
+        label = page.text(tag)
+        published = _published(label, path, site.hostname)
+        url = target._replace(scheme="https").geturl()
+        if not published or (section and section != path[1]):
+            if _STAMP.fullmatch(label):
+                conflicts.add(url)
+            continue
+        if url in found and found[url]["published"] != published:
+            conflicts.add(url)
+        found.setdefault(url, dict(url=url, year=int(path[1]), published=published, rank=1, title=label,
+                                   index=base, href=href, position=list(tag.pos), index_sha256=page.sha256))
+    return [item for url, item in found.items() if url not in conflicts]

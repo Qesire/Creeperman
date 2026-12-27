@@ -10,6 +10,7 @@ from datetime import date
 import hashlib
 from html.parser import HTMLParser
 import io
+from pathlib import Path
 import re
 import sqlite3
 import time
@@ -71,7 +72,15 @@ def original_requests(key):
     return 3 if key in ("education", "ariadne") else index_requests(key)
 
 
+def index_url(hub, key):
+    if isinstance(key, str):
+        return INDEXES.get(key) or getattr(hub, "_learned_indexes", {}).get(key)
+    return None
+
+
 def _family(page):
+    if page.startswith("learned-"):
+        return "datedarchive"
     if page in debian_issues.ROOTS:
         return "debian"
     if page in w3_news.ROOTS or page in w3_news.PAGES:
@@ -97,9 +106,9 @@ class Index(Owner):
     """Reserve robots + listing together. Publish after a non-late confirmation."""
 
     def __init__(self, hub, root, key, provider, *, opener=open_source, agent="Creeperman-D140"):
-        url = INDEXES[key]
+        url = index_url(hub, key)
         cfg = hub.discovery
-        require(hub.kind == "recorded" and cfg and provider in cfg["providers"]
+        require(url and hub.kind == "recorded" and cfg and provider in cfg["providers"]
                 and urlsplit(url).hostname in hub.providers[provider]["hosts"],
                 "unregistered directory provider")
         self.key, self.url, self.provider = key, url, provider
@@ -428,8 +437,9 @@ class Feed:
 
     def __init__(self, hub, root, *, providers, max_pending=None, history=None, acquire=False,
                  agent="Creeperman-D140", opener=open_source, exclude=(), standby=(), include_collections=True,
-                 expand_registered=False):
-        require(hub.publisher and providers and set(providers) <= INDEXES.keys()
+                 expand_registered=False, growth=None):
+        require(hub.publisher and isinstance(providers, dict) and (providers or growth)
+                and set(providers) <= INDEXES.keys()
                 and not set(providers).intersection(historical.CONTINUATIONS.keys() | PAGES),
                 "expected registered directory roots")
         require(type(expand_registered) is bool and type(include_collections) is bool, "invalid pool options")
@@ -447,7 +457,7 @@ class Feed:
         require(len(standby) == len(set(standby)) and set(standby) <= set(providers.values()),
                 "expected independent standby providers")
         self.standby = list(standby) if acquire else []
-        self.forecasting = bool(acquire and (standby or expand_registered))
+        self.forecasting = bool(acquire and (standby or expand_registered or growth))
         self.root = root
         self.indexes = {k: Index(hub, root, k, p, opener=opener, agent=agent) for k, p in providers.items()}
         if max_pending is None:
@@ -462,6 +472,74 @@ class Feed:
         self.pending, self.next_check, self.futures = {}, {}, {}
         self.problems = {}
         self.cooldowns = {}
+        self.hub, self.agent, self.opener = hub, agent, opener
+        self.growth, self.revision, self.profile_error = growth, None, None
+        self.yields, self.prior_urls, self.witnesses = {}, set(), {}
+        self.learned_roots = {}
+        self.page_sizes = {}
+        if growth is not None:
+            require(isinstance(growth, dict) and set(growth) == {"profile", "providers"}
+                    and isinstance(growth["providers"], list)
+                    and all(isinstance(name, str) and name in hub.discovery["providers"]
+                            and hub.discovery["providers"][name]["requests_max"] >= 2
+                            for name in growth["providers"]), "invalid directory growth scope")
+            self._refresh()
+
+    def _refresh(self):
+        from . import directory_growth, directory_yield
+
+        path = Path(self.growth["profile"])
+        try:
+            info = path.stat()
+            revision = info.st_ino, info.st_size, info.st_mtime_ns
+            if revision == self.revision:
+                return
+            stats, seen, learned = directory_growth.profile(path, self.hub, self.growth["providers"])
+            self.profile_error = None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            if self.revision is None and not self.profile_error:
+                raise
+            # Invalidate learned grants without disrupting registered catalogs.
+            self.profile_error = type(exc).__name__
+            stats, seen, learned, revision = self.yields, self.prior_urls, {}, None
+        # A replacement can withdraw an entire pagination chain. A running
+        # reader still finishes its receipt. No new grants or tasks follow it.
+        roots = set(learned)
+        for key, origin in list(self.learned_roots.items()):
+            if origin not in roots:
+                self.hub._learned_indexes.pop(key, None)
+                self.page_sizes.pop(origin, None)
+                if future := self.futures.pop(key, None):
+                    future.cancel()  # running transactions still publish locally
+                for state in (self.indexes, self.pending, self.next_check, self.problems,
+                              self.learned_roots, self.witnesses):
+                    state.pop(key, None)
+        locations = {i.url for i in self.indexes.values()}
+        known = {i.provider for i in self.indexes.values()}
+        self.standby = [name for name in self.standby if name in known]
+        static = {INDEXES[k]: k for k in registered_roots(self.hub)}
+        if not hasattr(self.hub, "_learned_indexes"):
+            self.hub._learned_indexes = {}
+        for key, (service, witness) in learned.items():
+            url = witness["url"]
+            if url in locations:
+                continue
+            if url in INDEXES.values():
+                # Keep specialized contracts. Continuations require the
+                # actual paid parent even when another site mentions them.
+                if url not in static:
+                    continue
+                key = static[url]
+            else:
+                self.hub._learned_indexes[key] = url
+                self.learned_roots[key] = key
+                self.witnesses[key] = witness
+            self.indexes[key] = Index(self.hub, self.root, key, service, opener=self.opener, agent=self.agent)
+            if self.acquire and service not in known:
+                self.standby.append(service)
+            known.add(service)
+        self.standby = directory_yield.rank(self.standby, stats)
+        self.yields, self.prior_urls, self.revision = stats, seen, revision
 
     def _demand(self, index):
         from . import gate
@@ -486,6 +564,9 @@ class Feed:
         while pending and added < demand and (not bounded or scanned < max(16, 2*demand)):
             scanned += 1
             item = pending[-1]
+            if self.prior_urls and fingerprint(item["url"]) in self.prior_urls:
+                pending.pop()
+                continue
             route = item.get("origin_family", _family(index.key))
             prepared = prepare(hub, route, provider, item, self.history)
             with database(hub.path, write=True) as db:
@@ -494,6 +575,19 @@ class Feed:
             added += int(bool(result["created"]) and result["state"] == "READY")
         return added
 
+    def _page_room(self, key, demand, peers):
+        """Subtract unqueued work and estimated arrivals from the measured deficit."""
+        root = self.learned_roots.get(key)
+        capacity = self.page_sizes.get(root)
+        if not capacity:
+            return not peers
+        # Only witnessed siblings of the same paginated archive overlap.
+        if any(self.learned_roots.get(k) != root for k in peers):
+            return False
+        staged = sum(len(self.pending.get(k, ())) for k, parent in self.learned_roots.items()
+                     if parent == root)
+        return staged + len(peers) * capacity < demand
+
     def _step(self, key, index, pool, *, bounded=True):
         if key in self.problems:
             return self.problems[key], 0
@@ -501,9 +595,11 @@ class Feed:
             return "waiting", 0
         if key not in self.pending:
             if key not in self.futures:
-                if any(self.indexes[k].provider == index.provider for k in self.futures):
+                peers = [k for k in self.futures if self.indexes[k].provider == index.provider]
+                cached = any(p.exists() for p in (index.journal, index.snapshot, index.review))
+                if peers and (cached or self.learned_roots.get(key) not in self.page_sizes):
                     return "reading", 0
-                if self.acquire and not any(p.exists() for p in (index.journal, index.snapshot, index.review)):
+                if self.acquire and not cached:
                     if time.monotonic() < self.cooldowns.get(index.provider, 0):
                         return "cooldown", 0
                     if index.provider in self._blocked:
@@ -512,6 +608,8 @@ class Feed:
                     if not demand:
                         self._blocked[index.provider] = reason
                         return reason, 0
+                    if not self._page_room(key, demand, peers):
+                        return "prefetched", 0
                 self.futures[key] = pool.submit(index.read, acquire=self.acquire)
             if not self.futures[key].done():
                 return "reading", 0
@@ -519,18 +617,42 @@ class Feed:
             if not body:
                 reason = getattr(index, "wait_reason", "missing_index")
                 delay = 1 if reason in ("no_online_capacity", "buffered") else max(1, index.wait)
+                if reason == "index_turn":
+                    self.next_check[key] = time.monotonic()
+                    self._blocked[index.provider] = reason
+                    return reason, 0
                 self.next_check[key] = time.monotonic() + delay
                 if reason in ("cooldown", "original_reserved") or reason.startswith("service_backoff_"):
                     self.cooldowns[index.provider] = self.next_check[key]
                 return reason, 0
-            next_pages = set()
-            links = candidates(key, body, next_pages=next_pages, include_collections=self.include_collections)
-            require(links or (key in CATALOGS and next_pages) or key in w3_news.ROOTS or key in w3_news.PAGES,
+            next_pages, neighbors = set(), []
+            if key in self.witnesses:
+                from . import dated_archive, linuxfr_archive
+                origin = self.learned_roots[key]
+                if self.witnesses[origin]["url"] == linuxfr_archive.ROOT:
+                    links, follow_urls = linuxfr_archive.parse_with_neighbors(index.url, body)
+                    if links:
+                        self.page_sizes[origin] = len(links)
+                    for follow_url in follow_urls:
+                        follow = "learned-"+fingerprint(follow_url)
+                        if follow not in self.indexes:
+                            self.hub._learned_indexes[follow] = follow_url
+                            self.learned_roots[follow] = origin
+                            self.witnesses[follow] = dict(url=follow_url, parent=index.url,
+                                                          index_sha256=hashlib.sha256(body).hexdigest())
+                            neighbors.append(follow)
+                else:
+                    links = dated_archive.candidates(index.url, body)
+            else:
+                links = candidates(key, body, next_pages=next_pages, include_collections=self.include_collections)
+            require(links or neighbors or (next_pages and key in CATALOGS)
+                    or key in w3_news.ROOTS or key in w3_news.PAGES,
                     "index contains no recognized entries")
-            for follow in sorted(next_pages):
+            for follow in [*sorted(next_pages), *neighbors]:
                 self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
                                              agent=index.agent, opener=index.opener)
-            self.pending[key] = [r for r in reversed(links) if r["url"] not in self.exclude]
+            self.pending[key] = [r for r in reversed(links) if r["url"] not in self.exclude
+                                 and (not self.prior_urls or fingerprint(r["url"]) not in self.prior_urls)]
         pending = self.pending[key]
         if not pending:
             return 0, 0
@@ -538,7 +660,8 @@ class Feed:
             return len(pending), 0
         # Use the same lock across feeds, including those configured with
         # disjoint subsets of the collections on a shared host.
-        lane = next(k for k, url in INDEXES.items() if urlsplit(url).hostname == urlsplit(index.url).hostname)
+        lane = next((k for k, url in INDEXES.items() if urlsplit(url).hostname == urlsplit(index.url).hostname),
+                    "origin-"+fingerprint(index.provider))
         with collector_lock(self.root/lane/"fill"):
             count = self._fill(index, pending, bounded=bounded)
         return len(pending), count
@@ -547,6 +670,8 @@ class Feed:
         """Visit each root and observed continuation once, including shared providers."""
         from concurrent.futures import wait
 
+        if self.growth is not None:
+            self._refresh()
         visited, created = {}, {}
         while True:
             result = self.tick(pool, visited=visited)
@@ -561,9 +686,20 @@ class Feed:
         self._blocked = {}
         self.inventory = {}
         forecast = {}
+        if self.growth is not None and visited is None:
+            self._refresh()
+        if not self.indexes:
+            forecast = dict(activated=[], independent_needed=2, viable=0, learned=0)
+            if self.profile_error:
+                forecast["profile_error"] = self.profile_error
+            return dict(state="feeding", pending={}, created={}, inventory={}, forecast=forecast)
         if self.forecasting:
             from . import directory_forecast
             forecast = directory_forecast.select(self)
+            if self.growth is not None:
+                forecast["learned"] = len(set(self.learned_roots.values()))
+        if self.profile_error:
+            forecast["profile_error"] = self.profile_error
         added, status = {}, dict(visited or {})
         # Rotate registered families after a successful enqueue, even when
         # the provider has only one open place.

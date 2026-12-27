@@ -1,0 +1,87 @@
+"""Projection trust boundary, cost-only debits and replay from an empty capture."""
+import gzip
+from types import SimpleNamespace
+
+import pytest
+
+from creeperman.d140 import directory_growth as growth, directory_feed
+from creeperman.d140.common import database, decode, fingerprint, wire
+
+
+def anchor(**fields):
+    href = "http://publisher.example.com/issues/"
+    parent = "https://curator.example.org/issue/2000"
+    row = dict(kind="html_reference", tag="a", attribute="href", reference_role="navigation",
+               raw_reference=href, original_url=href, anchor_text="CLIR Issues",
+               hostname="publisher.example.com", position=[14, 9], source_original_url=parent)
+    return growth.lead({**row, **fields}, parent)
+
+
+def test_visible_navigation_only():
+    item = anchor()
+    assert item["url"] == "https://publisher.example.com/issues/"
+    assert item["href"].startswith("http:") and item["signal"] == "archive"
+    assert "year" not in item
+    assert growth.signal("https://publisher.example.com/", "NTKnow") == "editorial"
+    assert growth.signal("https://publisher.example.com/", "More information") is None
+
+
+@pytest.mark.parametrize("changes", [
+    dict(rewrite="redirect"), dict(kind="source_link"), dict(attribute="src"), dict(tag="img"),
+    dict(reference_role="resource"), dict(raw_reference="/issues/"), dict(extraction={"status": "rejected"}),
+    dict(original_url="https://publisher.example.com/news/"), dict(hostname="other.example.org"),
+    dict(source_original_url="https://other.example.org/"), dict(position=[0, 3]), dict(position=[True, 2]),
+    dict(raw_reference="http://www.curator.example.org/issues/",
+         original_url="http://www.curator.example.org/issues/", hostname="www.curator.example.org"),
+])
+def test_never_grant_transformed_incomplete_or_same_site_anchor(changes):
+    assert anchor(**changes) is None
+
+
+@pytest.mark.parametrize("href", [
+    "mailto:publisher@example.org", "//site.example.org/issues/", "http://localhost/", "http://127.0.0.1/news",
+    "https://site.example.com:8080/issues", "http://user:pwd@site.com/", "http://site..example.com/",
+    "https://example.local/", "http://server.internal/news", "http://site.example.com/a/../news",
+    "https://site.example.org/news?session=private", "https://site.example.org/news#jump",
+    "https://site.example.org/a%2F..", "https://site.example.org//news",
+])
+def test_unsafe_input_is_not_a_discovery_lead(href):
+    assert growth.public(href) is None
+
+
+def test_cold_capture_can_restart_after_a_lost_projection(tmp_path, capsys):
+    grant = dict(attempt_id="index1", provider="site", issued=2., reported=3., expires=5.,
+                 reason="source_http_404", requests_max=2, bytes_max=100,
+                 cost=dict(requests=2, bytes=5, unknown=False))
+    run = dict(config=dict(data_kind="recorded"), grants=[grant], attempts=[], parts=[], queue=[])
+    for name, body in (("events", run), ("review", {})):
+        (tmp_path/(name+".json.gz")).write_bytes(gzip.compress(wire(body)))
+    args = ["--state", str(tmp_path/"local"), "--capture", str(tmp_path), fingerprint(run), fingerprint({})]
+    with pytest.raises(ValueError, match="untrusted"):
+        growth.main([*args[:-1], fingerprint(run)])
+    profile = tmp_path/"local"/"profile.json"
+    assert not profile.exists()
+    growth.main(args)
+    first = decode(capsys.readouterr().out)
+    assert first["added"] == 1 and first["stats"]["site"]["requests"] == 2
+    profile.unlink()
+    growth.main(args)
+    again = decode(capsys.readouterr().out)
+    assert again["added"] == 0 and fingerprint(decode(profile.read_bytes())) == first["profile_sha256"]
+    with database(profile.with_name("growth.sqlite"), write=True) as db:
+        assert not growth.record(db, "site", dict(grant, reported=6.))
+        assert not growth.record(db, "site", dict(grant, cost=dict(unknown=True, requests=1)))
+        with pytest.raises(ValueError, match="changed receipt"):
+            growth.record(db, "site", dict(grant, issued=1.))
+
+
+def test_sibling_prefetch_accounts_for_unqueued_and_inflight_items():
+    owner = SimpleNamespace(learned_roots={"a": "root", "b": "root", "c": "root", "d": "other"},
+                            pending={"a": [1, 2]}, page_sizes={"root": 15})
+    room = directory_feed.Feed._page_room
+    assert not room(owner, "b", 2, [])
+    assert room(owner, "b", 3, [])
+    assert not room(owner, "b", 17, ["c"])
+    assert room(owner, "b", 18, ["c"])
+    assert not room(owner, "b", 18, ["d"])
+    assert not room(owner, "other-index", 100, ["b"])

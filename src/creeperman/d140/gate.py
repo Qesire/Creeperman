@@ -20,6 +20,8 @@ from .common import (
 )
 
 DDL = """
+CREATE TABLE IF NOT EXISTS directory_turns(
+ provider TEXT PRIMARY KEY, until_time REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS worker_room(
  node TEXT PRIMARY KEY,seen REAL,caps BLOB,capacity INTEGER,scratch INTEGER,volume INTEGER);
 CREATE TABLE IF NOT EXISTS discovery_attempts(
@@ -245,6 +247,33 @@ def stock(db, limits):
     return dict(rows)
 
 
+def yield_to_index(db, provider, now):
+    """Let a waiting page use the last free slot while originals are still running.
+
+    A turn never debits credit or changes the provider clock. It expires if the
+    feed disappears. Do not hold a slot when an entire wave has drained.
+    """
+    return bool(db.execute("""SELECT 1 FROM directory_turns d
+        JOIN origin_windows w USING(provider) JOIN provider_feedback f USING(provider)
+        JOIN providers p USING(provider)
+        WHERE d.provider=? AND d.until_time>? AND w.width>1 AND p.next_epoch<=?
+          AND max(f.robots,f.header_rate,p.interval)=0
+          AND (SELECT count(*) FROM origin_grants g WHERE g.provider=d.provider AND g.deadline>?)=w.width-1
+          AND EXISTS(SELECT 1 FROM origin_grants g JOIN attempts a ON g.attempt=a.attempt_id
+                     WHERE g.provider=d.provider AND g.deadline>? AND a.reported IS NULL)""",
+        (provider, now, now, now, now)).fetchone())
+
+
+def _waiting_index(db, provider, now):
+    # Only a saturated concurrent window is a race with the worker. Explicit
+    # intervals, provider feedback and exhausted credit retain their own clocks.
+    return bool(db.execute("""SELECT 1 FROM origin_windows w JOIN provider_feedback f USING(provider)
+        JOIN providers p USING(provider) WHERE p.provider=? AND p.next_epoch<=? AND p.busy_until>?
+          AND w.width>1 AND max(f.robots,f.header_rate,p.interval)=0
+          AND (SELECT count(*) FROM origin_grants g WHERE g.provider=p.provider AND g.deadline>?)>=w.width""",
+        (provider, now, now, now)).fetchone())
+
+
 def claim(frontier, db, node, body, now):
     cfg = frontier.discovery
     require(cfg and cfg["node"] == node and body["limit"] == 0 and body["data_kind"] == frontier.kind,
@@ -263,9 +292,9 @@ def claim(frontier, db, node, body, now):
     require(type(publisher) is bool, "invalid publisher request")
     index = request.get("directory_index")
     if index is not None:
-        from .directory_feed import INDEXES, index_requests
-        require(isinstance(index, str) and index in INDEXES and lane == "pages" and not publisher
-                and provider and request.get("url") == INDEXES[index]
+        from .directory_feed import index_url, index_requests
+        require(isinstance(index, str) and lane == "pages" and not publisher
+                and provider and request.get("url") == index_url(frontier, index)
                 and request["formats"] == ["text" if index == "lsm" else "html"],
                 "unregistered directory index")
     if publisher:
@@ -282,6 +311,8 @@ def claim(frontier, db, node, body, now):
         result["poll_after_s"] = .5 if reason == "awaiting_supply" else frontier.idle_seconds / 4
     if cfg.get("pull_sources"):
         result["pull_sources"] = True
+    if index is not None and frontier.publisher:
+        db.execute("DELETE FROM directory_turns WHERE provider=?", (provider,))
     if not demand:
         return result
     if publisher and frontier.publisher and provider in frontier.publisher["parallel"]:
@@ -332,6 +363,14 @@ def claim(frontier, db, node, body, now):
     attempt = uid()
     budget = frontier._reserve(db, reserve, now, attempt, node=node)
     if budget is None:
+        if index is not None and frontier.publisher and _waiting_index(db, provider, now):
+            from .directory_forecast import room
+            count, volume = room(frontier, db, now, provider)
+            if count >= requests and volume >= ceiling["bytes_max"]:
+                # Two feed turns plus scheduling slack. A dead owner cannot
+                # leave an indefinite hold on the last parallel connection.
+                db.execute("INSERT OR REPLACE INTO directory_turns VALUES(?,?)", (provider, now + 1.5))
+                return {**result, "state": "index_turn", "retry_after_s": .5}
         # Only the lane with the last confirmed body may use the shorter
         # retry. This is advisory and never advances a search or issues a grant.
         due = db.execute("""SELECT p.next_epoch FROM providers p

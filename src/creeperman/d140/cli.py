@@ -356,10 +356,11 @@ class Node:
                 if cmd == "directory-feed":
                     from concurrent.futures import ThreadPoolExecutor
                     from .directory_feed import Feed as Directories
+                    if isinstance(opts.get("growth"), dict):
+                        opts["growth"] = dict(opts["growth"], profile=self.path(opts["growth"]["profile"]))
                     service = Directories(frontier, self.path(opts.pop("root")), history=queue,
                                           acquire=args.acquire, **opts)
-                    with ThreadPoolExecutor(max_workers=min(frontier.limits.connections,
-                                                           len(service.indexes))) as pool:
+                    with ThreadPoolExecutor(max_workers=frontier.limits.connections) as pool:
                         def poll():
                             return service.tick(pool) if args.continuous else service.once(pool)
                         return _run(poll, args)
