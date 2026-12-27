@@ -58,9 +58,14 @@ CATALOGS = {k: mod for mod in _ARCHIVES for k in mod.CATALOGS}
 PAGES = {k for mod in _ARCHIVES for k in mod.PAGES} | {"edusitearchive", "watchdaily"} | w3_news.PAGES.keys()
 
 
-def index_hops(key):
-    """Number of catalogs and final lists before the first original."""
-    return 3 if key in ("edusites", "crln") else 2 if key in CATALOGS else 1
+def index_hops(key, *, forecast=False):
+    """Separate the estimated cold path from the minimum fundable chain."""
+    if key == "crln":
+        # The recorded archive first reached a target issue on page six.
+        # Predict those five extra Next hops, but never reserve their cost,
+        # require them to be funded, synthesize links or stop there.
+        return 3 + (5 if forecast else 0)
+    return 3 if key == "edusites" else 2 if key in CATALOGS else 1
 
 
 def index_requests(key):

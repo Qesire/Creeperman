@@ -9,7 +9,7 @@ pytest.importorskip("zstandard")
 from d140_support import responses
 from test_d140_crln_archive import ARCHIVE, ISSUE, VIEW, ISSUE_URL, VIEW_URL, DOWNLOAD_URL
 from test_d140_directory_feed import RULES, setup
-from creeperman.d140 import crln_archive as journal, directory_feed as feed
+from creeperman.d140 import crln_archive as journal, directory_feed as feed, directory_forecast as forecast
 from creeperman.d140.common import database, decode
 from creeperman.d140.frontier import Frontier
 from creeperman.d140.worker import Worker
@@ -39,7 +39,14 @@ def test_archive_to_grant_and_local_restart(tmp_path, wrong_frame):
         with responses(answer)(url, agent, timeout) as stream:
             yield stream
 
-    params = dict(providers={"crln":"journal"}, acquire=True, opener=lookup)
+    params = dict(providers={"crln": "journal"}, acquire=True, opener=lookup)
+    # Six archive pages were needed in the field. A shorter live path is
+    # still eligible with funding for archive + issue + viewer + original.
+    hub.providers["journal"]["requests"] = 8
+    standby = feed.Feed(hub, tmp_path/"indexes", standby=["journal"], **params)
+    prediction = forecast.select(standby)
+    assert prediction["index_hops"] == 8 and prediction["activated"] == ["journal"]
+    assert not calls
     with ThreadPoolExecutor(2) as pool:
         service = feed.Feed(hub, tmp_path/"indexes", **params)
         result = service.once(pool)

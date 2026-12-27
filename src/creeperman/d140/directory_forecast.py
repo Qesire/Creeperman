@@ -120,7 +120,7 @@ def select(owner):
         rate, success, lookup, download = _timings(db, now, hub.discovery["online_s"], active, initial)
         # A cold annual catalog requires a second observed index before a
         # single document can be issued. Independent suppliers can warm in parallel.
-        hops = max((min(index_hops(i.key) for i in groups[name])
+        hops = max((min(index_hops(i.key, forecast=True) for i in groups[name])
                     for name in owner.standby), default=1)
         lead = hops * (lookup + .5) + download
         target = ceil(rate * lead)
