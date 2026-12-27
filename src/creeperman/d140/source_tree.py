@@ -187,14 +187,19 @@ def classify(task):
             if djs_directory.issue(identity):
                 return Leaf("A5", provider, "directory", "djs-mapping", "hotlinks", "us", year, _part(identity))
         if contract.endswith("-v1"):
-            from . import announcement_calendar, press_archive, project_announcements, reference_guides, resource_archives, web_awards
+            from . import announcement_calendar, infowatch, press_archive, project_announcements
+            from . import reference_guides, resource_archives, web_awards, web_columns, winner_lists
             if entry := (reference_guides.category(name, identity) or resource_archives.category(name, identity)
                          or web_awards.category(name, identity) or project_announcements.category(name, identity)
-                         or press_archive.category(name, identity) or announcement_calendar.category(name, identity)):
+                         or press_archive.category(name, identity) or announcement_calendar.category(name, identity)
+                         or infowatch.category(name, identity) or web_columns.category(name, identity)
+                         or winner_lists.category(name, identity)):
                 category, area = entry
                 return Leaf("R", provider, "reference", name, category, area, year, _part([name, category]))
     if contract == "directory-datedarchive-v1" and fmt == "html":
         return Leaf("R", provider, "reference", "dated-archive", "newsletter", "global", year, _part(provider))
+    if contract == "directory-listarchive-v1" and fmt == "html":
+        return Leaf("R", provider, "reference", "list-archive", "announcements", "global", year, _part(provider))
     if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
             r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", identity):
         return Leaf("R", provider, "software-index", "lsm", "text", "", year, _part(path))

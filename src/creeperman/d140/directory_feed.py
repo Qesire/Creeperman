@@ -21,7 +21,7 @@ from weakref import WeakSet
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
 from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
-from . import announcement_calendar
+from . import announcement_calendar, infowatch, web_columns, winner_lists
 from . import press_archive, project_announcements, reference_guides, resource_archives, tidbits_archive, web_awards
 from . import crln_archive, debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
 from .acquire import Acquisition, PeerBackoff, Stop, open_source
@@ -30,7 +30,8 @@ from .discover import Owner, _empty
 from .lsm_directory import ARCHIVE
 
 _ADAPTERS = {key: module for module in (reference_guides, resource_archives, web_awards, project_announcements,
-                                        press_archive, announcement_calendar)
+                                        press_archive, announcement_calendar, infowatch, web_columns,
+                                        winner_lists)
              for key in module.ROOTS}
 _GUIDES = {key: module.ROOTS[key] for key, module in _ADAPTERS.items()}
 _GUIDES["tidbits"] = tidbits_archive.ROOT
@@ -83,6 +84,8 @@ def index_hops(key, *, forecast=False):
 def remaining_hops(index, *, forecast=False):
     if index.key.startswith("delorie-"):
         return announcement_calendar.remaining(index.url) or 1
+    if index.key.startswith("learned-") and resource_archives.calendar(index.url):
+        return 2
     return index_hops(index.key, forecast=forecast)
 
 
@@ -486,7 +489,8 @@ def prepare(hub, key, provider, item, history=None):
     source = dict(source_id=key+"-"+fingerprint(url)[:24], source_url=url,
                   origin_family=key, source_role="original", source_semantics=semantics,
                   format="text" if key == "lsm" else "html")
-    if key in ("lsm", "ncsa", "adminet", "lwn", "djsmap", "notess", "muse", "gwb"):
+    if key in ("lsm", "ncsa", "adminet", "lwn", "djsmap", "notess", "muse", "gwb",
+               "artnet", "iisc", "geocities"):
         source["charset"] = "iso-8859-1"
     elif key == "arsvi":
         source["charset"] = "cp932"
@@ -559,6 +563,8 @@ class Feed:
         self.problems = {}
         self._readers = set()
         self._turns = {}
+        # A fast consumer may empty a provider between two forecasts.
+        self.productive = set()
         self._sequence = 0
         self.cooldowns = {}
         self.hub, self.agent, self.opener = hub, agent, opener
@@ -845,8 +851,15 @@ class Feed:
             elif key.startswith("learned-") and key in self.witnesses:
                 from . import dated_archive, linuxfr_archive
                 origin = self.learned_roots[key]
-                if self.witnesses[origin]["url"] == linuxfr_archive.ROOT:
-                    links, follow_urls = linuxfr_archive.parse_with_neighbors(index.url, body)
+                root = self.witnesses[origin]["url"]
+                if root == linuxfr_archive.ROOT or resource_archives.calendar(root):
+                    if root == linuxfr_archive.ROOT:
+                        links, follow_urls = linuxfr_archive.parse_with_neighbors(index.url, body)
+                    else:
+                        links, follow_urls = resource_archives.learned(root, index.url, body)
+                        if index.url != root:
+                            for link in links:
+                                link["origin_family"] = "listarchive"
                     if links:
                         self.page_sizes[origin] = len(links)
                     for follow_url in follow_urls:
@@ -1006,6 +1019,7 @@ class Feed:
             try:
                 status[key], count = self._step(key, index, pool, bounded=visited is None, first=first)
                 if count:
+                    self.productive.add(index.provider)
                     self._read_demand.pop((index.provider, tuple(index.formats)), None)
                 if key in self.pending:
                     added[key] = added.get(key, 0) + count

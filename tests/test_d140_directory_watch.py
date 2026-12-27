@@ -149,3 +149,25 @@ def test_never_creates_a_frontier_or_learns_fixture_records(live, tmp_path):
                          (wire(["synthetic_fixture", "pc"]),))
     with pytest.raises(ValueError, match="recorded Frontier"):
         poll()
+
+
+def test_relearn_printed_archive_after_ack_without_changing_review_or_charges(live, monkeypatch):
+    hub, inbox, produce, receive, db, poll = live
+    url = "http://press.example.org/pipermail/weekly/"
+    body = REVIEW + f'<p>Readers can browse {url} here.</p>'.encode()
+    aid = produce(response=(200, {}, body))["attempt_id"]
+    receive()
+    reviews = {aid: education_catalog.entries(URL, body)}
+    with monkeypatch.context() as ctx:
+        ctx.setattr(growth, "lead", lambda *args: None)
+        assert poll(reviews) == 1
+    before = growth.projection(db)
+    assert not before["leads"] and poll() == 0
+    assert directory_watch.ingest(db, hub.path, inbox.incoming, rescan_leads=True) == 1
+    assert directory_watch.ingest(db, hub.path, inbox.incoming, rescan_leads=True) == 0
+    after = growth.projection(db)
+    link, = after.pop("leads")
+    assert link["witness"]["href"] == url and link["witness"]["visible_character"] > 0
+    assert link["witness"]["signal"] == "list-archive" and link["witness"]["label"] == ""
+    assert after == {k: before[k] for k in after}
+    assert db.execute("SELECT reviewed FROM debits WHERE aid=?", (aid,)).fetchone()[0] is not None

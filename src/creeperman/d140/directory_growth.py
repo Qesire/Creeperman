@@ -16,7 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 from .. import source_pages, source_review
-from . import directory_yield, evidence, issue_growth, material_routes, native, proposal_overlap
+from . import directory_yield, evidence, issue_growth, material_routes, native, proposal_overlap, resource_archives
 from .common import (DEFAULT_LIMITS, MIB, bind, database, decode, digest, fingerprint, identifier,
                      integer, mkdir, require, save, seconds, wire)
 
@@ -45,7 +45,8 @@ def signal(url, label):
         return "archive"
     if _LABEL.search(label):
         return "editorial"
-    return issue_growth.classify("", label) if label and not label.startswith(("http:", "https:")) else None
+    editorial = issue_growth.classify("", label) if label and not label.startswith(("http:", "https:")) else None
+    return editorial or ("list-archive" if resource_archives.calendar(url) else None)
 
 
 def public(value):
@@ -63,15 +64,38 @@ def public(value):
     return "https://" + parsed.hostname + parsed.path
 
 
+def _printed(row, raw):
+    """Require one uninterrupted, accepted literal inside a single visible HTML text node."""
+    ex = row.get("extraction") or {}
+    start = ex.get("character_start")
+    nodes = ex.get("text_nodes")
+    if not (row.get("reference_role") == "visible_text" and row.get("reference_value") == raw
+            and row.get("original_url") == raw and ex.get("channel") == "html_visible_text"
+            and ex.get("status") == "accepted" and ex.get("reconstruction") == []
+            and type(start) is int and start >= 0 and row.get("position") == ["visible_character", start]
+            and ex.get("character_end") == start + len(raw) and ex.get("fragments") == [[start, start + len(raw)]]
+            and isinstance(nodes, list) and len(nodes) == 1 and isinstance(nodes[0], dict)
+            and nodes[0].get("visible_start") == start and nodes[0].get("visible_end") == start + len(raw)):
+        return None
+    return nodes[0].get("html_position")
+
+
 def lead(row, parent):
-    """Only literal, public navigation anchors. Never promote generated source_link rows."""
-    if not (row.get("kind") == "html_reference" and row.get("tag") == "a"
-            and row.get("attribute") == "href" and row.get("reference_role") == "navigation"
-            and row.get("source_original_url") == parent and not row.get("rewrite")
+    """Only literal public anchors or printed archive URLs. Generated links carry no authority."""
+    if not (row.get("source_original_url") == parent and not row.get("rewrite")
             and (row.get("extraction") or {}).get("status", "accepted") == "accepted"):
         return None
     raw = row.get("raw_reference")
     if not isinstance(raw, str) or len(raw) > 512 or not _PATH.fullmatch(raw):
+        return None
+    printed = row.get("kind") == "text_url"
+    if printed:
+        pos = _printed(row, raw)
+        text = None  # Never use neighboring prose, author names or mail headers as search terms.
+    elif (row.get("kind") == "html_reference" and row.get("tag") == "a"
+          and row.get("attribute") == "href" and row.get("reference_role") == "navigation"):
+        pos, text = row.get("position"), row.get("anchor_text")
+    else:
         return None
     url = public(raw)
     if not url or public(row.get("original_url")) != url:
@@ -79,14 +103,15 @@ def lead(row, parent):
     host = urlsplit(url).hostname
     if row.get("hostname") != host or host.removeprefix("www.") == urlsplit(parent).hostname.removeprefix("www."):
         return None
-    text = row.get("anchor_text")
     label = " ".join(text.split())[:160] if isinstance(text, str) else ""
     kind = signal(url, label)
-    pos = row.get("position")
     if not kind or not (isinstance(pos, list) and len(pos) == 2 and all(type(n) is int for n in pos)
                         and pos[0] > 0 and pos[1] >= 0):
         return None
-    return dict(url=url, href=raw, label=label, position=pos, signal=kind)
+    result = dict(url=url, href=raw, label=label, position=pos, signal=kind)
+    if printed:
+        result["visible_character"] = row["position"][1]
+    return result
 
 
 def inspect_document(folder, task, a, parts, entries, limits=DEFAULT_LIMITS):
@@ -142,7 +167,7 @@ def failed_lookup(reason):
 
 
 def record(db, provider, a, *, task=None, parts=(), folder=None, entries=None, limits=DEFAULT_LIMITS,
-           count_lookup_failures=True):
+           count_lookup_failures=True, rescan_leads=False):
     """Idempotent across restarts, including later arrival of a pinned review."""
     name, aid = identifier(provider), identifier(a["attempt_id"])
     c = a["cost"] if task is None else a
@@ -163,6 +188,7 @@ def record(db, provider, a, *, task=None, parts=(), folder=None, entries=None, l
                              a["reason"], sorted(b["batch_id"] for b in parts)])
     failed = not ok if task is not None else count_lookup_failures and failed_lookup(a["reason"])
     previous = db.execute("SELECT signature,reviewed,failures FROM debits WHERE aid=?", (aid,)).fetchone()
+    scan_only = False
     if previous:
         require(previous[0] == signature and (not token or previous[1] in (None, token)), "changed receipt")
         if failed and not previous[2]:
@@ -171,15 +197,21 @@ def record(db, provider, a, *, task=None, parts=(), folder=None, entries=None, l
             db.execute("UPDATE debits SET failures=1 WHERE aid=?", (aid,))
             return True
         if not token or previous[1] == token:
-            return False
-    links, keys = inspect_document(folder, task, a, parts, entries or [], limits) if ok else ({}, set())
-    db.execute("""INSERT INTO debits VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                  ON CONFLICT(aid) DO UPDATE SET reviewed=excluded.reviewed""",
-               (aid, signature, name, a["reported"], count, size, elapsed, int(ok),
-                int(failed), token, original))
+            if not (ok and rescan_leads):
+                return False
+            scan_only = True
+    links, keys = inspect_document(folder, task, a, parts, [] if scan_only else entries or [], limits) if ok else ({}, set())
+    if not scan_only:
+        db.execute("""INSERT INTO debits VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                      ON CONFLICT(aid) DO UPDATE SET reviewed=excluded.reviewed""",
+                   (aid, signature, name, a["reported"], count, size, elapsed, int(ok),
+                    int(failed), token, original))
+    before = db.total_changes
     for url, item in links.items():
         db.execute("INSERT OR IGNORE INTO citations VALUES(?,?,?,?,?)",
                    (url, name, task["source_url"], aid, wire(item)))
+    if scan_only:
+        return db.total_changes > before
     db.executemany("""INSERT INTO pairs VALUES(?,?,?) ON CONFLICT(provider,pair)
                       DO UPDATE SET first_seen=min(first_seen,excluded.first_seen)""",
                    [(name, fingerprint(pair), a["reported"]) for pair in keys])
@@ -252,7 +284,7 @@ def _lead_order(item, specialists):
     # A specialized parser, a direct directory or editorial lead and a
     # general archive require successively more interpretation. Number of
     # unique referring providers breaks ties. Repeated articles cannot vote.
-    group = (0 if w["url"] in specialists else 1 if w["signal"] in issue_growth._RANK
+    group = (0 if w["url"] in specialists else 1 if w["signal"] in issue_growth._RANK or w["signal"] == "list-archive"
              else 2 if w["signal"] == "editorial" else 3)
     return group, -len(set(item["parents"]))
 
@@ -314,12 +346,14 @@ def main(argv=None):
     parser.add_argument("--prospects-config", type=Path,
                         help="write an independent-host review queue beside the private profile")
     parser.add_argument("--follow", action="store_true")
+    parser.add_argument("--rescan-leads", action="store_true",
+                        help="once on startup recheck local signed-off frames for newly supported leads")
     parser.add_argument("--interval", type=float, default=5.)
     parser.add_argument("--stop-file", type=Path)
     args = parser.parse_args(argv)
     require(args.capture or args.frontier, "expected pinned receipts or a local recorded Frontier")
     require(bool(args.frontier) == bool(args.evidence) and
-            (args.frontier or not (args.follow or args.review)) and seconds(args.interval) > 0,
+            (args.frontier or not (args.follow or args.review or args.rescan_leads)) and seconds(args.interval) > 0,
             "invalid live directory inputs")
     root = mkdir(args.state)
     target = root/"profile.json"
@@ -334,7 +368,8 @@ def main(argv=None):
                     bind(db, "growth", [SCHEMA, "recorded"])
                 added = sum(capture(db, Path(folder), events, review) for folder, events, review in captures)
                 if args.frontier:
-                    added += directory_watch.ingest(db, args.frontier, args.evidence, reviews)
+                    added += directory_watch.ingest(db, args.frontier, args.evidence, reviews,
+                                                    rescan_leads=initial and args.rescan_leads)
                 publish = initial or added or not target.is_file()
                 if publish:
                     result = projection(db)
@@ -372,6 +407,7 @@ def profile(path, hub, allowed):
         if not service or fingerprint(url) in seen or service in item["parents"]:
             continue
         require(public(w["href"]) == url and public(url) == url and signal(url, w["label"]) == w["signal"]
+                and ("visible_character" not in w or (w["label"] == "" and integer(w["visible_character"]) >= 0))
                 and w["signal"] and w["provider"] in item["parents"] and w["provider"] in stats
                 and fingerprint(w["parent"]) in seen and urlsplit(w["parent"]).hostname not in hub.providers[service]["hosts"]
                 and digest(w["source_sha256"]) and digest(w["batch"]) and identifier(w["attempt_id"])

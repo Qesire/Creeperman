@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import re
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from ..core import YEARS
 from .common import require
@@ -16,6 +16,11 @@ from .dated_archive import _ArchivePage
 from .publisher_directories import _MONTHS
 
 ROOTS = {
+    "beowulf": "https://www.beowulf.org/pipermail/beowulf/",
+    "sambalist": "https://lists.samba.org/archive/samba/",
+    "rstats": "https://stat.ethz.ch/pipermail/r-help/",
+    "rnews": "https://stat.ethz.ch/pipermail/r-announce/",
+    "grass": "https://lists.osgeo.org/pipermail/grass-user/",
     "linguist": "https://listserv.linguistlist.org/pipermail/linguist/",
     "freebsd": "https://lists.freebsd.org/pipermail/freebsd-announce/",
     "gnome": "https://mail.gnome.org/archives/gnome-announce-list/index.html",
@@ -31,7 +36,10 @@ _MONTH = {s[:3]: s for s in _MONTHS}
 _YEAR = r"(?:199[6-9]|200[01])"
 _LIST = r"(?:www-talk|www-html|www-style|www-international|www-announce|w3c-wai-ig|w3c-wai-eo|w3c-wai-er-ig)"
 _W3 = re.compile(rf"({_LIST})/(?:({_YEAR})([A-Z][a-z]{{2}})([A-Z][a-z]{{2}})?/)?")
-_PIPER = {"linguist": "LINGUIST", "freebsd": "freebsd-announce", "gnome": "gnome-announce-list"}
+_PIPER = {"linguist": "LINGUIST", "freebsd": "freebsd-announce", "gnome": "gnome-announce-list",
+          "beowulf": "Beowulf", "sambalist": "samba", "rstats": "R-help", "rnews": "R-announce",
+          "grass": "grass-user"}
+_CALENDAR = re.compile(r"/(?:pipermail|archives?)/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})/")
 _NET = re.compile(r"nettime-(l|fr|nl|lat|ro)-(9[6-9]|0[01])(0[1-9]|1[012])/threads\.html")
 _WEB = re.compile(r"\b(?:www|https?|web(?:sites?|pages?|casts?|logs?|zines?|cams?)?|home ?pages?|sites?|"
                   r"bookmarks?|links?|directories|directory|portals?|search engines?|browsers?|on[- ]?line|"
@@ -51,7 +59,7 @@ def _rank(name, label):
         return 0
     if _WEB.search(label):
         return 2
-    if name in ("freebsd", "gnome", "debpress") or _ANNOUNCE.search(label):
+    if name in ("freebsd", "gnome", "debpress", "rnews") or _ANNOUNCE.search(label):
         return 1
     if name == "linguist" and re.search(r"\b(?:FYI|Calls|Confs|Disc|Support)\s*:", label):
         return 1
@@ -68,11 +76,51 @@ def _links(page):
             yield tag, href, page.text(tag)
 
 
+def calendar(url):
+    """Only an observed list root can open a new publication calendar."""
+    site = urlsplit(url)
+    match = _CALENDAR.fullmatch(site.path)
+    if match and site.scheme == "https" and site.netloc == site.hostname and not site.query and not site.fragment:
+        return match[1]
+
+
+def learned(root, url, body):
+    """Follow exact Pipermail date links inside a granted, independently witnessed list."""
+    name = calendar(root)
+    require(name and url.startswith(root), "foreign list calendar")
+    page = _ArchivePage(body)
+    require(not page.find("base"), "ambiguous list calendar")
+    path = url[len(root):]
+    if not path:
+        if page.title().casefold() != f"The {name} Archives".casefold():
+            # An archive-shaped path can still hold the publisher's own newsletter.
+            from .dated_archive import candidates
+            return candidates(root, body), []
+        return [], list(dict.fromkeys(urljoin(root, href) for href in _dates(page, False)))
+    year = _piper_year(name, path, page.title())
+    return _subjects("calendar", url, page, r"[0-9]{6}\.html", year, {}), []
+
+
+def _piper_year(name, path, title):
+    m = re.fullmatch(rf"({_YEAR})(?:-([A-Z][a-z]+))?/date\.html", path)
+    require(m and (not m[2] or m[2] in _MONTHS), "invalid archive month")
+    period = f"{m[2]} {m[1]}" if m[2] else m[1]
+    require(title.casefold() == f"The {name} {period} Archive by date".casefold(), "wrong list date")
+    return int(m[1])
+
+
 def _months(name, page):
     gnome = name == "gnome"
     family = _PIPER[name]
     require(page.title() == f"The {family} Archives", "unexpected announcements index")
+    yield from _dates(page, gnome)
+
+
+def _dates(page, gnome):
     for _, href, text in _links(page):
+        if not gnome and re.fullmatch(rf"{_YEAR}/date\.html", href) and text == "[ Date ]":
+            yield href
+            continue
         month = re.fullmatch(rf"{_YEAR}-([A-Z][a-z]+)/date\.html", href)
         if month and month[1] in _MONTHS and text == (month[1][:3] if gnome else "[ Date ]"):
             yield href
@@ -120,13 +168,12 @@ def _issues(name, path, page):
     """Validate the issue path against the title, return the row format and year."""
     title = page.title()
     if name in _PIPER:
-        m = re.fullmatch(rf"({_YEAR})-([A-Z][a-z]+)/date\.html", path)
-        require(m and m[2] in _MONTHS, "invalid archive month")
         if name == "gnome":
+            m = re.fullmatch(rf"({_YEAR})-([A-Z][a-z]+)/date\.html", path)
+            require(m and m[2] in _MONTHS, "invalid archive month")
             require(title == f"gnome-announce-list {m[1]}-{m[2]} Archive by Date", "wrong GNOME date")
             return r"msg[0-9]{5}\.html", int(m[1])
-        require(title == f"The {_PIPER[name]} {m[2]} {m[1]} Archive by date", "wrong list date")
-        return r"[0-9]{6}\.html", int(m[1])
+        return r"[0-9]{6}\.html", _piper_year(_PIPER[name], path, title)
     if name == "webaccess":
         period = _period(path)
         require(period and title == f"{period[0]}@w3.org from {period[2]}: by date", "wrong W3C date")
@@ -194,6 +241,10 @@ def parse(name, url, body):
                                   if h in ("date.html", "date.html#start") and "date" in text.lower())), []
     pattern, issue_year = _issues(name, path, page)
     row_years = _humanist_years(page, int(path[1:3])) if name == "humanist" else {}
+    return [], _subjects(name, url, page, pattern, issue_year, row_years)
+
+
+def _subjects(name, url, page, pattern, issue_year, row_years):
     result = {}
     for tag, href, label in _links(page):
         if not re.fullmatch(pattern, href) or not (rank := _rank(name, label)):
@@ -204,7 +255,7 @@ def parse(name, url, body):
         target = urljoin(url, href)
         result.setdefault(target, dict(index=url, index_sha256=page.sha256, href=href,
                                       position=list(tag.pos), title=label, url=target, year=year, rank=rank))
-    return [], sorted(result.values(), key=lambda row: -row["rank"])
+    return sorted(result.values(), key=lambda row: -row["rank"])
 
 
 def category(name, url):

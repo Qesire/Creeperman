@@ -25,7 +25,7 @@ def _parts(hub, aid):
     return parts
 
 
-def _attempt(db, hub, aid, folder, entries):
+def _attempt(db, hub, aid, folder, entries, rescan_leads=False):
     row = hub.execute("""
         SELECT a.task_id,a.attempt_id,a.node_id,a.issued,a.expires,a.reported,
                a.requests_max,a.bytes_max,a.requests,a.bytes,a.late,a.unknown,
@@ -48,7 +48,7 @@ def _attempt(db, hub, aid, folder, entries):
         return False
     try:
         return directory_growth.record(db, a["provider"], a, task=task, parts=parts,
-                                       folder=folder, entries=entries)
+                                       folder=folder, entries=entries, rescan_leads=rescan_leads)
     except (FileNotFoundError, ValueError):
         # evidence.records checks is_file() before open(). A local move can
         # race either check. Do not turn corruption into a missing receipt.
@@ -57,7 +57,7 @@ def _attempt(db, hub, aid, folder, entries):
         return False
 
 
-def ingest(db, frontier_path, evidence_dir, reviews=None):
+def ingest(db, frontier_path, evidence_dir, reviews=None, *, rescan_leads=False):
     """Write into the caller's growth transaction. Reviews must already be pinned.
 
     Read the control journal in read-only mode and release its snapshot before
@@ -89,8 +89,8 @@ def ingest(db, frontier_path, evidence_dir, reviews=None):
                     row["attempt_id"] not in failed and directory_growth.failed_lookup(row["reason"])):
                 added += directory_growth.record(db, row["provider"], dict(row, cost=decode(row["cost"])))
         pending = [aid for aid, in hub.execute("SELECT attempt_id FROM direct_reports ORDER BY rowid")
-                   if aid not in known or (known[aid] is None and aid in reviews)]
+                   if rescan_leads or aid not in known or (known[aid] is None and aid in reviews)]
         hub.commit()
         for aid in pending:
-            added += _attempt(db, hub, aid, folder, reviews.get(aid))
+            added += _attempt(db, hub, aid, folder, reviews.get(aid), rescan_leads)
     return added

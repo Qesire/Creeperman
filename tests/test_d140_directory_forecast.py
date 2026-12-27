@@ -334,3 +334,25 @@ def test_delayed_balance_does_not_refill_same_remote_window(tmp_path):
                         pace={"remaining": left, "reset_at": now+end})
             pacing.apply(db, "education", "receipt", cost, now+j)
             assert forecast.room(hub, db, now+j, "education")[0] == expected
+
+
+def test_empty_calendars_expand_independent_search_before_last_supplier_drains(tmp_path):
+    hub, owner = hot(tmp_path)
+    with database(hub.path, write=True) as db:
+        db.execute("UPDATE tasks SET state='PRODUCED' WHERE provider='education'")
+    # A calendar and its sibling represent one publisher. Pending outcomes
+    # are censored. An exhausted publisher adds one miss, not two.
+    owner.pending["education"] = []
+    owner.problems["eduearly"] = "no eligible issues"
+    result = forecast.select(owner)
+    assert result["productive_services"] == result["depleted_without_supply"] == 1
+    assert result["expected_searches_per_supplier"] == 1.5
+    assert result["activated"] == ["lwn", "ariadne"]
+    assert result["viable"] == 1 and result["searches_missing"] == 0
+    assert result["funded_services"] == ["birzeit"]
+    owner.pending["eduearly"] = [dict(url="https://www.educationworld.com/a")]
+    owner.problems.pop("eduearly")
+    assert forecast.select(owner)["depleted_without_supply"] == 0
+    owner.pending["eduearly"] = []
+    owner.productive.add("education")
+    assert forecast.select(owner)["expected_searches_per_supplier"] == 1

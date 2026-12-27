@@ -198,3 +198,26 @@ def test_release_list_fallback_and_disabled_or_unverified_links():
             + unsafe.replace("</a>", ""))
     _, items = parse("debpress", url, archive("debian-announce 1999 by thread", rows))
     assert [(i["rank"], i["href"]) for i in items] == [(2, "msg00003.html"), (1, "msg00002.html")]
+
+
+@pytest.mark.parametrize("name,publication", [
+    ("beowulf", "Beowulf"), ("sambalist", "samba"), ("rstats", "R-help"),
+    ("rnews", "R-announce"), ("grass", "grass-user"),
+])
+def test_publication_archive_resolution_uses_only_dated_and_witnessed_periods(name, publication):
+    from creeperman.d140 import resource_archives
+
+    root = ROOTS[name]
+    path = "1999/date.html" if name == "rnews" else "1999-January/date.html"
+    period = "1999" if name == "rnews" else "January 1999"
+    title = f"The {publication} Archives"
+    body = archive(title, anchor(path, "[ Date ]") + anchor("1995/date.html", "[ Date ]"))
+    assert parse(name, root, body) == ([root + path], [])
+    assert resource_archives.learned(root, root, body) == ([], [root + path])
+    page = archive(f"The {publication} {period} Archive by date", anchor("000123.html", "Online resources"))
+    _, (row,) = parse(name, root + path, page)
+    assert row["year"] == 1999 and resource_archives.learned(root, root + path, page) == ([row], [])
+    with pytest.raises(ValueError):
+        resource_archives.learned(root, root + path, page.replace(b"1999", b"1998"))
+    with pytest.raises(ValueError):
+        resource_archives.learned(root, root + "../" + path, page)

@@ -156,6 +156,20 @@ def _fundable(hub, db, now, name, indexes, *, reading=False):
     return best
 
 
+def _search_target(owner, groups, active, published, need):
+    """Estimate attempts per usable service. Count resolved publishers once per feed.
+
+    An untried pool starts at one search per missing supplier. Retain one
+    optimistic success so a run of misses never divides by zero. A service
+    with unfinished pages or a sleeping retry has no negative vote yet.
+    """
+    owner.productive.update(active.intersection(published))
+    good = len(active.intersection(owner.productive))
+    dry = sum(all(i.key in owner.problems or (i.key in owner.pending and not owner.pending[i.key])
+                  for i in groups[name]) for name in active - owner.productive)
+    return ceil(max(0, need) * (good + dry + 1) / (good + 1)), good, dry
+
+
 def select(owner):
     """Activate whole provider groups, never a second budget for the same host."""
     from .directory_feed import remaining_hops
@@ -237,13 +251,19 @@ def select(owner):
         for name in late:
             del warming[name]
         warming = {name: min(count, typical) for name, count in warming.items()}
-        shortage = loss - sum(warming.values())
         # A completed catalog with one wave left can disappear between two
         # polls, even before that wave yields the first consumption receipt.
         draining = [name for name, count in capacity.items() if count and name in last_wave and all(
             i.key in owner.problems or (i.key in owner.pending and not owner.pending[i.key])
             for i in groups[name])]
-        independent = 2 - (viable - len(draining)) - len(warming)
+        # An in-progress search has a probability of supplying a replacement.
+        # Keep the forecast in independent-service units, and convert only the
+        # search work to attempts. Budget, worker and connection gates still apply.
+        required = max(0, 2 - (viable - len(draining)))
+        searches, good, dry = _search_target(owner, groups, active, published, required)
+        units_to_search = ceil(loss * (good + dry + 1) / (good + 1))
+        independent = searches - len(warming)
+        shortage = units_to_search - sum(warming.values())
         activate = []
         for name in owner.standby:
             if independent <= 0 and shortage <= 0:
@@ -269,7 +289,11 @@ def select(owner):
                 fallback_capacity=fallback, expected_per_replacement=typical,
                 forecast_rate_s=round(speed, 5), runway_s=round(runway, 3) if speed else None,
                 draining=draining, warming_capacity=warming, late_warming=sorted(late),
-                independent_needed=max(0, independent, ceil(shortage / typical)),
+                productive_services=good, depleted_without_supply=dry,
+                expected_searches_per_supplier=round((good + dry + 1) / (good + 1), 4),
+                searches_missing=max(0, independent, ceil(shortage / typical)),
+                independent_needed=max(0, required - len(warming) - len(activate),
+                                       ceil((loss - units_to_search + shortage) / typical)),
                 index_p90_s=round(lookup, 3), download_p90_s=round(download, 3),
                 lead_s=round(lead, 3), demand=target, covered=units, cover_by_provider=capacity,
                 inflight=sum(inflight.values()), inflight_by_provider=inflight, warming=sorted(warming))

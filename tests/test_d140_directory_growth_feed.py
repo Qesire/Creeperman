@@ -363,3 +363,37 @@ def test_parallel_snapshot_recovery_never_upgrades_a_local_replay_to_a_fetch(tmp
         job.cancel()
     with database(hub.path) as db:
         assert not db.execute("SELECT 1 FROM discovery_attempts").fetchone()
+
+
+def test_learned_calendar_walks_only_witnessed_months_inside_approved_host(tmp_path):
+    hub, worker, _ = setup(tmp_path)
+    root = "https://www.educationworld.com/pipermail/guide/"
+    month = root + "1999-June/date.html"
+    issue = root + "1999-June/016501.html"
+    listing = b"""<title>The Guide Archives</title>
+    <a href="1999-June/date.html">[ Date ]</a>
+    <a href="1995-June/date.html">[ Date ]</a>
+    <a href="//foreign.example/1999-May/date.html">[ Date ]</a>"""
+    subjects = b"""<title>The Guide June 1999 Archive by date</title>
+    <a href="016501.html">Online guides and new websites</a>
+    <a href="999999.html">Please unsubscribe</a>"""
+    path = tmp_path/"profile.json"
+    profile(path)
+    owner = feed.Feed(hub, tmp_path/"indexes", providers={}, growth=config(path), acquire=True,
+                      opener=responses(RULES, (200, {}, listing), RULES, (200, {}, subjects)))
+    profile(path, root, "https://foreign.example/pipermail/foreign/")
+    with ThreadPoolExecutor(1) as pool:
+        owner.once(pool)
+        assert feed.remaining_hops(owner.indexes[key(root)]) == 2
+        owner.once(pool)
+    assert set(owner.indexes) == {key(root), key(month)}
+    with database(hub.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 2
+        task, = db.execute("SELECT description FROM tasks")
+        item = decode(task[0])
+        assert item["source_url"] == issue and item["origin_family"] == "listarchive"
+        leaf = source_tree.classify(item)
+        assert leaf.role == "reference" and leaf.year is None and leaf.series == "list-archive"
+    worker.opener = responses(RULES, (200, {}, b"<html>Guide</html>"))
+    assert worker.tick()["state"] == "complete"
+    worker.close()

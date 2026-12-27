@@ -106,3 +106,23 @@ def test_lookup_failures_repair_old_debit_once_without_recharging(tmp_path, reas
         assert stats["site"] == dict(requests=1, seconds=1., objects=0, bytes=0, distinct_pairs=0, failures=1)
         assert stats["other"]["failures"] == 0
         assert directory_yield.rank(["site", "other"], stats) == ["other", "site"]
+
+
+def test_printed_archive_requires_one_literal_visible_node():
+    parent = "https://books.example.com/"
+    url = "https://lists.example.org/pipermail/guide/"
+    stop = 23 + len(url)
+    node = dict(html_position=[4, 2], visible_start=23, visible_end=stop)
+    ex = dict(channel="html_visible_text", status="accepted", character_start=23, character_end=stop,
+              text_nodes=[node], fragments=[[23, stop]], reconstruction=[])
+    row = dict(kind="text_url", raw_reference=url, reference_value=url, source_original_url=parent,
+               hostname="lists.example.org", position=["visible_character", 23], original_url=url,
+               reference_role="visible_text", extraction=ex)
+    lead = growth.lead(row, parent)
+    assert lead["position"] == [4, 2] and lead["signal"] == "list-archive"
+    for changes in (dict(reconstruction=["join"]), dict(text_nodes=[]), dict(text_nodes=[node, node]),
+                    dict(channel="generated"), dict(fragments=[[23, stop-1]]), dict(character_start=22)):
+        assert growth.lead(dict(row, extraction={**ex, **changes}), parent) is None
+    for changes in (dict(reference_value="other"), dict(original_url=url+"?key"), dict(reference_role="asset"),
+                    dict(position=[2, 23]), dict(rewrite="guessed"), dict(kind="source_link")):
+        assert growth.lead({**row, **changes}, parent) is None
