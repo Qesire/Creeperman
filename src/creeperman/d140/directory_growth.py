@@ -135,7 +135,14 @@ def inspect_document(folder, task, a, parts, entries, limits=DEFAULT_LIMITS):
     return links, set(wanted.values())
 
 
-def record(db, provider, a, *, task=None, parts=(), folder=None, entries=None, limits=DEFAULT_LIMITS):
+def failed_lookup(reason):
+    """Count paid service failures, excluding unsent peer withdrawals and healthy indexes."""
+    return (reason or "").startswith(("service_backoff_", "source_http_", "network_")) or reason in (
+        "robots_unavailable", "robots_denied", "invalid_robots_redirect", "empty_directory_index")
+
+
+def record(db, provider, a, *, task=None, parts=(), folder=None, entries=None, limits=DEFAULT_LIMITS,
+           count_lookup_failures=True):
     """Idempotent across restarts, including later arrival of a pinned review."""
     name, aid = identifier(provider), identifier(a["attempt_id"])
     c = a["cost"] if task is None else a
@@ -154,16 +161,22 @@ def record(db, provider, a, *, task=None, parts=(), folder=None, entries=None, l
     token = fingerprint(entries) if entries is not None else None
     signature = fingerprint([name, a["issued"], a["reported"], count, size, original, a.get("task_id"),
                              a["reason"], sorted(b["batch_id"] for b in parts)])
-    previous = db.execute("SELECT signature,reviewed FROM debits WHERE aid=?", (aid,)).fetchone()
+    failed = not ok if task is not None else count_lookup_failures and failed_lookup(a["reason"])
+    previous = db.execute("SELECT signature,reviewed,failures FROM debits WHERE aid=?", (aid,)).fetchone()
     if previous:
         require(previous[0] == signature and (not token or previous[1] in (None, token)), "changed receipt")
+        if failed and not previous[2]:
+            # Old projections charged the lookup but never counted a refusal.
+            # Repair its outcome only after checking the original signature.
+            db.execute("UPDATE debits SET failures=1 WHERE aid=?", (aid,))
+            return True
         if not token or previous[1] == token:
             return False
     links, keys = inspect_document(folder, task, a, parts, entries or [], limits) if ok else ({}, set())
     db.execute("""INSERT INTO debits VALUES(?,?,?,?,?,?,?,?,?,?,?)
                   ON CONFLICT(aid) DO UPDATE SET reviewed=excluded.reviewed""",
                (aid, signature, name, a["reported"], count, size, elapsed, int(ok),
-                int(task is not None and not ok), token, original))
+                int(failed), token, original))
     for url, item in links.items():
         db.execute("INSERT OR IGNORE INTO citations VALUES(?,?,?,?,?)",
                    (url, name, task["source_url"], aid, wire(item)))
@@ -182,7 +195,7 @@ def pinned(path, expected):
     return data
 
 
-def capture(db, root, trace, review):
+def capture(db, root, trace, review, *, count_lookup_failures=True):
     run = pinned(root/"events.json.gz", trace)
     screened = pinned(root/"review.json.gz", review)
     tasks = {q["task_id"]: q for q in run["queue"]}
@@ -193,7 +206,7 @@ def capture(db, root, trace, review):
             "unexpected capture")
     added = 0
     for g in run["grants"]:
-        added += record(db, g["provider"], g)
+        added += record(db, g["provider"], g, count_lookup_failures=count_lookup_failures)
     for a in run["attempts"]:
         q = tasks[a["task_id"]]
         if a["outcome"] == "complete":

@@ -423,8 +423,9 @@ def check_journal(root, db):
 
 
 def summarize(db, old, root, *, save_shortlist=None):
-    growth.capture(db, old, TRACE, REVIEW)
-    growth.capture(db, old/"extra", EXTRA, EMPTY)
+    # Historical projections charged failed searches but counted only failed originals.
+    growth.capture(db, old, TRACE, REVIEW, count_lookup_failures=False)
+    growth.capture(db, old/"extra", EXTRA, EMPTY, count_lookup_failures=False)
     baseline = growth.projection(db)
     require(fingerprint(baseline) == COLD and baseline == decode((root/"profile.json").read_bytes()),
             "cold projection does not match paid originals")
@@ -447,9 +448,9 @@ def summarize(db, old, root, *, save_shortlist=None):
     if save_shortlist:
         from creeperman.d140.common import save
         save(save_shortlist, dict(review_only=True, items=shortlist))
-    growth.capture(db, root, EVENTS, EMPTY)
+    growth.capture(db, root, EVENTS, EMPTY, count_lookup_failures=False)
     projected = growth.projection(db)
-    require(not growth.capture(db, root, EVENTS, EMPTY), "unstable receipt replay")
+    require(not growth.capture(db, root, EVENTS, EMPTY, count_lookup_failures=False), "unstable receipt replay")
     final = decode((root/"after.json").read_bytes())
     require(projected == final, "live and cold projection disagree")
     windows = [(r["t"], f["t"]) for r,f in zip(trace["start_run"], trace["finish_run"])]

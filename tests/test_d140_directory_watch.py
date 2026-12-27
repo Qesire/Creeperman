@@ -114,7 +114,12 @@ def test_unreported_and_failed_discovery_without_response_body(live, tmp_path):
         frontier.execute("UPDATE discovery_attempts SET reported=?", (reported,))
     assert poll() == 1 and poll() == 0
     stats = growth.statistics(db)["education"]
-    assert stats["requests"] == 2 and stats["objects"] == stats["failures"] == 0
+    assert stats["requests"] == 2 and stats["objects"] == 0 and stats["failures"] == 1
+    # A previous learner recorded only the debit. Polling a restored
+    # database upgrades the outcome without duplicating the HTTP cost.
+    db.execute("UPDATE debits SET failures=0")
+    assert poll() == 1 and poll() == 0
+    assert growth.statistics(db)["education"] == stats
 
 
 def test_incomplete_custody_and_corrupt_tail_never_publish_prefix(live):

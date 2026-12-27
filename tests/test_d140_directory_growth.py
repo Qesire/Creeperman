@@ -85,3 +85,24 @@ def test_sibling_prefetch_accounts_for_unqueued_and_inflight_items():
     assert room(owner, "b", 18, ["c"])
     assert not room(owner, "b", 18, ["d"])
     assert not room(owner, "other-index", 100, ["b"])
+
+
+@pytest.mark.parametrize("reason", ["service_backoff_503", "invalid_robots_redirect", "source_http_404"])
+def test_lookup_failures_repair_old_debit_once_without_recharging(tmp_path, reason):
+    from creeperman.d140 import directory_yield
+    grant = dict(attempt_id="deny", provider="site", issued=2., reported=3., expires=5.,
+                 reason=reason, requests_max=2, bytes_max=100, cost=dict(requests=1, bytes=0, unknown=False))
+    with database(tmp_path/"debits", write=True, schema=growth.DDL) as db:
+        assert growth.record(db, "site", grant, count_lookup_failures=False)
+        assert growth.statistics(db)["site"]["failures"] == 0
+        with pytest.raises(ValueError, match="changed receipt"):
+            growth.record(db, "site", dict(grant, issued=1.))
+        assert growth.record(db, "site", grant)
+        assert not growth.record(db, "site", grant)
+        assert not growth.record(db, "site", dict(grant, attempt_id="nosend", cost=dict(requests=0)))
+        assert growth.record(db, "other", dict(grant, attempt_id="ok", provider="other",
+                                             reason="directory_index_received"))
+        stats = growth.statistics(db)
+        assert stats["site"] == dict(requests=1, seconds=1., objects=0, bytes=0, distinct_pairs=0, failures=1)
+        assert stats["other"]["failures"] == 0
+        assert directory_yield.rank(["site", "other"], stats) == ["other", "site"]

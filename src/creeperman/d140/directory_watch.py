@@ -65,7 +65,11 @@ def ingest(db, frontier_path, evidence_dir, reviews=None):
     """
     reviews = {} if reviews is None else reviews
     folder = Path(evidence_dir)
-    known = dict(db.execute("SELECT aid,reviewed FROM debits"))
+    known, failed = {}, set()
+    for aid, token, failures in db.execute("SELECT aid,reviewed,failures FROM debits"):
+        known[aid] = token
+        if failures:
+            failed.add(aid)
     for aid, entries in reviews.items():
         require(isinstance(entries, list) and identifier(aid), "invalid directory review")
         if known.get(aid) is not None:
@@ -81,7 +85,8 @@ def ingest(db, frontier_path, evidence_dir, reviews=None):
             FROM discovery_attempts WHERE lane='pages' AND provider IS NOT NULL
               AND reported IS NOT NULL AND cost IS NOT NULL ORDER BY issued""")
         for row in grants:
-            if row["attempt_id"] not in known:
+            if row["attempt_id"] not in known or (
+                    row["attempt_id"] not in failed and directory_growth.failed_lookup(row["reason"])):
                 added += directory_growth.record(db, row["provider"], dict(row, cost=decode(row["cost"])))
         pending = [aid for aid, in hub.execute("SELECT attempt_id FROM direct_reports ORDER BY rowid")
                    if aid not in known or (known[aid] is None and aid in reviews)]
