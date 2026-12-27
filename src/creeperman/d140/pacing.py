@@ -227,7 +227,7 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False, wave=
     return True
 
 
-def finish_network(db, row, cost, now):
+def finish_network(db, row, cost, now, *, wave=None):
     """Verified transition to local work. Never refund any money before final reporting."""
     key = row["attempt_id"]
     require(isinstance(cost, dict) and cost == network_cost(cost) and cost.get("unknown") is False
@@ -239,7 +239,7 @@ def finish_network(db, row, cost, now):
     if prior:
         require(prior[0] == wire(cost), "conflicting network completion")
         return
-    require(apply(db, row["provider"], key, cost, now, elapsed=now-row["issued"]),
+    require(apply(db, row["provider"], key, cost, now, elapsed=now-row["issued"], wave=wave),
             "unexpected network completion")
     db.execute("INSERT INTO network_finished VALUES(?,?,?)", (key, now, wire(cost)))
 

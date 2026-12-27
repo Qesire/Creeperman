@@ -453,7 +453,8 @@ class Frontier(ProviderBudget):
             return {"attempt_id": attempt, "active": False}
         if "network_done" in request:
             require(stage != "download" and row["requests_max"], "premature network release")
-            pacing.finish_network(db, row, request["network_done"], now)
+            pacing.finish_network(db, row, request["network_done"], now,
+                                  wave=gate.cohort(self, db, row, now, row["provider"]))
         deadline = row["lease_until"]
         proposed = min(now+self.lease_seconds, valid_until) if valid_until is not None else now+self.lease_seconds
         mark = (stages.index(stage), progress)
@@ -932,9 +933,8 @@ class Frontier(ProviderBudget):
                             content["bytes"], wire(binding)))
             local_baseline.accept(self, db, task, node, body, late, now)
             from . import refill
-            wave = None
-            if self.publisher and attempt["window"] is not None and task["provider"] in self.publisher["parallel"]:
-                wave = refill.Cohort(db, attempt, now, task["provider"])
+            wave = (gate.cohort(self, db, attempt, now, task["provider"])
+                    if attempt["window"] is not None else None)
             gate.reconcile(db, attempt, cost, now, task["provider"], reason=reason, wave=wave)
             pooled = db.execute("SELECT bytes FROM pool_inflight WHERE attempt_id=?", (attempt["attempt_id"],)).fetchone()
             if pooled:

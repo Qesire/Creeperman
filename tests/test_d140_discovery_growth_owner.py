@@ -305,19 +305,37 @@ def test_malformed_change_stops_growth_and_preserves_base(tmp_path):
     assert state(p) == (0, 0, 2, 1, 2)
 
 
-def test_idle_scans_back_off_and_config_change_interrupts_deadline(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scan_s, initial_delay", [(.125, 1), (.5, 2)])
+def test_idle_scans_back_off_and_config_change_interrupts_deadline(tmp_path, monkeypatch, scan_s, initial_delay):
+    from types import SimpleNamespace
+
+    # The scan cost sets a floor of 4x elapsed time, independent of idle backoff.
+    now = 100
+    refresh = runtime.Driver.refresh
+
+    def timed_refresh(*args, **kwargs):
+        nonlocal now
+        result = refresh(*args, **kwargs)
+        now += scan_s
+        return result
+
+    monkeypatch.setattr(owner, "time", SimpleNamespace(monotonic=lambda: now, time=owner.time.time))
+    monkeypatch.setattr(runtime.Driver, "refresh", timed_refresh)
     p = make(tmp_path)
     retain(p)
     policy(p)
     p.tick(lane="project")
+    assert p._growth.delay == initial_delay
     with monkeypatch.context() as mp:
         mp.setattr(runtime, "snapshot", lambda _: pytest.fail("repeated full ledger scan"))
-        for expected in (2, 4, 8, 8):
-            p._growth.next_scan = 0
+        for multiplier in (2, 4, 8, 16):
+            now = p._growth.next_scan
             assert not p.tick(lane="project").get("growth")
-            assert p._growth.delay == expected
+            assert p._growth.delay == min(8, initial_delay * multiplier)
+            assert p._growth.next_scan == now + p._growth.delay
     policy(p, exact_paths=[])
     assert p.tick(lane="project")["growth"]["result"]["active_scopes"] == 0
+    assert p._growth.delay == initial_delay
 
 
 class Gate:

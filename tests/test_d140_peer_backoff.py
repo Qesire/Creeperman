@@ -345,3 +345,44 @@ def test_direct_worker_sees_index_refusal_before_opening_original(tmp_path, mono
         assert p["requests"] == 2 and p["next_epoch"] == hub.clock()+7
         failures, retry = db.execute("SELECT failures,not_before FROM tasks").fetchone()
         assert (failures, retry) == ((1, hub.clock()+30) if invalid else (0, hub.clock()+7))
+
+
+@pytest.mark.parametrize("first", ["index", "original"])
+@pytest.mark.parametrize("last_status", [200, 503])
+def test_simultaneous_index_and_download_share_one_window_cut(tmp_path, mono, first, last_status):
+    """Both final GETs have already started when the first refusal arrives."""
+    hub, worker = directory(tmp_path, mono)
+    fast = responses(RULES, (429, {"Retry-After": "12"}, b""))
+
+    @contextmanager
+    def outstanding(url, agent, timeout):
+        if url.endswith("/robots.txt"):
+            with responses(RULES)(url, agent, timeout) as stream:
+                yield stream
+            return
+        mono[0] += 1
+        if first == "index":
+            assert index.read(acquire=True) is None
+            assert index.wait_reason == "service_backoff_429"
+        else:
+            assert worker.tick()["reason"] == "service_backoff_429"
+        mono[0] += 1
+        late = (503, {"Retry-After": "60"}, b"") if last_status == 503 else (
+            200, {"Content-Type": "text/html"}, EDUCATION)
+        with responses(late)(url, agent, timeout) as stream:
+            yield stream
+
+    index = directory_feed.Index(hub, tmp_path/"indexes", "education", "education",
+                                 opener=fast if first == "index" else outstanding)
+    worker.opener = outstanding if first == "index" else fast
+    if first == "index":
+        result = worker.tick()
+        assert result["state"] == ("retry" if last_status == 503 else "complete")
+    else:
+        assert index.read(acquire=True) == (None if last_status == 503 else EDUCATION)
+    with database(hub.path) as db:
+        assert tuple(db.execute("SELECT width,pressure,credit FROM origin_windows").fetchone()) == (2, 1, 0)
+        p = db.execute("SELECT * FROM providers WHERE provider='education'").fetchone()
+        assert p["requests"] == 4
+        assert p["next_epoch"] == hub.clock() + (60 if last_status == 503 else 11)
+        assert not db.execute("SELECT 1 FROM origin_grants").fetchone()
