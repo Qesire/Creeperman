@@ -186,6 +186,17 @@ class Client:
         epoch, received = self._observed
         return epoch + (time.perf_counter() - received)
 
+    def worker_slots(self, node):
+        """Negotiate direct, concurrent claims without taking a lease."""
+        try:
+            offer = self._rpc(claim_groups.ROUTE)
+        except RemoteError as exc:
+            if exc.status in (404, 405):  # POST-only controllers
+                return False
+            raise
+        require(offer.get("node_id") == node, "different worker identity")
+        return offer.get("version") == claim_groups.VERSION
+
     def claim_batch(self, node, body):
         return self._rpc("/v1/claim_batch", body)
 
@@ -511,7 +522,15 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(block)
             return
-        if self.command == "GET" and self.path.partition("?")[0] == "/v1/list_pending":
+        if self.command == "GET" and self.path == claim_groups.ROUTE:
+            # The generic batch protocol header alone cannot authorize this
+            # identity. Check both rosters without touching the queue or ACKs.
+            if actor == control.consumer:
+                return self._error(403)
+            allowed = (intake and actor in intake.nodes and actor not in intake.transitioning
+                       and control.publisher and actor in (control.publisher["claimants"] or ()))
+            result = dict(node_id=actor, version=claim_groups.VERSION if allowed else None)
+        elif self.command == "GET" and self.path.partition("?")[0] == "/v1/list_pending":
             if actor != control.consumer:
                 return self._error(403)
             params = parse_qs(self.path.partition("?")[2], keep_blank_values=True, strict_parsing=True,
@@ -565,6 +584,8 @@ class _Handler(BaseHTTPRequestHandler):
         require(len(payload) <= self.server.limits.rpc, "response too large")
         self.send_response(200)
         self.send_header("D140-Epoch", str(epoch))
+        if self.command == "GET" and self.path == claim_groups.ROUTE:
+            self.send_header("Cache-Control", "no-store")
         if self.server.intake and self.path in ("/v1/claim_batch", claim_groups.ROUTE, claim_groups.RELEASE_ROUTE):
             self.send_header("D140-Claim-Slots", claim_groups.VERSION)
             self.send_header("D140-Release-Slots", claim_groups.RELEASE_VERSION)

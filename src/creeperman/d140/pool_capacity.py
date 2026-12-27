@@ -210,3 +210,32 @@ class Pipeline:
             # early wake-up hint, never permission to bypass an origin grant.
             needed = math.ceil(self.last[0] * self.last[1])
             self.target = min(self.capacity, max(self.target, needed))
+
+
+class RetainedHTML:
+    """Overlap control round trips with the local HTML parser.
+
+    Retained pages have no source transfer to hide. Do not extrapolate a
+    network window from a large ready set of them. The estimated extra
+    slots cover the time spent claiming and submitting a page, bounded by
+    the control sockets. Always allow a peer to start before completion.
+    """
+    def __init__(self, connections):
+        self.connections = connections
+        self.ratios = deque(maxlen=connections)
+        self.active = False
+
+    def grant(self, local):
+        self.active = local
+        if not local:
+            self.ratios.clear()
+
+    def sample(self, work, control):
+        if self.active and work > 0 and control > 0:
+            self.ratios.append(control / work)
+
+    def limit(self, available):
+        if not self.active:
+            return available
+        extra = math.ceil(median(self.ratios)) if self.ratios else self.connections
+        return min(available, 1 + min(self.connections, max(1, extra)))

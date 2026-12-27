@@ -47,7 +47,7 @@ def layout(node, *, memory=None, cores=None, preferred=None):
     parse, transfer, ocr = pool_capacity.buffers(limits)
     parsers = max(1, min(cores, available // (parse + 2 * transfer)))
     maximum = max(1, (available - parsers*parse) // transfer)
-    requested = cfg["concurrency"]
+    requested = cfg.get("concurrency", "auto")
     # Start with one request per parser. Actual grants wake more network
     # slots. Keep the sum of in-memory responses within a control window.
     cap = pool_capacity.file_capacity(pool_capacity.identifiers(limits)) if requested == "auto" else limits.window
@@ -98,7 +98,8 @@ class Calls:
         self.generation = object()
         self.released = False
         self.claim_seconds = 0.0
-        self.granted_at = None
+        self.granted_at = self.submit_at = None
+        self.retained_html = False
         self.control_bound = False
         self.format = None
         self.narrow = False
@@ -143,7 +144,9 @@ class Calls:
             self.granted_at = finished if result.get("tasks") else None
             self.narrow = body.get("capabilities") == ["periodical"]
             if self.granted_at is not None and isinstance(result["tasks"][0], dict):
-                self.format = result["tasks"][0].get("format")
+                task = result["tasks"][0]
+                self.format = task.get("format")
+                self.retained_html = self.format == "html" and task.get("transport") == "retained"
         elif self.granted_at is not None and "network_done" in body["renew"] and result["renewal"]["active"]:
             self.released = True
             # Keep replacement overlap when even the faster of the two
@@ -154,6 +157,7 @@ class Calls:
         return result
 
     def submit_batch(self, *a):
+        self.submit_at = time.monotonic()
         with self.semaphore:
             return self.inner.submit_batch(*a)
 
@@ -228,13 +232,17 @@ def run(node, args, log):
     from . import refill
     with collector_lock(node.root / "worker-pool"), ExitStack() as stack:
         ceiling, parsers, general = layout(node)
-        flow = pool_capacity.Pipeline(ceiling, parsers, automatic=node.values["concurrency"] == "auto")
+        flow = pool_capacity.Pipeline(ceiling, parsers, automatic=node.values.get("concurrency", "auto") == "auto")
         mix = pool_capacity.TransferMix()
         adaptive = flow.automatic and "periodical" in node.values.get("capabilities", ())
         quotes = pool_capacity.Quotes(max(node.limits.window, node.limits.connections))
         network = set()
         slots = flow.target
-        jobs = open_jobs(node, stack, slots)
+        # Restore every existing journal, but let one fresh slot probe first.
+        # Construct additional databases only on confirmed demand.
+        jobs = open_jobs(node, stack, 1)
+        local = (pool_capacity.RetainedHTML(node.limits.connections)
+                 if flow.automatic and set(jobs[0].capabilities) == {"html"} else None)
         parse_gate = ParserGate(parsers)
         calls = threading.BoundedSemaphore(node.limits.connections)
         batches = claim_groups.Batches(node.limits, calls)
@@ -277,12 +285,12 @@ def run(node, args, log):
             worker.box.live_room = lambda box=worker.box: room(box)
         for n, worker in jobs.items():
             attach(n, worker)
-        due = {n: 0.0 for n in jobs}
-        running, idle = {}, set()
+        due = {n: 0.0 for n in set(range(slots)).union(jobs)}
+        running, idle = {}, set(range(slots)).difference(jobs)
         # All existing journals must get an unconditional recovery turn.
         from .common import database
         for n, job in jobs.items():
-            if parsers <= n and job.box.journal()[0] is None:
+            if job.box.journal()[0] is None:
                 with database(job.box.path) as db:
                     if not db.execute("SELECT 1 FROM files LIMIT 1").fetchone():
                         if n < slots:
@@ -316,6 +324,8 @@ def run(node, args, log):
                     continue
                 probing.discard(won)
                 if not released:
+                    if local:
+                        local.grant(jobs[won].frontier.retained_html)
                     network.add(won)
                     if adaptive and mix.observe(fmt, narrow, parsers):
                         updated = 0.0
@@ -349,6 +359,8 @@ def run(node, args, log):
                     # add overlapping quotes or wake a single peer twice.
                     offer = max(more, offer)
             offer = max(quotes.room(now, len(network), offer), releases)
+            if local and local.active:
+                offer = min(offer, max(0, local.limit(flow.capacity)-len(running)))
             if offer and flow.offer(now, len(running), offer) > live[0]:
                 updated = 0.0
             if now >= updated:
@@ -382,9 +394,10 @@ def run(node, args, log):
                     next_probe = now
                 was_paused = paused
                 updated = now + 1
+            admission = local.limit(live[0]) if local else live[0]
             if offer:
                 extra = min(max(releases, offer - len(probing)), batches.width() - len(probing),
-                            live[0]-len(running))
+                            admission-len(running))
                 extra -= sum(n not in idle and t <= now for n, t in due.items())
                 # Use idle peers only for the quoted room. An offer does
                 # not also invalidate the existing no-room forecast.
@@ -400,11 +413,12 @@ def run(node, args, log):
             # slot over however many idle OCR-only slots happen to be older.
             # Keep recovery, backpressure retries and active work in order.
             ready = (n for n, when in due.items() if when <= now)
-            for n in sorted(ready, key=lambda k: (k in idle and k not in suspended and general < live[0]
-                                                  and k >= general, due[k])):
+            for n in sorted(ready, key=lambda k: (
+                    k in idle and k not in suspended and general < live[0] and k >= general,
+                    flow.automatic and k in idle and k not in jobs, due[k], k)):
                 if len(running) >= slots:
                     break
-                if n not in recovering and n < slots and len(running) >= live[0]:
+                if n not in recovering and n < slots and len(running) >= admission:
                     continue
                 if n not in recovering and len(probing) >= batches.width():
                     continue
@@ -441,7 +455,7 @@ def run(node, args, log):
             complete = [f for f in running if f.done()]
             if not complete:
                 timeout = .35
-                if len(running) < live[0] and len(probing) < batches.width():
+                if len(running) < admission and len(probing) < batches.width():
                     # A returning journal has a real deadline even while
                     # another claim is in flight. Do not lose it to a long
                     # sleep for idle peers or a slow network operation.
@@ -470,11 +484,15 @@ def run(node, args, log):
                                  retry_after_s=max(getattr(exc, "retry_after_s", None) or 0,
                                                    random.uniform(.5, 1.5) * 2**(failures[n]-1)))
                 finished = time.monotonic()
-                flow.sample(finished, finished-start, len(running)+1, reply["state"])
+                rpc = jobs[n].frontier
+                if local and rpc.retained_html and rpc.submit_at and reply["state"] == "complete":
+                    local.sample(rpc.submit_at-rpc.granted_at, rpc.claim_seconds+finished-rpc.submit_at)
+                else:
+                    flow.sample(finished, finished-start, len(running)+1, reply["state"])
                 if flow.target != live[0]:
                     updated = 0.0
                 log({**reply, "at": time.time(), "slot": n, "elapsed_ms": round((finished-start)*1000),
-                     "capacity": flow.capacity, "target": flow.target, "running": len(running),
+                     "capacity": flow.capacity, "target": flow.target, "admission": admission, "running": len(running),
                      "mixed": general, "parsers": parsers, "parser_lent": jobs[n].frontier.yielded,
                      "ocr_only": jobs[n].frontier.narrow,
                      "network_active": len(network), "verified_width": quotes.proven,

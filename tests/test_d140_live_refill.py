@@ -10,6 +10,7 @@ from test_d140_direct import server
 from test_d140_local_baseline import baseline
 from test_d140_pacing import sample
 from test_d140_publication import enabled, reserve
+from test_d140_queue_shapes import make_rows
 from creeperman.d140 import carriers, channels, direct, gate, publication, refill, local_baseline
 from creeperman.d140.common import database, uid, MIB, wire
 
@@ -27,6 +28,77 @@ def test_worker_hints_cannot_grant_lease_or_consume_twice(tmp_path):
         assert db.execute("SELECT sum(n) FROM published_counts").fetchone()[0] == 4
     assert len({f.central.claim_batch("w", f.claim(stream=dict(slot=n, unlinked=[]), available_outbox_bytes=5*MIB))["tasks"][0]["task_id"]
                 for n in range(2, 6)}) == 4
+
+
+@pytest.mark.parametrize("pressure", ["outbox", "volume", "ram", "scratch"])
+@pytest.mark.parametrize("exceptions", [False, True])
+def test_oversize_prefix_cannot_hide_an_eligible_sibling(tmp_path, pressure, exceptions):
+    f, _, _, _ = fixture(tmp_path)
+    f.central.clock = f.clock
+    first = f.enqueue(cdx("first.org"), "first", priority=3)
+    online = pressure == "scratch"
+    for n in range(f.central.limits.window):
+        f.enqueue(cdx(f"large{n}.org", text="x"*2048), f"large{n}", online=online, priority=2,
+                  output=MIB if pressure == "ram" else 2*MIB,
+                  memory_bytes=3*MIB if pressure == "ram" else 0)
+    if exceptions:
+        f.enqueue(cdx("future.org"), "future", not_before=f.now+60)
+        missing = f.enqueue(cdx("missing.org"), "missing", priority=1)
+        with database(f.central.path, write=True) as db:
+            db.execute("INSERT INTO missing_inputs VALUES(?, 'w', NULL)", (missing,))
+    tail = f.enqueue(cdx("tail.org"), "tail", online=online)
+
+    def claim(slot):
+        return f.claim(stream=dict(slot=slot, unlinked=[]), memory_available_bytes=2*MIB,
+                       available_scratch_bytes=1024 if online else MIB,
+                       available_outbox_bytes=(2 if pressure == "outbox" else 5)*MIB,
+                       available_volume_bytes=(2 if pressure == "volume" else 5)*MIB)
+
+    request = claim(0)
+    primary = f.central.claim_batch("w", request)
+    assert primary["tasks"][0]["task_id"] == first
+    assert primary["headroom"] == 1
+    assert f.central.claim_batch("w", request) == primary
+    sibling = f.central.claim_batch("w", claim(1))
+    assert sibling["tasks"][0]["task_id"] == tail
+    assert sibling["headroom"] == 0
+    with database(f.central.path) as db:
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 2
+
+
+def test_auxiliary_headroom_does_not_count_a_peers_cached_input(tmp_path):
+    f, _, _, _ = fixture(tmp_path)
+    f.central.clock = f.clock
+    first = f.enqueue(cdx("local.org"), "local")
+    cached = f.enqueue(cdx("cached.org"), "cached", online=True)
+    with database(f.central.path, write=True) as db:
+        db.execute("""INSERT INTO held_inputs SELECT original,'peer',NULL,?
+                      FROM network_inputs WHERE task_id=?""", (f.now+10, cached))
+    reply = f.central.claim_batch("w", f.claim(stream=dict(slot=0, unlinked=[])))
+    assert reply["tasks"][0]["task_id"] == first
+    assert reply["headroom"] == 0
+    assert not f.central.claim_batch("w", f.claim(stream=dict(slot=1, unlinked=[])))["tasks"]
+    f.now += 11
+    # A previously hidden input becomes eligible again on custody expiry.
+    assert f.central.claim_batch("w", f.claim(stream=dict(slot=1, unlinked=[])))["tasks"][0]["task_id"] == cached
+
+
+def test_headroom_uses_shape_counts_for_long_oversize_prefix(tmp_path):
+    f, _, _, _ = fixture(tmp_path)
+    f.enqueue(output=2*MIB)
+    with database(f.central.path, write=True) as db:
+        make_rows(db, 3267)
+    f.enqueue(cdx("tail.org"), "tail")
+    with database(f.central.path) as db:
+        version, = db.execute("SELECT version FROM published LIMIT 1").fetchone()
+        ticks = []
+        db.set_progress_handler(lambda: ticks.append(1) or 0, 1000)
+        try:
+            assert refill.headroom(db, f.now, [version], [], f.central.limits.window,
+                                   node="w", dedicated=False, offer=(MIB, MIB, 0, MIB, 0, 0)) == 1
+            assert len(ticks) < 10
+        finally:
+            db.set_progress_handler(None, 0)
 
 
 def test_share_one_index_across_inline_slots_and_freeze_room(tmp_path, monkeypatch):

@@ -475,9 +475,13 @@ class Node:
                 return compare(args.output, self.review(), decode(Path(args.admission).read_bytes()),
                                Path(args.original), source_db=source, limits=self.limits,
                                periodical_pages=args.periodical_pages, metadata=args.metadata, ocr_labels=args.ocr_labels)
-        if cmd == "work" and args.continuous and self.values.get("concurrency"):
-            from .channels import run
-            return run(self, args, _log)
+        if cmd == "work" and args.continuous:
+            if args.stop_file and args.stop_file.exists():
+                return
+            if cfg.get("concurrency") or ("concurrency" not in cfg and cfg.get("push") is True
+                                          and _negotiate_slots(self, args.stop_file)):
+                from .channels import run
+                return run(self, args, _log)
         if cmd == "consume" and args.continuous:
             from contextlib import closing
 
@@ -490,6 +494,28 @@ class Node:
         finally:
             if cmd == "work":
                 job.__self__.close()
+
+
+def _negotiate_slots(node, stop_file):
+    """A transient outage must not silently downgrade a restarting pool."""
+    from .transport import RemoteError
+    client = node.client(node.values["control"])
+    delay = 1
+    while not (stop_file and stop_file.exists()):
+        try:
+            return client.worker_slots(node.values["node_id"])
+        except (OSError, http.client.HTTPException) as exc:
+            if isinstance(exc, RemoteError) and 400 <= exc.status < 500 and exc.status not in (408, 429):
+                raise
+            wait = max(delay, getattr(exc, "retry_after_s", None) or 0)
+            _log(dict(state="unavailable", error=type(exc).__name__, retry_after_s=wait, at=time.time()))
+            until = time.monotonic() + wait
+            while (left := until - time.monotonic()) > 0:
+                if stop_file and stop_file.exists():
+                    return False
+                time.sleep(min(1, left))
+            delay = min(30, delay*2)
+    return False
 
 
 def _wait_local(inbox, until, stop_file):

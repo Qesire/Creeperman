@@ -83,6 +83,26 @@ def accept(db, node, room, now, *, task, reported_slot):
                (wire(offer), capacity, work, volume, node))
 
 
+def _sizes(db, params, grouped):
+    # Apply the individual fit *before* the lookahead limit. One page of
+    # oversized entries can otherwise conceal every usable sibling slot.
+    from .queue_shapes import ROOM
+    if grouped:
+        return db.execute(f"""SELECT output,scratch,CASE WHEN ram<0 THEN :fallback ELSE ram END,n
+            FROM shape_counts WHERE provider=:provider AND network=:network
+            AND version IN (SELECT value FROM json_each(:versions)) AND {ROOM} LIMIT :n""", params)
+    # Due dates, missing files and temporary custody are per-task exceptions
+    # to the summary. An auxiliary slot cannot borrow another slot's input.
+    return db.execute(f"""SELECT s.output,s.scratch,CASE WHEN s.ram<0 THEN :fallback ELSE s.ram END,1
+            FROM published b CROSS JOIN ready_shape s ON s.task=b.task
+            WHERE b.provider=:provider AND b.network=:network AND b.due<=:now
+            AND b.version IN (SELECT value FROM json_each(:versions)) AND {ROOM}
+            AND NOT EXISTS (SELECT 1 FROM missing_inputs m WHERE m.task_id=b.task AND m.node_id=:node)
+            AND NOT EXISTS (SELECT 1 FROM network_inputs i JOIN held_inputs h USING(original)
+                            WHERE i.task_id=b.task AND h.until>:now)
+            LIMIT :n""", params)
+
+
 def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None, scoped=False):
     """One indexed offer per compatible origin. No grant, token or task is consumed.
 
@@ -99,6 +119,9 @@ def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None, s
                       dedicated, auxiliary=True)
         if not groups:
             return 0
+        grouped = not (db.execute("SELECT 1 FROM published WHERE due>? LIMIT 1", (now,)).fetchone()
+                       or db.execute("SELECT 1 FROM missing_inputs LIMIT 1").fetchone()
+                       or db.execute("SELECT 1 FROM held_inputs WHERE until>? LIMIT 1", (now,)).fetchone())
     from . import outlets
     local = outlets.room(db,node,now) if scoped else {}
     windows = db.execute("""SELECT b.provider,b.network,sum(b.n),
@@ -127,24 +150,22 @@ def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None, s
             compatible = [v for p, v, net in groups if p == provider and net == network]
             if not compatible:
                 continue
-            candidates = db.execute("""SELECT t.output_max,t.scratch,coalesce(w.bytes,?)
-                    FROM published b CROSS JOIN tasks t ON t.task_id=b.task
-                    LEFT JOIN working_sets w ON w.task_id=b.task
-                    WHERE b.provider=? AND b.network=? AND b.due<=?
-                      AND b.version IN (SELECT value FROM json_each(?))
-                      AND (t.node=? OR (?=0 AND t.node IS NULL))
-                      AND NOT EXISTS (SELECT 1 FROM missing_inputs m WHERE m.task_id=b.task AND m.node_id=?)
-                      LIMIT ?""", (fallback, provider, network, now, wire(compatible).decode(), node,
-                                   int(dedicated), node, n))
-            for output, work, ram in candidates:
-                if not soft or output > capacity or work > scratch or output+work > volume or ram > memory:
-                    continue
-                capacity -= output
-                soft = max(0, soft-output)
-                scratch -= work
-                volume -= output+work
-                memory -= ram
-                more += 1
+            params = dict(provider=provider, network=network, versions=wire(compatible).decode(),
+                          now=now, node=node, dedicated=int(dedicated), auxiliary=1, n=n,
+                          capacity=capacity, scratch=scratch, volume=volume, memory=memory, fallback=fallback)
+            for output, work, ram, copies in _sizes(db, params, grouped):
+                for _ in range(min(copies, n)):
+                    if not soft or output > capacity or work > scratch or output+work > volume or ram > memory:
+                        break
+                    capacity -= output
+                    soft = max(0, soft-output)
+                    scratch -= work
+                    volume -= output+work
+                    memory -= ram
+                    more += 1
+                    n -= 1
+                if not n or not soft:
+                    break
         else:
             more += n
         if more == limit:
