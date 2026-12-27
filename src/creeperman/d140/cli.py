@@ -358,6 +358,8 @@ class Node:
                     from .directory_feed import Feed as Directories
                     if isinstance(opts.get("growth"), dict):
                         opts["growth"] = dict(opts["growth"], profile=self.path(opts["growth"]["profile"]))
+                        if "catalogs" in opts["growth"]:
+                            opts["growth"]["catalogs"] = self.path(opts["growth"]["catalogs"])
                     service = Directories(frontier, self.path(opts.pop("root")), history=queue,
                                           acquire=args.acquire, **opts)
                     with ThreadPoolExecutor(max_workers=frontier.limits.connections) as pool:

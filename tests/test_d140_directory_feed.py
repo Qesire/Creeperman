@@ -194,6 +194,116 @@ def test_permanent_index_failure_is_durable_and_not_polled(tmp_path):
         assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("legacy,declared,reason,prior", [
+    (True, False, "oversized_response", MIB + 1),
+    (False, True, "oversized_response", 0),
+    (False, False, "no_budget_for_eof_check", MIB),
+])
+def test_larger_index_ceiling_resumes_once_and_keeps_both_debits(tmp_path, legacy, declared, reason,
+                                                                prior, monkeypatch):
+    hub, _, _ = setup(tmp_path)
+    policy = hub.discovery["providers"]["education"]
+    body = EDUCATION.ljust(MIB + 32)
+    headers = {"Content-Length": str(len(body))} if declared else {}
+    # The former reader capped the body even when the grant was large.
+    # With no length header, its receipt proves it read beyond 1 MiB.
+    if not legacy:
+        policy["bytes_max"] = MIB
+    index = feed.Index(hub, tmp_path, "education", "education", opener=responses(RULES, (200, headers, body)))
+    if legacy:
+        monkeypatch.setattr(index, "_index_limit", lambda reservation: MIB)
+    with pytest.raises(ValueError, match=reason):
+        index.read(acquire=True)
+    review = decode(index.review.read_bytes())
+    assert review["phase"] == "index" and review["index_limit"] == MIB
+    if legacy:
+        # Reproduce the exact pre-upgrade review format.
+        save(index.review, {k: review[k] for k in ("blocked", "url", "attempt_id")}, replace=True)
+    else:
+        with pytest.raises(ValueError, match=reason):
+            index.read(acquire=True)
+        policy["bytes_max"] = 2*MIB
+    resumed = feed.Index(hub, tmp_path, "education", "education",
+                         opener=responses(RULES, (200, headers, body)))
+    with pytest.raises(ValueError, match=reason):
+        resumed.read()  # read-only inspection cannot enlarge an old grant
+    assert resumed.read(acquire=True) == body
+    assert resumed.read(acquire=True) == body
+    with database(hub.path) as db:
+        costs = {reason: decode(cost)["bytes"] for reason, cost in
+                 db.execute("SELECT reason,cost FROM discovery_attempts")}
+        assert costs == {reason: prior, "directory_index_received": len(body)}
+        assert tuple(db.execute("SELECT requests,bytes FROM providers WHERE provider='education'").fetchone()) == (
+            4, prior + len(body))
+        assert db.execute("SELECT count(*) FROM discovery_responses").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_larger_index_grant_does_not_reopen_oversized_redirected_robots(tmp_path, legacy):
+    hub, _, _ = setup(tmp_path)
+    redirect = (301, {"Location": "/rules.txt"}, b"")
+    oversized = (200, {"Content-Length": str(MIB)}, b"")
+    index = feed.Index(hub, tmp_path, "education", "education", opener=responses(redirect, oversized))
+    with pytest.raises(ValueError, match="oversized_response"):
+        index.read(acquire=True)
+    review = decode(index.review.read_bytes())
+    assert review["phase"] == "robots"
+    if legacy:
+        # Two requests ending in 200 can both be rules requests.
+        save(index.review, {k: review[k] for k in ("blocked", "url", "attempt_id")}, replace=True)
+    hub.discovery["providers"]["education"]["bytes_max"] = 3*MIB
+    resumed = feed.Index(hub, tmp_path, "education", "education", opener=responses())
+    with pytest.raises(ValueError, match="oversized_response"):
+        resumed.read(acquire=True)
+    with database(hub.path) as db:
+        cost, = db.execute("SELECT cost FROM discovery_attempts").fetchall()
+        assert decode(cost[0])["requests"] == 2
+
+
+def test_grant_is_shared_by_robots_and_index(tmp_path):
+    hub, _, _ = setup(tmp_path)
+    policy = hub.discovery["providers"]["education"]
+    rules = b"User-agent: *\nAllow: /\n"
+    rows = ((200, {"Content-Type": "text/plain"}, rules),
+            (200, {"Content-Length": str(MIB)}, EDUCATION.ljust(MIB)))
+    policy["bytes_max"] = MIB
+    first = feed.Index(hub, tmp_path, "education", "education", opener=responses(*rows))
+    with pytest.raises(ValueError, match="oversized_response"):
+        first.read(acquire=True)
+    policy["bytes_max"] += len(rules)
+    second = feed.Index(hub, tmp_path, "education", "education", opener=responses(*rows))
+    assert second.read(acquire=True) == rows[1][2]
+    with database(hub.path) as db:
+        assert [(grant, decode(cost)["bytes"]) for grant, cost in db.execute(
+            "SELECT bytes_max,cost FROM discovery_attempts ORDER BY bytes_max")] == [
+                (MIB, len(rules)), (MIB + len(rules), MIB + len(rules))]
+
+
+def test_specialist_honors_a_generic_review_and_replays_after_expansion(tmp_path):
+    from test_d140_feed_fairness import _specialist
+
+    name = "freepint"
+    hub = _specialist(tmp_path, name)
+    root = tmp_path/"indexes"
+    url = feed.INDEXES[name]
+    old = "learned-" + feed.fingerprint(url)
+    hub._learned_indexes = {old: url}
+    policy = hub.discovery["providers"][name]
+    policy["bytes_max"] = MIB
+    body = b"<title>Archive</title>".ljust(MIB + 16)
+    rows = (RULES, (200, {"Content-Length": str(len(body))}, body))
+    previous = feed.Index(hub, root, old, name, opener=responses(*rows))
+    with pytest.raises(ValueError, match="oversized_response"):
+        previous.read(acquire=True)
+    with pytest.raises(ValueError, match="unresolved prior|oversized_response"):
+        feed.Index(hub, root, name, name, opener=responses()).read(acquire=True)
+    policy["bytes_max"] = 2*MIB
+    assert feed.Index(hub, root, name, name, opener=responses(*rows)).read(acquire=True) == body
+    assert feed.Index(hub, root, name, name, opener=responses()).read(acquire=True) == body
+    with database(hub.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 2
+
+
 @pytest.mark.parametrize("error", [ValueError("invalid prior"), OSError("busy")])
 def test_local_failure_cannot_delay_another_provider(tmp_path, monkeypatch, error):
     hub, _, _ = setup(tmp_path)

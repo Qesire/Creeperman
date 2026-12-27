@@ -40,15 +40,17 @@ _PIPER = {"linguist": "LINGUIST", "freebsd": "freebsd-announce", "gnome": "gnome
           "beowulf": "Beowulf", "sambalist": "samba", "rstats": "R-help", "rnews": "R-announce",
           "grass": "grass-user"}
 _CALENDAR = re.compile(r"/(?:pipermail|archives?)/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})/")
+_LISTINFO = re.compile(r"/(?:cgi-bin/)?mailman/listinfo/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})/?")
 _NET = re.compile(r"nettime-(l|fr|nl|lat|ro)-(9[6-9]|0[01])(0[1-9]|1[012])/threads\.html")
 _WEB = re.compile(r"\b(?:www|https?|web(?:sites?|pages?|casts?|logs?|zines?|cams?)?|home ?pages?|sites?|"
                   r"bookmarks?|links?|directories|directory|portals?|search engines?|browsers?|on[- ]?line|"
                   r"resources?|databases?|digital librar(?:y|ies)|archives?|net ?art|e[- ]?journals?|"
-                  r"bibliograph\w*|corpus|corpora|siti|liens|enlaces|sitios?|pagina|netzkunst)\b|"
+                  r"bibliograph\w*|corpus|corpora|sit[io]|portal[ei]|liens|enlaces|sitios?|pagina|netzkunst)\b|"
                   r"[a-z0-9-]+\.(?:net|org|com|edu|gov)\b", re.I)
 _ANNOUNCE = re.compile(r"\b(?:ann(?:ounce\w*|c)?|releas\w*|launche?[ds]?|available|project|"
                        r"e-?publication|newsletter|bulletin|software|tools?|services?|initiative|"
                        r"call for (?:papers|projects|proposals)|CFP|conferences?|symposi\w*|"
+                       r"conferenz[ae]|annunc(?:io|i)|progett[oi]|convegn[oi]|"
                        r"exhibitions?|festivals?|workshops?|journals?|magazines?|zines?)\b", re.I)
 _SKIP = re.compile(r"\b(?:unsubscribe|subscribe|remove me|out of (?:the )?office|"
                    r"security advisory|make money fast|password|spam)\b", re.I)
@@ -76,27 +78,61 @@ def _links(page):
             yield tag, href, page.text(tag)
 
 
-def calendar(url):
-    """Only an observed list root can open a new publication calendar."""
+def _public_list(url, pattern):
     site = urlsplit(url)
-    match = _CALENDAR.fullmatch(site.path)
+    match = pattern.fullmatch(site.path)
     if match and site.scheme == "https" and site.netloc == site.hostname and not site.query and not site.fragment:
         return match[1]
 
 
-def learned(root, url, body):
+def calendar(url):
+    """Only an observed list root can open a new publication calendar."""
+    return _public_list(url, _CALENDAR)
+
+
+def listinfo(url):
+    """A list introduction can lead to a public calendar on the same host."""
+    name = _public_list(url, _LISTINFO)
+    if name and not name.endswith("."):
+        return name
+
+
+def _public_calendars(root, name, page):
+    require(page.title().casefold() == f"{name} Info Page".casefold(), "wrong list introduction")
+    origin = "https://" + urlsplit(root).netloc
+    for _, href, label in _links(page):
+        if label.casefold() not in (f"{name} archives".casefold(), f"the {name} archives".casefold()):
+            continue
+        path = href.removeprefix(origin)
+        match = _CALENDAR.fullmatch(path)
+        if match and match[1].casefold() == name.casefold():
+            yield origin + path
+
+
+def learned(root, url, body, *, parent=None):
     """Follow exact Pipermail date links inside a granted, independently witnessed list."""
-    name = calendar(root)
-    require(name and url.startswith(root), "foreign list calendar")
     page = _ArchivePage(body)
     require(not page.find("base"), "ambiguous list calendar")
+    if info := listinfo(root):
+        if root == url:
+            return [], list(dict.fromkeys(_public_calendars(root, info, page)))
+        # The prior paid page supplies the exact archive URL, never a path
+        # inferred by substituting 'pipermail' for 'listinfo'.
+        archive = url if parent == root else parent
+        require(archive and urlsplit(archive).netloc == urlsplit(root).netloc
+                and (calendar(archive) or "").casefold() == info.casefold(), "wrong public calendar")
+        root = archive
+    name = calendar(root)
+    require(name and url.startswith(root), "foreign list calendar")
     path = url[len(root):]
     if not path:
-        if page.title().casefold() != f"The {name} Archives".casefold():
+        italian = page.title().casefold() == f"Gli archivi di {name}".casefold()
+        if not italian and page.title().casefold() != f"The {name} Archives".casefold():
             # An archive-shaped path can still hold the publisher's own newsletter.
             from .dated_archive import candidates
             return candidates(root, body), []
-        return [], list(dict.fromkeys(urljoin(root, href) for href in _dates(page, False)))
+        dates = _dates(page, False, "[ Data ]" if italian else "[ Date ]")
+        return [], list(dict.fromkeys(urljoin(root, href) for href in dates))
     year = _piper_year(name, path, page.title())
     return _subjects("calendar", url, page, r"[0-9]{6}\.html", year, {}), []
 
@@ -105,7 +141,8 @@ def _piper_year(name, path, title):
     m = re.fullmatch(rf"({_YEAR})(?:-([A-Z][a-z]+))?/date\.html", path)
     require(m and (not m[2] or m[2] in _MONTHS), "invalid archive month")
     period = f"{m[2]} {m[1]}" if m[2] else m[1]
-    require(title.casefold() == f"The {name} {period} Archive by date".casefold(), "wrong list date")
+    require(any(title.casefold() == f"The {name} {stamp} Archive by date".casefold()
+                for stamp in (period, path.split("/")[0])), "wrong list date")
     return int(m[1])
 
 
@@ -116,13 +153,13 @@ def _months(name, page):
     yield from _dates(page, gnome)
 
 
-def _dates(page, gnome):
+def _dates(page, gnome, label="[ Date ]"):
     for _, href, text in _links(page):
-        if not gnome and re.fullmatch(rf"{_YEAR}/date\.html", href) and text == "[ Date ]":
+        if not gnome and re.fullmatch(rf"{_YEAR}/date\.html", href) and text == label:
             yield href
             continue
         month = re.fullmatch(rf"{_YEAR}-([A-Z][a-z]+)/date\.html", href)
-        if month and month[1] in _MONTHS and text == (month[1][:3] if gnome else "[ Date ]"):
+        if month and month[1] in _MONTHS and text == (month[1][:3] if gnome else label):
             yield href
 
 

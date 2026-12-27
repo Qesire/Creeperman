@@ -397,3 +397,33 @@ def test_learned_calendar_walks_only_witnessed_months_inside_approved_host(tmp_p
     worker.opener = responses(RULES, (200, {}, b"<html>Guide</html>"))
     assert worker.tick()["state"] == "complete"
     worker.close()
+
+
+def test_list_introduction_to_public_month_uses_three_receipts_and_withdraws_chain(tmp_path):
+    hub, worker, _ = setup(tmp_path)
+    root = "https://www.educationworld.com/mailman/listinfo/guide"
+    listing = "https://www.educationworld.com/pipermail/guide/"
+    month = listing + "2001-December/date.html"
+    assert growth.signal(root, "") == "list-archive"
+    info = b'<title>Guide Info Page</title><a href="/pipermail/guide/">Guide archives</a>'
+    calendar = b'<title>Gli archivi di GUIDE</title><a href="2001-December/date.html">[ Data ]</a>'
+    page = b'<title>The guide 2001-December Archive by Date</title><a href="000001.html">Nuovo sito</a>'
+    path = tmp_path/"profile.json"
+    profile(path, root)
+    owner = feed.Feed(hub, tmp_path/"indexes", providers={}, growth=config(path), acquire=True,
+                      opener=responses(RULES, (200, {}, info), RULES, (200, {}, calendar), RULES, (200, {}, page)))
+    with ThreadPoolExecutor(1) as pool:
+        for url, hops in [(root, 3), (listing, 2), (month, 1)]:
+            assert feed.remaining_hops(owner.indexes[key(url)]) == hops
+            owner.once(pool)
+        assert owner.learned_roots == {key(u): key(root) for u in [root, listing, month]}
+        profile(path)
+        owner.once(pool)
+        assert not owner.indexes
+    with database(hub.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 3
+        task, = db.execute("SELECT description FROM tasks")
+        item = decode(task[0])
+        assert item["source_url"] == listing + "2001-December/000001.html"
+        assert item["origin_family"] == "listarchive" and source_tree.classify(item).year is None
+    worker.close()

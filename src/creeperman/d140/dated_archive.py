@@ -28,6 +28,11 @@ _STAMP = re.compile(
 _PATH = re.compile(
     r"/(?:[A-Za-z0-9_-]+/)*(199[6-9]|200[01])(?:[/-]([0-9]{2})(?:[/-]([0-9]{2}))?)?"
     r"(?:/([a-z][a-z0-9_-]*))?(?:/|\.s?html?)?", re.I)
+_VOLUME_INDEX = re.compile(r"(/(?:[A-Za-z0-9_-]+/)+)([1-9][0-9]{0,2})/(?:index(?:\.html?|/)?|00)?", re.I)
+_VOLUME_STAMP = re.compile(
+    r"Volume ([1-9][0-9]{0,2}) Issue ([0-9]{1,4}) "
+    r"\(([a-z]+) ([0-9]{1,2}) ([a-z]+) ([0-9]{4})\)", re.I)
+_WEEKDAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 
 
 class _ArchivePage(_Page):
@@ -100,6 +105,38 @@ def _published(label, path, host):
     return f"{year}-{start:02d}" + (f"/{year}-{stop:02d}" if end else "")
 
 
+def _volume(page, site, title):
+    """Match the numbered archive to its displayed volume before reading issue dates."""
+    match = _VOLUME_INDEX.fullmatch(site.path)
+    if not match or not _PUBLICATION.search(title):
+        return None
+    volume = match[2]
+    if not re.search(rf"\bVolume {volume} (?:Index|Archive)$", title, re.I):
+        return None
+    if any(n != volume for h in page.find("h1") for n in re.findall(r"Volume ([0-9]+)\b", page.text(h), re.I)):
+        return None
+    return match
+
+
+def _volume_date(stamp, index, path):
+    volume, number, weekday, day, month, year = stamp.groups()
+    if volume != index[2] or not int(number) or int(year) not in YEARS:
+        return None
+    # Some publishers vary the case of the series name between the index
+    # and its links. Preserve the exact linked path for the request.
+    series = (index[1] + volume + "/" + number).lower()
+    if path.lower() not in (series, series + "/", series + ".html", series + ".htm"):
+        return None
+    try:
+        published = date(int(year), _MONTH.get(month.lower(), 0), int(day))
+    except ValueError:
+        return None
+    expected = _WEEKDAYS[published.weekday()]
+    if weekday.lower() in (expected, expected[:3]) or (weekday.lower() == "weds" and expected == "wednesday"):
+        return published.isoformat()
+    return None
+
+
 def candidates(base, body):
     require(isinstance(base, str) and isinstance(body, bytes), "expected dated archive and bytes")
     site = urlsplit(base)
@@ -119,6 +156,8 @@ def candidates(base, body):
         return []
     if site.hostname == "www.ntk.net" and not ntk:
         return []
+    volume = _volume(page, site, title) if site.hostname not in ("www.clir.org", "www.ntk.net") else None
+    issues = {}
     found, conflicts = {}, set()
     section = None
     for tag in page.tags:
@@ -135,18 +174,30 @@ def candidates(base, body):
         target = urlsplit(urljoin(base, href))
         if target.netloc != site.netloc or _NOISE.search(target.path):
             continue
-        path = _PATH.fullmatch(target.path)
-        if not path or int(path[1]) not in YEARS or len(re.findall(r"\b(?:19|20)[0-9]{2}\b", target.path)) != 1:
-            continue
         label = page.text(tag)
-        published = _published(label, path, site.hostname)
         url = target._replace(scheme="https").geturl()
-        if not published or (section and section != path[1]):
-            if _STAMP.fullmatch(label):
+        if volume:
+            stamp = _VOLUME_STAMP.fullmatch(label)
+            if not stamp:
+                continue
+            published = _volume_date(stamp, volume, target.path)
+            year = stamp[6]
+            if published:
+                first = issues.setdefault(int(stamp[2]), url)
+                if first != url:
+                    conflicts.update((first, url))
+        else:
+            path = _PATH.fullmatch(target.path)
+            if not path or int(path[1]) not in YEARS or len(re.findall(r"\b(?:19|20)[0-9]{2}\b", target.path)) != 1:
+                continue
+            published = _published(label, path, site.hostname)
+            year = path[1]
+        if not published or (section and section != year):
+            if volume or _STAMP.fullmatch(label):
                 conflicts.add(url)
             continue
         if url in found and found[url]["published"] != published:
             conflicts.add(url)
-        found.setdefault(url, dict(url=url, year=int(path[1]), published=published, rank=1, title=label,
+        found.setdefault(url, dict(url=url, year=int(year), published=published, rank=1, title=label,
                                    index=base, href=href, position=list(tag.pos), index_sha256=page.sha256))
     return [item for url, item in found.items() if url not in conflicts]

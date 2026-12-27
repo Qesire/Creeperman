@@ -19,9 +19,10 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from weakref import WeakSet
 
 from .. import source_semantics
+from ..source_network import ROBOTS_BYTES
 from ..locking import CollectorBusy, collector_lock
 from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
-from . import announcement_calendar, infowatch, web_columns, winner_lists
+from . import announcement_calendar, infowatch, site_awards, web_columns, winner_lists
 from . import press_archive, project_announcements, reference_guides, resource_archives, tidbits_archive, web_awards
 from . import crln_archive, debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
 from .acquire import Acquisition, PeerBackoff, Stop, open_source
@@ -31,7 +32,7 @@ from .lsm_directory import ARCHIVE
 
 _ADAPTERS = {key: module for module in (reference_guides, resource_archives, web_awards, project_announcements,
                                         press_archive, announcement_calendar, infowatch, web_columns,
-                                        winner_lists)
+                                        winner_lists, site_awards)
              for key in module.ROOTS}
 _GUIDES = {key: module.ROOTS[key] for key, module in _ADAPTERS.items()}
 _GUIDES["tidbits"] = tidbits_archive.ROOT
@@ -84,8 +85,11 @@ def index_hops(key, *, forecast=False):
 def remaining_hops(index, *, forecast=False):
     if index.key.startswith("delorie-"):
         return announcement_calendar.remaining(index.url) or 1
-    if index.key.startswith("learned-") and resource_archives.calendar(index.url):
-        return 2
+    if index.key.startswith("learned-"):
+        if resource_archives.listinfo(index.url):
+            return 3
+        if resource_archives.calendar(index.url):
+            return 2
     return index_hops(index.key, forecast=forecast)
 
 
@@ -204,31 +208,62 @@ class Index(Owner):
         save(self.snapshot, item)
 
     def _expanded_grant(self, item):
-        if item.get("blocked") != "request_grant_exhausted" or item.get("url") != self.url:
+        reason = item.get("blocked")
+        if (reason not in ("request_grant_exhausted", "oversized_response", "no_budget_for_eof_check")
+                or item.get("url") != self.url):
             return False
         allowed = index_requests(self.key)
         if allowed > self.control.discovery["providers"][self.provider]["requests_max"]:
             return False
         with database(self.control.path) as db:
-            receipt = db.execute("""SELECT requests_max FROM discovery_attempts
+            receipt = db.execute("""SELECT requests_max,bytes_max,cost FROM discovery_attempts
                 WHERE attempt_id=? AND provider=? AND node_id=? AND url_sha256=? AND lane='pages'
-                AND reason='request_grant_exhausted' AND reported<expires""",
-                (item.get("attempt_id"), self.provider, self.node, fingerprint(self.url))).fetchone()
-        return bool(receipt and receipt[0] < allowed)
+                AND reason=? AND reported<expires""",
+                (item.get("attempt_id"), self.provider, self.node, fingerprint(self.url), reason)).fetchone()
+        if not receipt:
+            return False
+        if reason == "request_grant_exhausted":
+            return receipt[0] < allowed
+        # Older readers stopped at 1 MiB even on a larger grant. Only
+        # reconsider a legacy two-request read, or an explicitly identified
+        # page (never a robots refusal), under a larger usable ceiling.
+        cost = decode(receipt[2])
+        if "phase" not in item:
+            # A redirected robots response can itself be the second 200.
+            # Legacy header-only refusals do not prove which phase failed.
+            if (receipt[0] != 2 or cost["requests"] != 2 or cost.get("last_status") != 200
+                    or cost["bytes"] <= ROBOTS_BYTES + 1):
+                return False
+            previous = min(MIB, receipt[1])
+        else:
+            if item["phase"] != "index":
+                return False
+            previous = min(receipt[1], integer(item["index_limit"], 1))
+        return not cost["unknown"] and previous < self._index_limit(
+            self.control.discovery["providers"][self.provider]["bytes_max"])
+
+    def _index_limit(self, reservation):
+        return min(reservation, self.limits.uncompressed)
+
+    def _reconsider(self, path, acquire):
+        item = decode(path.read_bytes())
+        reason = item.get("blocked")
+        require(isinstance(reason, str), "incomplete directory review")
+        if not acquire or self.withdrawn or not self._expanded_grant(item):
+            raise ValueError("blocked directory index " + reason)
+        path.replace(path.with_name("review-"+fingerprint(item)+".json"))
 
     def read(self, *, acquire=False):
         with collector_lock(self.state/"turn"):
             self.recover(publish=self._publish)
             if self.review.exists():
-                item = decode(self.review.read_bytes())
-                reason = item.get("blocked")
-                require(isinstance(reason, str), "incomplete directory review")
-                if not acquire or not self._expanded_grant(item):
-                    raise ValueError("blocked directory index " + reason)
-                self.review.replace(self.state/("review-"+fingerprint(item)+".json"))
+                self._reconsider(self.review, acquire)
             if self.prior_state and self.prior_state.is_dir():
-                require(not (self.prior_state/self.journal.name).exists()
-                        and not (self.prior_state/self.review.name).exists(), "unresolved prior directory index")
+                with collector_lock(self.prior_state/"turn"):
+                    require(not (self.prior_state/self.journal.name).exists(), "unresolved prior directory index")
+                    prior = self.prior_state/self.review.name
+                    if prior.exists():
+                        self._reconsider(prior, acquire)
             if self.snapshot.exists():
                 return self._verified(decode(self.snapshot.read_bytes()))
             if not acquire or self.withdrawn:
@@ -274,7 +309,7 @@ class Index(Owner):
                     tx = Acquisition(dict(grant=grant, data_kind=self.kind), cost, debit, agent=self.agent,
                                      clock=self.clock, timeout=self.limits.timeout, opener=self.opener,
                                      controller=self.control, local_cooldown=cooldown)
-                    tx.read(self.url, out, MIB, redirects=False)
+                    tx.read(self.url, out, self._index_limit(grant["bytes_max"]), redirects=False)
                 body = out.getvalue()
                 if not body:
                     body = None
@@ -290,6 +325,8 @@ class Index(Owner):
                     self.last_failure = dict(phase=getattr(tx, "phase", "index"), reason=reason)
                 if exc.outcome == "blocked":
                     publication = dict(url=self.url, attempt_id=grant["attempt_id"], blocked=reason)
+                    if reason in ("oversized_response", "no_budget_for_eof_check"):
+                        publication.update(phase=tx.phase, index_limit=self._index_limit(grant["bytes_max"]))
                 if isinstance(exc, PeerBackoff):
                     self.wait = exc.remaining
                     if self.wait:
@@ -569,6 +606,7 @@ class Feed:
         self.cooldowns = {}
         self.hub, self.agent, self.opener = hub, agent, opener
         self.growth, self.revision, self.profile_error = growth, None, None
+        self.catalog_error = None
         self.yields, self.prior_urls, self.witnesses = {}, set(), {}
         self.learned_roots = {}
         self.journal_pages = {"crln": ("archive", {"url": crln_archive.ROOT})} if "crln" in providers else {}
@@ -579,30 +617,34 @@ class Feed:
             hub._directory_feeds = WeakSet()
         hub._directory_feeds.add(self)
         if growth is not None:
-            require(isinstance(growth, dict) and set(growth) == {"profile", "providers"}
+            require(isinstance(growth, dict) and set(growth) - {"catalogs"} == {"profile", "providers"}
                     and isinstance(growth["providers"], list)
                     and all(isinstance(name, str) and name in hub.discovery["providers"]
                             and hub.discovery["providers"][name]["requests_max"] >= 2
                             for name in growth["providers"]), "invalid directory growth scope")
             self._refresh()
 
+    def _revision(self):
+        def stamp(path):
+            try:
+                info = Path(path).stat()
+                return info.st_ino, info.st_size, info.st_mtime_ns
+            except OSError:
+                return None
+        return tuple(stamp(self.growth[key]) for key in ("profile", "catalogs") if key in self.growth)
+
     def profile_changed(self):
         """A local atomic replacement wakes a drained feed without any RPC or GET."""
         if self.growth is None:
             return False
-        try:
-            info = Path(self.growth["profile"]).stat()
-        except OSError:
-            return self.revision is not None
-        return (info.st_ino, info.st_size, info.st_mtime_ns) != self.revision
+        return self._revision() != self.revision
 
     def _refresh(self):
         from . import directory_growth, directory_yield
 
         path = Path(self.growth["profile"])
         try:
-            info = path.stat()
-            revision = info.st_ino, info.st_size, info.st_mtime_ns
+            revision = self._revision()
             if revision == self.revision:
                 return
             stats, seen, learned = directory_growth.profile(path, self.hub, self.growth["providers"])
@@ -613,6 +655,16 @@ class Feed:
             # Invalidate learned grants without disrupting registered catalogs.
             self.profile_error = type(exc).__name__
             stats, seen, learned, revision = self.yields, self.prior_urls, {}, None
+        if revision is not None and "catalogs" in self.growth:
+            try:
+                extra = directory_growth.catalogs(Path(self.growth["catalogs"]), self.hub,
+                                                  self.growth["providers"], seen)
+                for key, route in extra.items():
+                    learned.setdefault(key, route)
+                self.catalog_error = None
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                # A broken handoff cannot withdraw independently witnessed roots.
+                self.catalog_error = type(exc).__name__
         # A replacement can withdraw an entire pagination chain. A running
         # reader still finishes its receipt. No new grants or tasks follow it.
         roots = set(learned)
@@ -852,11 +904,12 @@ class Feed:
                 from . import dated_archive, linuxfr_archive
                 origin = self.learned_roots[key]
                 root = self.witnesses[origin]["url"]
-                if root == linuxfr_archive.ROOT or resource_archives.calendar(root):
+                if root == linuxfr_archive.ROOT or resource_archives.calendar(root) or resource_archives.listinfo(root):
                     if root == linuxfr_archive.ROOT:
                         links, follow_urls = linuxfr_archive.parse_with_neighbors(index.url, body)
                     else:
-                        links, follow_urls = resource_archives.learned(root, index.url, body)
+                        links, follow_urls = resource_archives.learned(
+                            root, index.url, body, parent=self.witnesses[key].get("parent"))
                         if index.url != root:
                             for link in links:
                                 link["origin_family"] = "listarchive"
@@ -991,6 +1044,8 @@ class Feed:
                             stocked_services=0, funded_services=[])
             if self.profile_error:
                 forecast["profile_error"] = self.profile_error
+            if self.catalog_error:
+                forecast["catalog_error"] = self.catalog_error
             return dict(state="feeding", pending={}, created={}, inventory={}, forecast=forecast)
         if self.forecasting:
             from . import directory_forecast
@@ -999,6 +1054,8 @@ class Feed:
                 forecast["learned"] = len(set(self.learned_roots.values()))
         if self.profile_error:
             forecast["profile_error"] = self.profile_error
+        if self.catalog_error:
+            forecast["catalog_error"] = self.catalog_error
         added, status = {}, dict(visited or {})
         # Rotate registered families after a successful enqueue, even when
         # the provider has only one open place.

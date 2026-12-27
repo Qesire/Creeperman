@@ -46,7 +46,7 @@ def signal(url, label):
     if _LABEL.search(label):
         return "editorial"
     editorial = issue_growth.classify("", label) if label and not label.startswith(("http:", "https:")) else None
-    return editorial or ("list-archive" if resource_archives.calendar(url) else None)
+    return editorial or ("list-archive" if resource_archives.calendar(url) or resource_archives.listinfo(url) else None)
 
 
 def public(value):
@@ -385,6 +385,23 @@ def main(argv=None):
                 break
             initial, captures = False, []
             time.sleep(args.interval)
+
+
+def catalogs(path, hub, allowed, seen):
+    """Local search handoff. Entries grant neither a new host nor any budget."""
+    data = decode(path.read_bytes())
+    require(hub.kind == "recorded" and isinstance(data, dict) and set(data) == {"schema", "sources"}
+            and data["schema"] == "d140.directory-catalogs.v1" and isinstance(data["sources"], list),
+            "invalid search catalogs")
+    found = {}
+    for row in data["sources"]:
+        require(isinstance(row, dict) and set(row) == {"provider", "url"}, "invalid search entry")
+        url, name = row["url"], row["provider"]
+        require(isinstance(name, str) and name in allowed and isinstance(url, str) and public(url) == url
+                and urlsplit(url).hostname in hub.providers[name]["hosts"], "search URL outside provider scope")
+        if fingerprint(url) not in seen:
+            found["learned-"+fingerprint(url)] = name, dict(url=url, activation="approved_search")
+    return found
 
 
 def profile(path, hub, allowed):

@@ -221,3 +221,52 @@ def test_publication_archive_resolution_uses_only_dated_and_witnessed_periods(na
         resource_archives.learned(root, root + path, page.replace(b"1999", b"1998"))
     with pytest.raises(ValueError):
         resource_archives.learned(root, root + "../" + path, page)
+
+
+def test_italian_calendar_ties_the_translated_label_and_title_to_the_same_list_and_month():
+    from creeperman.d140.resource_archives import learned
+
+    root = "https://lists.example.org/pipermail/lug/"
+    path = "2001-December/date.html"
+    links = (anchor(path, "[ Data ]") + anchor("2002-January/date.html", "[ Data ]")
+             + anchor("1999-April/date.html", "[ Date ]") + anchor("../1999/date.html", "[ Data ]"))
+    assert learned(root, root, archive("Gli archivi di LUG", links)) == ([], [root + path])
+    messages = (anchor("000001.html", "Conferenza") + anchor("000002.html", "Sito della città")
+                + anchor("000003.html", "Annuncio") + anchor("000004.html", "Saluti"))
+    page = archive("The lug 2001-December Archive by Date", messages).decode().encode("latin1")
+    items, following = learned(root, root + path, page)
+    assert not following and [i["href"] for i in items] == ["000002.html", "000001.html", "000003.html"]
+    assert all(i["index_sha256"] == hashlib.sha256(page).hexdigest() and i["year"] == 2001 for i in items)
+    for bad in [b"other 2001-December", b"lug 2001-January", b"lug 2000-December"]:
+        with pytest.raises(ValueError, match="wrong list date"):
+            learned(root, root + path, page.replace(b"lug 2001-December", bad))
+
+
+def test_list_intro_requires_explicit_public_same_service_and_list_archive():
+    from creeperman.d140.resource_archives import learned, listinfo
+
+    origin = "https://lists.example.org"
+    root = origin + "/cgi-bin/mailman/listinfo/web-news/"
+    path = "/pipermail/web-news/"
+    assert listinfo(root) == listinfo(origin + "/mailman/listinfo/web-news") == "web-news"
+    for extra in ["?next=2", "#a", "../", "subscribe", "/"]:
+        assert not listinfo(root + extra)
+    assert not listinfo(root.replace("https:", "http:"))
+    assert not listinfo(root.rstrip("/") + ".")
+    links = "".join(anchor(h, "Web-news Archives") for h in (
+        "http://lists.example.org" + path, "https://another.example.org" + path, "//lists.example.org" + path,
+        "/mailman/private/web-news/", "/pipermail/web/", "../pipermail/web-news/", path + "?tracking", path + "#"))
+    links += anchor(path, "Subscribe") + "<footer>" + anchor(path, "Web-news Archives") + "</footer>"
+    title = "Web-news Info Page"
+    assert learned(root, root, archive(title, links)) == ([], [])
+    for target in (origin + path, path):
+        page = archive(title, links + anchor(target, "Web-news Archives"))
+        assert learned(root, root, page) == ([], [origin + path])
+        with pytest.raises(ValueError, match="wrong list introduction"):
+            learned(root, root, page.replace(b"Web-news Info Page", b"Web Info Page"))
+        with pytest.raises(ValueError, match="ambiguous"):
+            learned(root, root, b"<base href='/'>" + page)
+    calendar = archive("The web-news Archives", anchor("1999/date.html", "[ Date ]"))
+    for other in ("https://another.example.org" + path, origin + "/pipermail/web/"):
+        with pytest.raises(ValueError, match="wrong public calendar"):
+            learned(root, other, calendar, parent=root)
