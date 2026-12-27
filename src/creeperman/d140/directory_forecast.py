@@ -178,8 +178,12 @@ def select(owner):
         missing = max(0, target - units)
         # One service can vanish at any time. Start the next eligible search
         # while the busiest origin still has credit to deliver its last wave.
-        loss = max(0, target - (units - max(capacity.values(), default=0)))
-        typical = max(1, ceil(units / viable)) if viable else hub.discovery["low"]
+        # Estimate a replacement from the *other* sources. Including the
+        # dominant catalog in this average predicts another giant catalog
+        # just when the only one we have becomes unavailable.
+        fallback = units - max(capacity.values(), default=0)
+        loss = max(0, target - fallback)
+        typical = ceil(fallback / (viable - 1)) if viable > 1 else max(1, hub.discovery["low"])
         need = max(0, max(2 - viable, ceil(loss / typical)) - len(warming))
         activate = []
         for name in owner.standby:
@@ -197,6 +201,7 @@ def select(owner):
     return dict(activated=activate, standby=list(owner.standby), completions_s=round(success, 5),
                 consumption_s=round(rate, 5), index_hops=hops, shortfall=missing,
                 after_largest_outage=loss, viable=viable,
+                fallback_capacity=fallback, expected_per_replacement=typical,
                 independent_needed=max(0, need - len(activate)),
                 index_p90_s=round(lookup, 3), download_p90_s=round(download, 3),
                 lead_s=round(lead, 3), demand=target, covered=units, cover_by_provider=capacity,

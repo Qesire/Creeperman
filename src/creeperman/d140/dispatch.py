@@ -6,6 +6,11 @@ from .common import wire
 from .protocol import parser_version
 
 DDL = """
+CREATE TABLE IF NOT EXISTS provider_rounds(
+ provider TEXT PRIMARY KEY, turn INTEGER NOT NULL UNIQUE, grants INTEGER NOT NULL,
+ cycle INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS worker_rounds(
+ node TEXT, provider TEXT, turn INTEGER NOT NULL, PRIMARY KEY(node,provider)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS missing_inputs(
  task_id TEXT REFERENCES tasks,node_id TEXT,attempt_id TEXT REFERENCES attempts,
  PRIMARY KEY(task_id,node_id)) WITHOUT ROWID;
@@ -47,6 +52,20 @@ _EDITION_TURN = "@periodical"
 
 def turn_key(task):
     return _EDITION_TURN if task["format"] == "periodical" else task["contract"]
+
+
+def granted(db, node, provider):
+    """One durable turn per budget owner. The empty key represents local work."""
+    # A returning provider joins the current round without accumulating
+    # missed shares. A lone active provider can start the next round at once.
+    db.execute("""INSERT INTO provider_rounds VALUES(
+        ?, (SELECT coalesce(max(turn),0)+1 FROM provider_rounds), 1,
+        coalesce((SELECT cycle FROM provider_rounds ORDER BY turn DESC LIMIT 1),1))
+        ON CONFLICT(provider) DO UPDATE SET turn=excluded.turn,grants=grants+1,
+            cycle=excluded.cycle+(cycle=excluded.cycle)""", (provider,))
+    db.execute("""INSERT INTO worker_rounds SELECT ?,provider,turn FROM provider_rounds
+        WHERE provider=? ON CONFLICT(node,provider) DO UPDATE SET turn=excluded.turn""", (node, provider))
+
 
 
 def refresh(db, now):
@@ -118,9 +137,30 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
             WHERE h.owner=:node AND h.until>:now AND {_ELIGIBLE} {_ORDER} LIMIT 1""", args).fetchone()
         if cached and cached["priority"] == rows[0]["priority"]:
             return [cached]
+    if rows[0]["requests_max"] and not rows[0]["reuse"]:
+        # Older non-publishing hubs lack the ready-lane projection. An
+        # independent service can lie entirely outside the global lookahead.
+        args["leader"] = rows[0]["provider"]
+        for provider, in db.execute("""SELECT p.provider FROM providers p
+                LEFT JOIN provider_rounds r USING(provider)
+                LEFT JOIN worker_rounds l ON l.provider=p.provider AND l.node=:node
+                WHERE max(p.busy_until,p.next_epoch)<=:now
+                AND p.provider NOT IN (SELECT value FROM json_each(:denied))
+                ORDER BY coalesce(r.cycle,0),coalesce(l.turn,0),coalesce(r.turn,0),
+                         p.provider<>:leader,p.provider""", args):
+            if provider == args["leader"]:
+                break
+            args["provider"] = provider
+            head = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram
+                FROM tasks t INDEXED BY ready_network {_JOINS}
+                WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL AND {_ELIGIBLE}
+                {_ORDER} LIMIT :limit""", args).fetchall()
+            if head:
+                rows = head
+                break
     if rows[0]["requests_max"] and not rows[0]["reuse"] and db.execute(
             "SELECT 1 FROM provider_feedback WHERE provider=?", (rows[0]["provider"],)).fetchone():
-        # Preserve cross-provider and within-lane priorities, but rotate
+        # Within the selected provider preserve priorities, but rotate
         # among ready contracts. A stream of text cannot starve OCR or members.
         args["provider"] = rows[0]["provider"]
         rotated = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(c.turn,0) served,coalesce(w.bytes,:fallback) ram

@@ -18,6 +18,8 @@ ROOTS = {
     "freepint": _JINFO + "year/",
     "djsmap": "https://www.djsmapping.com/hotlinks99.shtml",
     "istlweb": "https://webdoc.sub.gwdg.de/edoc/aw/ucsb/istl/webliographies.html",
+    "kleinman": "https://www.kleinman.com/kleinman-report-archive.html",
+    "netanswers": "https://www.savetz.com/articles/",
 }
 HOPS = {name: 2 if name == "freepint" else 1 for name in ROOTS}
 _SPECIAL = {
@@ -29,6 +31,37 @@ _YEARS = {str(year) for year in YEARS}
 _ANNUAL = re.compile(re.escape(ROOTS["freepint"]) + r"([0-9]{4})(?:\?page=([2-9]|[1-9][0-9]+))?")
 _PAPER = re.compile(r"([0-9]{2})-(spring|summer|fall|winter)/[a-z][a-z0-9]*\.html")
 _STAMP = re.compile(r"[A-Z][a-z]+day, ([0-9]{1,2})(?:st|nd|rd|th) ([A-Z][a-z]+) ([0-9]{4})")
+_REPORT = re.compile(r"kreport/([0-9]{2,4})(9[6-9])\.html")
+_MONTH_NUMBERS = {name[:3]: i for i, name in enumerate(_MONTHS, 1)}
+_SITE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.I | re.ASCII)
+# Reviewed resource columns only. Never expand numbers into requests or
+# treat the 300+ unrelated articles in this author's catalog as a directory.
+_COLUMNS = {
+    4: "News, Weather, and Sports",
+    5: "Can't Get There From Here (Web road maps and driving directions)",
+    8: "The Joy Of Sitting Slack-Jawed (fun with media and entertainment sites)",
+    13: "Internet Classifieds and Auctions",
+    14: "Gone Berzerk (Online games)",
+    16: "A Publisher's Clearinghouse (fonts, clip art, and stock photos on the Web)",
+    18: "Taxing Times (U.S. Tax Web sites)",
+    19: "FAQtoids (Internet FAQs)",
+    20: "One word, Benjamin: Plastic (Web sites that will help you save on your credit card bills)",
+    22: "Music, Nonstop (CDDB, the Compact Disc Database)",
+    23: "Filigrees Of Silver and Gold (Internet language translators)",
+    29: "Meta-Searching",
+    30: "Three Net Resources for People Who Love to Learn",
+    31: "All About Free E-mail Services",
+    37: "Internet Traffic Reports",
+    39: "E-mail Newsletters",
+    43: "Two New Search Engines",
+    50: "Anti-Spam Resources",
+    52: "Online Calendars",
+    54: "Online Contests",
+    61: "Open Directory Project",
+    62: "Reference Resources",
+    66: "Online Storage Space",
+}
+_NET = re.compile(r"nie([0-9]{2})\.html")
 
 
 class _Newsletter(_JournalPage):
@@ -45,6 +78,95 @@ def _item(page, index, link, year, rank=3, **details):
     href = _href(link)
     return dict(index=index, index_sha256=page.sha256, position=list(link.pos), href=href,
                 url=urljoin(index, href), title=page.text(link), year=year, rank=rank, **details)
+
+
+def _report_dates(path):
+    """Old issues omit some leading zeroes. Only the printed day disambiguates."""
+    match = _REPORT.fullmatch(path)
+    if not match:
+        return
+    digits = match[1]
+    for cut in (1, 2):
+        if not 1 <= len(digits)-cut <= 2 or digits.startswith("0") and len(digits) != 4:
+            continue
+        try:
+            yield date(1900+int(match[2]), int(digits[:cut]), int(digits[cut:]))
+        except ValueError:
+            continue
+
+
+def _kleinman(page, url):
+    heading = page.single("h1", None)
+    require(page.title() == "The Kleinman Report Archive - Kleinman.com"
+            and heading and page.text(heading) == "The Kleinman Report", "wrong Kleinman archive")
+    for group in page.find("div"):
+        if not group.has("year-group") or group.start not in page.closed:
+            continue
+        header = page.single("div", group, "year-header")
+        listing = page.single("div", group, "issue-list")
+        if not header or not listing or header.end > listing.start:
+            continue
+        # Printed group totals disagree with some years. Use the per-row
+        # dates and named sites, never the counter or the ordinal as a date.
+        edition = re.fullmatch(r"(199[6-9]) Issues \([0-9]+ issues\) ▶", page.text(header))
+        if not edition:
+            continue
+        year = int(edition[1])
+        for row in page.find("div", listing):
+            if not row.has("issue-item") or row.start not in page.closed:
+                continue
+            fields = page.within(row)
+            if len(fields) != 3 or any(t.start not in page.closed for t in fields):
+                continue
+            stamp, link, sites = fields
+            if (stamp.tag != "div" or not stamp.has("issue-date") or link.tag != "a"
+                    or sites.tag != "div" or not sites.has("issue-sites")
+                    or not any(_SITE.fullmatch(s.strip()) for s in page.text(sites).split(","))):
+                continue
+            href = _href(link)
+            label = page.text(link)
+            printed = re.fullmatch(r"([A-Z][a-z]{2})(?: ([1-9]|[12][0-9]|3[01]))?", page.text(stamp))
+            if not printed or printed[1] not in _MONTH_NUMBERS:
+                continue
+            month = _MONTH_NUMBERS[printed[1]]
+            if not printed[2]:
+                # The January 1999 row supplies month precision only.
+                if (year, month, href, label) != (1999, 1, "kreport/010199.html", "January Issue"):
+                    continue
+                period = "1999-01"
+            else:
+                day = next((d for d in _report_dates(href) if (d.year, d.month, d.day) ==
+                            (year, month, int(printed[2]))), None)
+                if not day:
+                    continue
+                if not (re.fullmatch(r"Issue #[1-9][0-9]*", label) or label == _MONTHS[month-1]+" Issue"):
+                    continue
+                period = day.isoformat()
+            yield _item(page, url, link, year, rank=2, period=period)
+
+
+def _netanswers(page, url):
+    heading = page.single("h1", None)
+    require(page.title() == "Technology Articles by Kay Savetz"
+            and heading and page.text(heading) == "Articles by Kay Savetz", "wrong NetAnswers author index")
+    heads = [t for t in page.find("h2") if page.text(t) == "NetAnswers Internet Extra newsletter"]
+    if len(heads) != 1 or heads[0].start not in page.closed or heads[0].end >= len(page.tags):
+        return
+    listing = page.tags[heads[0].end]
+    if listing.tag != "ul" or listing.start not in page.closed:
+        return
+    for row in page.find("li", listing):
+        link = page.single("a", row)
+        match = _NET.fullmatch(_href(link))
+        if not match or row.start not in page.closed or page.within(row) != [link]:
+            continue
+        number = int(match[1])
+        year = 1997 if number <= 14 else 1998 if number <= 54 else 1999
+        if page.text(link) == _COLUMNS.get(number) and page.text(row) == f"{page.text(link)}, {year}":
+            yield _item(page, url, link, year, rank=2, issue=number)
+
+
+_GUIDES = {"kleinman": _kleinman, "netanswers": _netanswers}
 
 
 def _hotlinks(page, url):
@@ -166,6 +288,8 @@ def parse(name, url, body):
                 if a.start in page.closed and _href(a) == href and page.text(a) == label)
     elif name == "freepint":
         children, rows = _newsletters(page, url)
+    elif name in _GUIDES:
+        children, rows = [], _GUIDES[name](page, url)
     else:
         children, rows = [], (_hotlinks if name == "djsmap" else _papers)(page, url)
     found = {}
@@ -177,6 +301,15 @@ def parse(name, url, body):
 
 def category(name, url):
     """Keep the recommendation series separate from general magazine articles."""
+    if name in _GUIDES:
+        base = ROOTS[name].rsplit("/", 1)[0]+"/"
+        if not url.startswith(base):
+            return None
+        path = url[len(base):]
+        if name == "kleinman" and any(_report_dates(path)):
+            return "weekly", "us"
+        if name == "netanswers" and (m := _NET.fullmatch(path)) and int(m[1]) in _COLUMNS:
+            return "resources", "us"
     if name in _SPECIAL and url == urljoin(ROOTS[name], _SPECIAL[name][2]):
         return ("nominees", "de") if name == "grimme" else ("education", "fr")
     if name == "freepint" and re.fullmatch(re.escape(_JINFO) + r"(?:[1-9][0-9]*|(?:19|20)?[0-9]{2}index[ab]?)", url):

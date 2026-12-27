@@ -403,13 +403,14 @@ def _repair(cache, front, frontier, policy, limit):
         return dict(scanned=0, installed=0)
     cursor = cache.execute("SELECT task FROM slot_cursor WHERE id=1").fetchone()[0]
     slots, scanned, examined = [], 0, 0
-    for task, provider, indexed in front.execute("""SELECT p.task,p.provider,s.arm FROM published p
+    for task, provider, indexed, shape in front.execute("""SELECT p.task,p.provider,s.arm,p.shape FROM published p
             LEFT JOIN source_slots s ON s.task=p.task
             WHERE p.task>? ORDER BY p.task LIMIT ?""", (cursor,limit)):
         scanned += 1
         cursor = task
-        if indexed is None or provider == "print":
-            # Older print slots included the literal, repeated lot_ prefix.
+        if indexed is None or provider == "print" or shape.startswith("directory-"):
+            # Older guide slots used one arm per URL and older print slots
+            # included the literal, repeated lot_ prefix.
             # Inspect them on the same bounded pass, including later retries.
             row = front.execute("""SELECT p.*,t.description FROM published p
                 JOIN tasks t ON t.task_id=p.task WHERE p.task=?""", (task,)).fetchone()
@@ -543,7 +544,7 @@ def tick(controller):
     followup = controller.node.path(controller.cfg["followup"]) if controller.cfg.get("followup") else None
     # Keep the former projection for rollback. Rebuild normalized query
     # families from authoritative attempt and publication receipts.
-    return refresh(controller.status.parent/"source-price-v2.sqlite",node.root/"frontier.sqlite",
+    return refresh(controller.status.parent/"source-price-v3.sqlite",node.root/"frontier.sqlite",
                    controller.owner["authority"],node.kind,now=time.time(),root=controller.root,
                    followup=followup,baseline=(opts.get("baseline") or {}).get("authority"),
                    consumer=opts["consumer_id"])

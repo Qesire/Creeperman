@@ -676,6 +676,8 @@ class Frontier(ProviderBudget):
                     grant.update(memory_bytes=row["ram"], memory_reserve_bytes=reserve)
                 if auxiliary:
                     grant["release_input"] = True
+                if not row["reuse"]:
+                    dispatch.granted(db, node, row["provider"] if grant["requests_max"] else "")
                 if self.publisher:
                     if stream:
                         grant["report_room"] = True

@@ -6,6 +6,7 @@ only selects a potential original; it cannot confer a website year.
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from datetime import date
 import hashlib
 from html.parser import HTMLParser
@@ -15,6 +16,7 @@ import re
 import sqlite3
 import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
+from weakref import WeakSet
 
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
@@ -135,6 +137,7 @@ class Index(Owner):
                          limits=hub.limits, opener=opener, clock=hub.clock, agent=agent)
         self.snapshot = self.state/"index.json"
         self.review = self.state/"review.json"
+        self.withdrawn = False
         self.last_failure = None
         self._robots_retry = 0
 
@@ -198,7 +201,7 @@ class Index(Owner):
                 self.review.replace(self.state/("review-"+fingerprint(item)+".json"))
             if self.snapshot.exists():
                 return self._verified(decode(self.snapshot.read_bytes()))
-            if not acquire:
+            if not acquire or self.withdrawn:
                 return None
             require(self.control.discovery["providers"][self.provider]["requests_max"] >= index_requests(self.key),
                     "budget directory robots check")
@@ -207,6 +210,12 @@ class Index(Owner):
             save(self.journal, {"phase": "CLAIM", "request": request})
             grant = self._claim(request)
             if not grant:
+                return None
+            if self.withdrawn:
+                # The profile changed while the claim was in progress.
+                # Reconcile the granted reservation without starting HTTP.
+                self._record(grant, _empty(), "interrupted_before_http", phase="REPORT")
+                self.recover(publish=self._publish)
                 return None
             cost, started = _empty(), time.monotonic()
 
@@ -518,7 +527,9 @@ class Feed:
         self.exclude = set(exclude)
         self.pending, self.next_check, self.futures = {}, {}, {}
         self.problems = {}
-        self._replays = set()
+        self._readers = set()
+        self._turns = {}
+        self._sequence = 0
         self.cooldowns = {}
         self.hub, self.agent, self.opener = hub, agent, opener
         self.growth, self.revision, self.profile_error = growth, None, None
@@ -526,6 +537,11 @@ class Feed:
         self.learned_roots = {}
         self.journal_pages = {"crln": ("archive", {"url": crln_archive.ROOT})} if "crln" in providers else {}
         self.page_sizes = {}
+        # Multiple feeds may replay the same witnessed continuation on one
+        # Frontier. A profile can withdraw only its own activation.
+        if not hasattr(hub, "_directory_feeds"):
+            hub._directory_feeds = WeakSet()
+        hub._directory_feeds.add(self)
         if growth is not None:
             require(isinstance(growth, dict) and set(growth) == {"profile", "providers"}
                     and isinstance(growth["providers"], list)
@@ -556,12 +572,15 @@ class Feed:
         roots = set(learned)
         for key, origin in list(self.learned_roots.items()):
             if origin not in roots:
-                self.hub._learned_indexes.pop(key, None)
-                self.page_sizes.pop(origin, None)
+                if key in self.indexes:
+                    self.indexes[key].withdrawn = True
+                if not any(key in other.indexes for other in self.hub._directory_feeds if other is not self):
+                    self.hub._learned_indexes.pop(key, None)
+                self.page_sizes.pop(_page_group(self.learned_roots, key), None)
                 if future := self.futures.pop(key, None):
                     future.cancel()  # running transactions still publish locally
                 for state in (self.indexes, self.pending, self.next_check, self.problems,
-                              self.learned_roots, self.witnesses):
+                              self.learned_roots, self.witnesses, self.journal_pages):
                     state.pop(key, None)
         locations = {i.url for i in self.indexes.values()}
         known = {i.provider for i in self.indexes.values()}
@@ -569,21 +588,27 @@ class Feed:
         static = {INDEXES[k]: k for k in registered_roots(self.hub)}
         if not hasattr(self.hub, "_learned_indexes"):
             self.hub._learned_indexes = {}
-        for key, (service, witness) in learned.items():
+        for origin, (service, witness) in learned.items():
             url = witness["url"]
             if url in locations:
                 continue
+            key = origin
             if url in INDEXES.values():
                 # Keep specialized contracts. Continuations require the
                 # actual paid parent even when another site mentions them.
                 if url not in static:
                     continue
                 key = static[url]
+                if key == "crln":
+                    self.journal_pages[key] = ("archive", {"url": url})
             else:
                 self.hub._learned_indexes[key] = url
-                self.learned_roots[key] = key
-                self.witnesses[key] = witness
+            # The profile owns activation, not the parser or receipt key.
+            # Configured and expanded roots were already in locations.
+            self.learned_roots[key] = origin
+            self.witnesses[key] = witness
             self.indexes[key] = Index(self.hub, self.root, key, service, opener=self.opener, agent=self.agent)
+            locations.add(url)
             if self.acquire and service not in known:
                 self.standby.append(service)
             known.add(service)
@@ -600,12 +625,22 @@ class Feed:
             return gate._demand(hub, db, hub.clock(), request, observe_pages=True,
                                 directory_limit=None if self.auto_pending else self.limit, inventory=self.inventory)
 
-    def _fill(self, index, pending, *, bounded=True):
+    def _fill(self, index, pending, *, bounded=True, first=False):
         hub, provider = index.control, index.provider
         demand, reason = self._demand(index)
+        # A first item can already cross a low watermark of one. Finish the
+        # same refill, rechecking current occupancy and disk under the lock.
+        if not demand and reason == "buffered" and self._refilling.get(provider):
+            from .publication import room
+            reading = self.inventory[provider]
+            demand = max(0, min(self._refilling[provider], reading["target"] - reading["ready"],
+                                reading["limit"] - reading["occupied"], room(hub)))
         if not demand:
             # Every calendar on this host sees the same eligibility and stock.
             self._blocked[provider] = reason
+            return 0
+        if first and self.inventory[provider]["ready"]:
+            self._refilling[provider] = 0
             return 0
         added = scanned = 0
         # Resume a long prefix of already processed originals across ticks
@@ -622,6 +657,11 @@ class Feed:
                 result = hub.register(db, prepared)
             pending.pop()
             added += int(bool(result["created"]) and result["state"] == "READY")
+            if first and added:
+                self._refilling[provider] = demand - added
+                break
+        if not first and self._refilling.get(provider):
+            self._refilling[provider] = max(0, self._refilling[provider] - added)
         return added
 
     def _journal(self, index, body):
@@ -685,21 +725,20 @@ class Feed:
         staged = sum(len(items) for k, items in self.pending.items() if _page_group(self.learned_roots, k) == root)
         return staged + len(peers) * capacity < demand
 
-    def _step(self, key, index, pool, *, bounded=True):
+    def _step(self, key, index, pool, *, bounded=True, first=False):
         if key in self.problems:
             return self.problems[key], 0
         if time.monotonic() < self.next_check.get(key, 0):
             return "waiting", 0
         if key not in self.pending:
             if key not in self.futures:
+                # Keep the executor queue empty. Both paid snapshots and new
+                # reads use its threads. A withdrawn running read still counts.
+                if len(self._readers) >= self._width:
+                    return "reader_wait", 0
                 peers = [k for k in self.futures if self.indexes[k].provider == index.provider]
                 cached = any(p.exists() for p in (index.journal, index.snapshot, index.review))
                 replay = index.snapshot.is_file() and not index.journal.exists() and not index.review.exists()
-                # Interleave verification of paid calendars with fresh searches.
-                # Do not queue the entire archive ahead of the next provider.
-                if replay and not self._replay_slots:
-                    self._replaying = True
-                    return "reading", 0
                 if not replay and peers and (cached or _page_group(self.learned_roots, key) not in self.page_sizes):
                     return "reading", 0
                 if self.acquire and not cached:
@@ -717,16 +756,15 @@ class Feed:
                 # disappears after the stat, this turn cannot spend a grant.
                 if replay:
                     self._replaying = True
-                    self._replays.add(key)
-                    self._replay_slots -= 1
                 self.futures[key] = pool.submit(index.read, acquire=self.acquire and not replay)
+                self._readers.add(self.futures[key])
+                self._sequence += 1
+                self._turns[index.provider] = self._sequence
             if not self.futures[key].done():
                 if index.snapshot.is_file():
                     self._replaying = True
                 return "reading", 0
-            if key in self._replays:
-                self._replays.remove(key)
-                self._replay_slots += 1
+            self._readers.discard(self.futures[key])
             body = self.futures.pop(key).result()
             if not body:
                 reason = getattr(index, "wait_reason", "missing_index")
@@ -744,7 +782,7 @@ class Feed:
                 links, neighbors = self._journal(index, body)
             elif _family(key) in _GUIDES:
                 links, neighbors = self._guide(_family(key), index, body)
-            elif key in self.witnesses:
+            elif key.startswith("learned-") and key in self.witnesses:
                 from . import dated_archive, linuxfr_archive
                 origin = self.learned_roots[key]
                 if self.witnesses[origin]["url"] == linuxfr_archive.ROOT:
@@ -767,6 +805,10 @@ class Feed:
                     or key in self.journal_pages or key in w3_news.ROOTS or key in w3_news.PAGES,
                     "index contains no recognized entries")
             for follow in [*sorted(next_pages), *neighbors]:
+                if follow in self.indexes:
+                    continue
+                if key in self.learned_roots:
+                    self.learned_roots[follow] = self.learned_roots[key]
                 self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
                                              agent=index.agent, opener=index.opener)
                 if self.indexes[follow].snapshot.is_file():
@@ -776,41 +818,67 @@ class Feed:
         pending = self.pending[key]
         if not pending:
             return 0, 0
-        if index.provider in self._blocked:
+        if index.provider in self._blocked and not (self._blocked[index.provider] == "buffered"
+                                                    and self._refilling.get(index.provider)):
+            return len(pending), 0
+        if first and index.provider in self._refilling:
             return len(pending), 0
         # Use the same lock across feeds, including those configured with
         # disjoint subsets of the collections on a shared host.
         lane = next((k for k, url in INDEXES.items() if urlsplit(url).hostname == urlsplit(index.url).hostname),
                     "origin-"+fingerprint(index.provider))
         with collector_lock(self.root/lane/"fill"):
-            count = self._fill(index, pending, bounded=bounded)
+            count = self._fill(index, pending, bounded=bounded, first=first)
         return len(pending), count
 
     def once(self, pool):
         """Visit each root and observed continuation once, including shared providers."""
-        from concurrent.futures import wait
+        from concurrent.futures import FIRST_COMPLETED, wait
 
         if self.growth is not None:
             self._refresh()
         visited, created = {}, {}
         while True:
+            before = len(self.indexes)
             result = self.tick(pool, visited=visited)
             created.update(result["created"])
-            visited.update((k, v) for k, v in result["pending"].items() if v != "reading")
+            visited.update((k, v) for k, v in result["pending"].items() if v not in ("reading", "reader_wait"))
             if len(visited) == len(self.indexes):
                 return dict(result, created=created)
-            if self.futures:
-                wait(list(self.futures.values()))
+            if len(self.indexes) > before:
+                # A quick catalog just exposed children. Schedule them before
+                # waiting on an unrelated slow provider.
+                continue
+            if self.futures or self._readers:
+                wait(self._readers.union(self.futures.values()), return_when=FIRST_COMPLETED)
+
+    def _order(self, keys):
+        """Drain completed reads and give independent origins the next open slots."""
+        inflight = Counter(self.indexes[k].provider for k, f in self.futures.items() if not f.done())
+        now = time.monotonic()
+
+        def order(key):
+            if key in self.futures:
+                return (0,)
+            if key in self.pending or key in self.problems or self.next_check.get(key, 0) > now:
+                return (1,)
+            provider = self.indexes[key].provider
+            inflight[provider] += 1
+            return (2, inflight[provider], self._turns.get(provider, 0))
+
+        return sorted(keys, key=order)
 
     def tick(self, pool, *, visited=None):
         self._blocked = {}
         self._replaying = False
-        self._replays.intersection_update(self.futures)
-        self._replay_slots = max(0, self.hub.limits.connections - len(self._replays))
+        self._refilling = {}
+        width = self.hub.limits.connections
+        self._width = min(width, getattr(pool, "_max_workers", width))
         self.inventory = {}
         forecast = {}
         if self.growth is not None and visited is None:
             self._refresh()
+        self._readers = {f for f in self._readers if not f.done()}
         if not self.indexes:
             forecast = dict(activated=[], independent_needed=2, viable=0, learned=0)
             if self.profile_error:
@@ -836,17 +904,13 @@ class Feed:
         views = {k for k, (step, _) in self.journal_pages.items() if step == "view" and k not in self.pending}
         if views:
             keys = sorted(keys, key=lambda k: k not in views)
-        for key in keys:
-            if key in status:
-                continue
+
+        def visit(key, first):
             index = self.indexes[key]
-            if index.provider in self.standby:
-                status[key] = "standby"
-                continue
             try:
-                status[key], count = self._step(key, index, pool, bounded=visited is None)
+                status[key], count = self._step(key, index, pool, bounded=visited is None, first=first)
                 if key in self.pending:
-                    added[key] = count
+                    added[key] = added.get(key, 0) + count
                 if count and any(k != key and other.provider == index.provider
                                  for k, other in self.indexes.items()):
                     self.indexes[key] = self.indexes.pop(key)
@@ -856,6 +920,24 @@ class Feed:
             except (OSError, CollectorBusy, sqlite3.OperationalError) as exc:
                 self.next_check[key] = time.monotonic() + 30
                 status[key] = "unavailable: " + type(exc).__name__
+
+        # Get an empty origin's first usable job into the shared queue before
+        # spending a whole refill on another host. Keep single-origin throughput.
+        keys = [k for k in keys if k not in status]
+        providers = {self.indexes[k].provider for k in keys
+                     if k not in self.problems and (k not in self.pending or self.pending[k])}
+        first = len(providers - set(self.standby)) > 1
+        deferred = []
+        for key in self._order(keys):
+            provider = self.indexes[key].provider
+            if provider in self.standby:
+                status[key] = "standby"
+                continue
+            visit(key, first)
+            if provider in self._refilling and isinstance(status[key], int) and status[key]:
+                deferred.append(key)
+        for key in deferred:
+            visit(key, False)
         for key in self.indexes.keys()-status.keys():
             status[key] = "reading"
         failures = {k: i.last_failure for k, i in self.indexes.items() if i.last_failure}

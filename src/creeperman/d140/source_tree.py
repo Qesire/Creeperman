@@ -190,9 +190,9 @@ def classify(task):
             from . import reference_guides
             if entry := reference_guides.category(name, identity):
                 category, area = entry
-                return Leaf("R", provider, "reference", name, category, area, year, _part(identity))
+                return Leaf("R", provider, "reference", name, category, area, year, _part([name, category]))
     if contract == "directory-datedarchive-v1" and fmt == "html":
-        return Leaf("R", provider, "reference", "dated-archive", "newsletter", "global", year, _part(identity))
+        return Leaf("R", provider, "reference", "dated-archive", "newsletter", "global", year, _part(provider))
     if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
             r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", identity):
         return Leaf("R", provider, "software-index", "lsm", "text", "", year, _part(path))

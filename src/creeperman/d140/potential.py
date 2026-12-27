@@ -272,15 +272,30 @@ def install(db, rows):
     return install_slots(db, (prepare_slot(row, leaf) for row, leaf in rows))
 
 
-def claim(db, params, lanes, eligibility, joins):
-    """Select the highest score or the next fair turn across compatible lanes.
-
-    An already-paid input keeps precedence at the caller. Idle domains do not
-    become HTTP grants, and a cooling lane cannot block a different provider.
-    """
+def probing(db, params):
     grants, regular = db.execute("""SELECT coalesce((SELECT grants FROM source_turns WHERE node=?),0),
         regular FROM source_streak WHERE id=1""", (params["node"],)).fetchone()
-    explore = (grants+1) % EXPLORE_EVERY == 0 or regular+1 >= FLEET_EXPLORE_EVERY
+    return (grants+1) % EXPLORE_EVERY == 0 or regular+1 >= FLEET_EXPLORE_EVERY
+
+
+def stragglers(db, params, lanes):
+    # Avoid filling this worker's slots with a straggling origin. Only
+    # outstanding network grants count, so parsing, receipt delays and
+    # activity on other nodes cannot trip this temporary preference.
+    # Exploration still rotates. If no alternative actually fits, the
+    # slow arm stays eligible at its original score.
+    slow = set()
+    if len({r[0] for r in lanes if r[3]}) > 1:
+        slow = {r[0] for r in db.execute("""SELECT g.provider FROM attempts a
+            CROSS JOIN origin_grants g ON g.attempt=a.attempt_id
+            CROSS JOIN provider_feedback f ON f.provider=g.provider
+            WHERE a.node_id=:node AND a.reported IS NULL AND a.expires>:now AND g.deadline>:now
+            AND f.duration>0 AND a.issued+2*f.duration<:now""", params)}
+    return slow
+
+
+def claim(db, params, lanes, eligibility, joins, *, explore):
+    """Rank compatible arms within a single provider turn."""
     if explore:
         # Rotate the oldest still-eligible arm, even within a provider and
         # contract. A newly arriving arm cannot jump ahead of a waiting one.
@@ -291,18 +306,6 @@ def claim(db, params, lanes, eligibility, joins):
         columns = "a.strength,a.sent,a.id"
         source = "source_arms a INDEXED BY source_best"
         key, ready, order = "a.id", "AND a.waiting>0", "a.strength DESC,a.sent,a.id"
-    # Avoid filling this worker's slots with a straggling origin. Only
-    # outstanding network grants count, so parsing, receipt delays and
-    # activity on other nodes cannot trip this temporary preference.
-    # Exploration still rotates. If no alternative actually fits, the
-    # slow arm stays eligible at its original score.
-    slow = set()
-    if not explore and len({p for p, _, _, net in lanes if net}) > 1:
-        slow = {r[0] for r in db.execute("""SELECT g.provider FROM attempts a
-            CROSS JOIN origin_grants g ON g.attempt=a.attempt_id
-            CROSS JOIN provider_feedback f ON f.provider=g.provider
-            WHERE a.node_id=:node AND a.reported IS NULL AND a.expires>:now AND g.deadline>:now
-            AND f.duration>0 AND a.issued+2*f.duration<:now""", params)}
     winner = None
     for provider, shape, version, network in lanes:
         params.update(provider=provider, shape=shape, version=version, network=network)
@@ -314,7 +317,7 @@ def claim(db, params, lanes, eligibility, joins):
               AND a.network=:network {ready} AND m.due<=:now AND {eligibility}
             ORDER BY {order} LIMIT 1""", params).fetchone()
         if row:
-            score = (not network or provider not in slow, row[0], -row[1])
+            score = (row[0], -row[1])
             if winner is None or score > winner[0]:
                 winner = score, row[2]
     if not winner:

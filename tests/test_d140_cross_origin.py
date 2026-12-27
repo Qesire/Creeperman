@@ -82,10 +82,16 @@ def test_overdue_request_diverts_ranked_sibling_only_while_alternative_fits(tmp_
         db.execute("UPDATE provider_feedback SET duration=1 WHERE provider='provider'")
     for i in range(4):
         f.enqueue(name=f"geocities-{i}", online=True)
-    other(f, node_id=None if eligible else "peer")
     assert f.central.claim_batch("w", f.claim())["tasks"][0]["provider"] == "provider"
+    # Finish the first provider round. The next ordinary grant belongs
+    # to provider, so only a local straggler should divert it.
+    with database(f.central.path, write=True) as db:
+        db.execute("UPDATE origin_windows SET width=2 WHERE provider='other'")
+    other(f, "first")
+    assert f.central.claim_batch("w", f.claim())["tasks"][0]["provider"] == "other"
+    other(f, node_id=None if eligible else "peer")
     f.now += age
-    second = f.central.claim_batch("w", f.claim())
+    second = f.central.claim_batch("w", f.claim(available_outbox_bytes=8*MIB, available_scratch_bytes=8*MIB))
     assert second["tasks"][0]["provider"] == expected
 
 
@@ -113,8 +119,12 @@ def test_late_network_on_other_worker_does_not_penalize_this_worker(tmp_path):
         db.execute("UPDATE provider_feedback SET duration=1 WHERE provider='provider'")
     for i in range(2):
         f.enqueue(name=f"geocities-{i}", online=True)
-    other(f)
     assert f.central.claim_batch("peer", f.claim("peer"))["tasks"][0]["provider"] == "provider"
+    with database(f.central.path, write=True) as db:
+        db.execute("UPDATE origin_windows SET width=2 WHERE provider='other'")
+    other(f, "first")
+    assert f.central.claim_batch("peer", f.claim("peer"))["tasks"][0]["provider"] == "other"
+    other(f)
     f.now += 4
     assert f.central.claim_batch("w", f.claim())["tasks"][0]["provider"] == "provider"
 

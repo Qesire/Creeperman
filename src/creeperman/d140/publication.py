@@ -175,19 +175,55 @@ def claim(db, args, held, dedicated, eligibility, joins, *, auxiliary=False):
             return [hit]
     params.update(dedicated=int(dedicated), auxiliary=int(auxiliary))
     # Empty or cooling lanes cost one indexed lookup, independent of queue size.
-    lanes = db.execute(f"""SELECT b.provider,b.shape,b.version,b.network FROM published_counts b
+    lanes = db.execute(f"""SELECT b.provider,b.shape,b.version,b.network,
+        coalesce(r.cycle,0),coalesce(l.turn,0),coalesce(r.turn,0),coalesce(r.grants,0)
+        FROM published_counts b
+        LEFT JOIN provider_rounds r ON r.provider=CASE WHEN b.network THEN b.provider ELSE '' END
+        LEFT JOIN worker_rounds l ON l.provider=r.provider AND l.node=:node
         LEFT JOIN providers p ON p.provider=b.provider LEFT JOIN contract_turns c
         ON c.provider=b.provider AND c.contract=b.shape
         WHERE b.version IN (SELECT value FROM json_each(:versions))
         AND b.provider NOT IN (SELECT value FROM json_each(:denied))
         AND (NOT b.network OR max(p.busy_until,p.next_epoch)<=:now)
         AND {queue_shapes.LANE}
-        ORDER BY coalesce(c.turn,0),b.provider,b.shape,b.version,b.network""", params)
-    if potential.enabled(db) == "rank":
-        lanes = list(lanes)
-        best = potential.claim(db, params, lanes, eligibility, joins)
-        if best:
-            return best
+        ORDER BY coalesce(c.turn,0),b.provider,b.shape,b.version,b.network""", params).fetchall()
+    # A provider gets one position, however many calendars, contracts or
+    # ranked arms it published. Only successful leases move it to the tail.
+    # Keep the existing rank/tie order for origins that have never run.
+    ranked = potential.enabled(db) == "rank"
+    explore = ranked and potential.probing(db, params)
+    slow = potential.stragglers(db, params, lanes) if ranked and not explore else set()
+    groups = {}
+    for provider, shape, version, network, cycle, local, turn, grants in lanes:
+        # A fleet-wide probe every N grants alone would revisit the same
+        # provider forever when the number of runnable origins divides N.
+        probe = explore or bool(network and (grants+1) % potential.EXPLORE_EVERY == 0)
+        # Fleet rounds bound starvation. Within one round prefer the
+        # worker's least recently served source to break stable node/site pairs.
+        key = (bool(network and provider in slow), cycle, local, turn, probe)
+        groups.setdefault(key, []).append((provider, shape, version, network))
+    for key in sorted(groups):
+        group, probe = groups[key], key[-1]
+        if ranked:
+            if probe:
+                # During a rolling activation a priority head can predate its
+                # rank slot. Give it a chance even within a busy provider.
+                head = _head(db, params, group, eligibility, joins)
+                if head and not db.execute("SELECT 1 FROM source_slots WHERE task=?",
+                                           (head[0]["task_id"],)).fetchone():
+                    return head[:1]
+            best = potential.claim(db, params, group, eligibility, joins, explore=probe)
+            if best:
+                return best
+        # Pre-activation READY rows may still be awaiting classification.
+        # Try them here, before granting another provider a second turn.
+        matches = _head(db, params, group, eligibility, joins)
+        if matches:
+            return matches
+    return []
+
+
+def _head(db, params, lanes, eligibility, joins):
     for provider, shape, version, network in lanes:
         params.update(provider=provider, shape=shape, version=version, network=network)
         matches = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram
