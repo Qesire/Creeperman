@@ -6,7 +6,6 @@ import http.client
 import inspect
 import io
 import ipaddress
-import math
 import re
 import select
 import socket
@@ -20,7 +19,7 @@ from .. import robots_http
 from . import education_catalog
 from ..source_network import ROBOTS_BYTES, _rate_interval, _retry_after, public_url
 from .common import CHUNK, require, sync
-from .pacing import ResponseClock
+from .pacing import ResponseClock, allowances
 
 
 class Stop(Exception):
@@ -266,12 +265,11 @@ class Acquisition:
             self.interval = max(self.interval, interval)
         self.cost["interval_s"] = self.interval
         delay = _retry_after(headers, now)
-        if headers.get("x-ratelimit-remaining") == "0" or headers.get("ratelimit-remaining") == "0":
-            try:
-                reset = float(headers.get("x-ratelimit-reset", 0))
-            except ValueError:
-                reset = 0
-            delay = max(delay or 0, reset - now if math.isfinite(reset) else 0, 30)
+        for remaining, reset in allowances(headers, now):
+            if not remaining:
+                # Respect a known reset even when it is shorter than the
+                # fallback, or much later than a simultaneous Retry-After.
+                delay = max(delay or 0, reset-now if reset is not None else 30)
         if self.group_clock:
             self.group_clock.observe(rate=interval)
         if self.start_clock is not None and interval and url == self.url:

@@ -56,6 +56,10 @@ def refuse(tx):
 
 @pytest.mark.parametrize("status,headers,delay", [
     (429, {"Retry-After": "300"}, 300), (503, {}, 30), (403, {}, 3600),
+    (429, {"RateLimit-Remaining": "0", "RateLimit-Reset": "120", "Retry-After": "40"}, 120),
+    (429, {"RateLimit-Remaining": "0", "RateLimit-Reset": "7"}, 7),
+    (429, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "3609"}, 10),
+    (429, {"X-RateLimit-Remaining": "1", "RateLimit-Remaining": "0", "RateLimit-Reset": "48"}, 48),
     (200, {"Retry-After": "13"}, 13), (200, {"RateLimit-Remaining": "0"}, 30),
 ])
 def test_worker_lanes_share_refusals_by_controller_and_provider_across_windows(

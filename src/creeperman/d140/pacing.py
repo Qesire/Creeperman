@@ -42,6 +42,22 @@ def terms(db, provider):
     return dict(zip(("delay", "rate", "robots"), row)) if row else None
 
 
+def allowances(headers, now):
+    """Read each counter together with its own reset, ignoring ambiguous values."""
+    for prefix in ("x-ratelimit-", "ratelimit-"):
+        left = headers.get(prefix + "remaining", "").strip()
+        if not (0 < len(left) <= 18 and left.isascii() and left.isdigit()):
+            continue
+        reset = headers.get(prefix + "reset", "").strip()
+        at = None
+        if 0 < len(reset) <= 12 and reset.isascii() and reset.isdigit():
+            # X-RateLimit-Reset uses an epoch, RateLimit-Reset a delay.
+            value = int(reset) if prefix.startswith("x-") else now + int(reset)
+            if value > now:
+                at = value
+        yield int(left), at
+
+
 class ResponseClock:
     """Smooth only measured header latency, excluding parsing, body size and imposed waits."""
 
@@ -71,19 +87,13 @@ class ResponseClock:
         """Remote counters are hints for placement only. The Hub still issues each grant."""
         if not self.allowance:
             return
-        for prefix in ("x-ratelimit-", "ratelimit-"):
-            left = headers.get(prefix + "remaining", "").strip()
-            if not (0 < len(left) <= 18 and left.isascii() and left.isdigit()):
-                continue
-            self.sample["remaining"] = int(left)
+        hints = list(allowances(headers, now))
+        if hints:
+            left, at = min(hints, key=lambda item: (item[0], -(item[1] or 0)))
+            self.sample["remaining"] = left
             self.sample.pop("reset_at", None)
-            reset = headers.get(prefix + "reset", "").strip()
-            if 0 < len(reset) <= 12 and reset.isascii() and reset.isdigit():
-                # Only compare a known epoch with wall time. No guessed reset for ambiguous X headers.
-                at = int(reset) if prefix.startswith("x-") else now + int(reset)
-                if at > now:
-                    self.sample["reset_at"] = at
-            break
+            if at is not None:
+                self.sample["reset_at"] = at
 
     def header(self, rate):
         if rate:
