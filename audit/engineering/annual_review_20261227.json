@@ -1,0 +1,131 @@
+{
+  "accounting": {
+    "charged": {
+      "botany": {
+        "bytes": 3146100,
+        "requests": 13
+      },
+      "dlib98": {
+        "bytes": 366141,
+        "requests": 18
+      },
+      "juice": {
+        "bytes": 12015,
+        "requests": 1
+      },
+      "mw98": {
+        "bytes": 23947,
+        "requests": 2
+      },
+      "webby": {
+        "bytes": 393624,
+        "requests": 10
+      }
+    },
+    "grant_outcomes": {
+      "directory_index_received": 9,
+      "interrupted": 1,
+      "request_grant_exhausted": 1,
+      "robots_unavailable": 3,
+      "service_backoff_503": 3
+    },
+    "leases": {
+      "parallel_s": 14.1836,
+      "peak": 2,
+      "seconds": 31.7052
+    },
+    "original_http_lower_bound": {
+      "parallel_s": 3.1436,
+      "peak": 2,
+      "seconds": 17.416
+    },
+    "physical_requests": 43,
+    "statuses": {
+      "200": 35,
+      "301": 5,
+      "503": 3
+    }
+  },
+  "annual": {
+    "by_year": {
+      "1996": 0,
+      "1997": 0,
+      "1998": 67,
+      "1999": 0,
+      "2000": 114,
+      "2001": 0
+    },
+    "distinct_pairs": 181,
+    "gross_eed_ceiling": "128.4078",
+    "in_a": null,
+    "in_b": null,
+    "net_eed": null,
+    "outside_b": null,
+    "outside_both": null,
+    "outside_both_eed_ceiling": null,
+    "proposals": 225
+  },
+  "captured_indexes": 9,
+  "citations": "af2e2e0b9600a198a5c827782d2cb035de6c04dc8798a2c30a3fb1e7866b794d",
+  "combined": {
+    "by_year": {
+      "1996": 4858,
+      "1997": 70,
+      "1998": 67,
+      "1999": 134,
+      "2000": 114,
+      "2001": 279
+    },
+    "distinct_pairs": 5522,
+    "gross_eed_ceiling": "3624.2641",
+    "in_a": null,
+    "in_b": null,
+    "net_eed": null,
+    "outside_b": null,
+    "outside_both": null,
+    "outside_both_eed_ceiling": null,
+    "proposals": 7489
+  },
+  "families": {
+    "dlib00": {
+      "observations": 586,
+      "original_bytes": 154541,
+      "pairs": 70,
+      "proposals": 97,
+      "received": 2
+    },
+    "dlib98": {
+      "observations": 202,
+      "original_bytes": 103247,
+      "pairs": 32,
+      "proposals": 37,
+      "received": 2
+    },
+    "webby00": {
+      "observations": 188,
+      "original_bytes": 83827,
+      "pairs": 44,
+      "proposals": 53,
+      "received": 1
+    },
+    "webby98": {
+      "observations": 162,
+      "original_bytes": 79165,
+      "pairs": 35,
+      "proposals": 38,
+      "received": 1
+    }
+  },
+  "observed_children": 24,
+  "offline_replay": {
+    "first_buffer": {
+      "dlib00": 1,
+      "dlib98": 1,
+      "webby00": 1,
+      "webby98": 1
+    },
+    "missing_monthly_indexes": 18,
+    "pending_originals": 2
+  },
+  "trace": "fbc46c10de06b3bb2bea77d459bd0e76c7472f7b9d0a81b3b65706e5f04f3597"
+}

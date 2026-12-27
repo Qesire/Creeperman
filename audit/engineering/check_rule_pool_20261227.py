@@ -59,8 +59,13 @@ def costs(run):
     return by_window
 
 
+# Match the original campaign's inputs even when the registry grows.
+ORIGINS = ("ncsa", "sparrow", "stanford", "labour", "gazette", "webwatch", "nadigest",
+           "scoutse", "scoutbe", "scoutss", "oxford", "tldp")
+
+
 def discover(root, run):
-    scopes = {feed.INDEXES[k]: k for k in [*hist.ROOTS, *hist.CONTINUATIONS]}
+    scopes = {feed.INDEXES[k]: k for k in [*ORIGINS, *hist.CONTINUATIONS]}
     seen, follows, excluded = set(), set(), {}
     candidates = defaultdict(dict)
     for grant in run["grants"]:
@@ -112,8 +117,11 @@ def replay_registration(candidates):
                         and not db.execute("SELECT 1 FROM attempts").fetchone(), "unexpected dispatch")
 
 
-def verify_items(task, records, proposals):
-    count = Counter(source_review._directory_entry_key(o) for o in records if o["kind"] == "html_reference"
+def verify_items(task, records, proposals, *, kind="html_reference"):
+    count = Counter(source_review._directory_entry_key(o) for o in records if o["kind"] == kind
+                    and (kind != "text_url" or (o.get("reference_role") == "visible_text"
+                                                and (o.get("extraction") or {}).get("channel") == "html_visible_text"
+                                                and not o["extraction"]["reconstruction"]))
                     and not o["year_evidence_for_target"] and o["observed_year"] is None
                     and o["source_original_url"] == task["source_url"] and o["source_id"] == task["source_id"]
                     and o["origin_family"] == task["origin_family"]
@@ -251,7 +259,7 @@ def main(root, *, overlap=False):
     if overlap:
         return sorted(timing(run, tasks, overlap=True)["backoffs"], key=lambda r: r["reported"])
     return dict(sha256=TRACE, review_sha256=CITATIONS, pool=len(candidates),
-                hosts=len({urlsplit(url).hostname for url in hist.ROOTS.values()}), indexes=len(hist.ROOTS)+len(hist.CONTINUATIONS),
+                hosts=len({urlsplit(hist.ROOTS[k]).hostname for k in ORIGINS}), indexes=len(ORIGINS)+len(hist.CONTINUATIONS),
                 candidates=sum(map(len, candidates.values())), unavailable_robots=excluded,
                 attempts=len(run["attempts"]), requests=len(run["wire"]), windows=budget,
                 delivery=delivery(root, run, tasks, citations, candidates), timing=timing(run, tasks))

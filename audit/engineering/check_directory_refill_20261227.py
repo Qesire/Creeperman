@@ -34,6 +34,12 @@ ORIGINS = ("education", "lsm", "impress")
 
 
 class Recorded:
+    held = "education"
+    expected_tasks, expected_batches = 31, 50
+    routes = {key: key for key in ORIGINS}
+    acquire = True
+    requests = 24
+
     def __init__(self, source):
         events = json.loads((source/"events.json").read_bytes())
         require(fingerprint(events) == TRACE, "wrong trace")
@@ -61,7 +67,7 @@ class Recorded:
         r, body, delay = self.data[url]
         start = time.time()
         with self.lock:
-            limited = r["phase"] == "original" and r["service"] == "education" and not self.refused
+            limited = r["phase"] == "original" and r["service"] == self.held and not self.refused
             self.refused |= limited
         time.sleep(delay)
         check_deadline()
@@ -79,8 +85,8 @@ class Recorded:
 
 
 def execute(base, capture):
-    keys = list(ORIGINS)
-    policies = {k:dict(interval_s=2, adaptive=dict(initial_s=5), window_seconds=3600, requests=24,
+    keys = list(dict.fromkeys(capture.routes.values()))
+    policies = {k:dict(interval_s=2, adaptive=dict(initial_s=5), window_seconds=3600, requests=capture.requests,
                        bytes=64*MIB, hosts=[urlsplit(df.INDEXES[k]).hostname]) for k in keys}
     hub = Frontier(base/"hub", workers={"d":["discovery"], "a":["html","text"]},
                    consumer_id="pc", data_kind="recorded", providers=policies,
@@ -91,7 +97,7 @@ def execute(base, capture):
         potential.activate(db, "rank", time.time())
     intake = direct.Intake(hub, base/"spool", nodes=["a"], reserve=0)
     inbox = Inbox(base/"pc", "pc", "recorded", disk_reserve=0, backlog_bytes=512*MIB)
-    feed = df.Feed(hub, base/"index", providers={k:k for k in keys}, max_pending=2, acquire=True,
+    feed = df.Feed(hub, base/"index", providers=capture.routes, max_pending=2, acquire=capture.acquire,
                    opener=capture.get, exclude=capture.exclude, agent="Creeperman-D140/1.0")
     with ExitStack() as stack:
         cert, key = certificate(base)
@@ -129,7 +135,7 @@ def execute(base, capture):
                 with database(hub.path) as db:
                     done = db.execute("SELECT count(*) FROM tasks WHERE state='PRODUCED'").fetchone()[0]
                     cleaned = db.execute("SELECT count(*) FROM batches WHERE state='CLEANED'").fetchone()[0]
-                if done == 31 and cleaned == 50:
+                if done == capture.expected_tasks and cleaned == capture.expected_batches:
                     break
                 time.sleep(.5)
         finally:
@@ -138,7 +144,7 @@ def execute(base, capture):
     return measure(hub, capture, began)
 
 
-def debits(db):
+def debits(db, maximum=24):
     # The providers table rolls over on the hour. Compare its live window
     # with that window's receipts, then compare all receipts with the wire.
     windows, total = Counter(), Counter()
@@ -149,7 +155,7 @@ def debits(db):
         total[provider] += requests
     for provider, window, requests in db.execute("SELECT provider,window,requests FROM providers"):
         require(windows[provider, window] == requests, "wrong current window")
-    require(max(windows.values()) <= 24, "exceeded window")
+    require(max(windows.values()) <= maximum, "exceeded window")
     return total
 
 
@@ -159,19 +165,20 @@ def measure(hub, capture, began):
             a.outcome,a.retry_after,a.late,t.enqueued,coalesce(n.at,a.reported) AS released
             FROM attempts a JOIN tasks t USING(task_id)
             LEFT JOIN network_finished n ON a.attempt_id=n.attempt_id ORDER BY a.issued""")]
-        budget = debits(db)
+        budget = debits(db, capture.requests)
         signed = db.execute("SELECT count(*) FROM batches WHERE received IS NOT NULL AND state='CLEANED'").fetchone()[0]
     require(budget == Counter(c[0] for c in capture.calls), "wrong debit")
     limited, = [a for a in rows if a["reason"] == "service_backoff_429"]
     lo, hi = limited["reported"], limited["reported"]+30
     require(limited["retry_after"] == 30 and not any(lo < c[2] < hi for c in capture.calls
-            if c[0] == "education"), "retry too early")
+            if c[0] == capture.held), "retry too early")
     complete = [a for a in rows if a["outcome"] == "complete"]
     retried, = [r for r in complete if r["task_id"] == limited["task_id"]]
-    require(len(rows) == 32 and len({a["task_id"] for a in complete}) == 31 and retried["issued"] >= hi
-            and not any(a["late"] for a in rows) and signed == 50, "incomplete retry")
+    require(len(rows) == capture.expected_tasks+1 and len({a["task_id"] for a in complete}) == capture.expected_tasks
+            and retried["issued"] >= hi
+            and not any(a["late"] for a in rows) and signed == capture.expected_batches, "incomplete retry")
     peers = [r for r in complete if lo < r["issued"] < r["reported"] < hi]
-    require(peers and all(r["provider"] != "education" for r in peers), "no peer refill")
+    require(peers and all(r["provider"] != capture.held for r in peers), "no peer refill")
     live = spans([(max(lo,r["issued"]), min(hi,r["reported"])) for r in complete
                   if r["issued"] < hi and r["reported"] > lo])
     # When no lease is active, a positive provider floor remains mandatory
@@ -179,7 +186,7 @@ def measure(hub, capture, began):
     # dispatchable, even if the feed has no eligible work at that moment.
     waits = []
     for r in complete:
-        if r["provider"] != "education":
+        if r["provider"] != capture.held:
             start = max(lo, r["released"])
             end = min(hi, r["released"]+2)
             if end > start:
@@ -195,10 +202,11 @@ def measure(hub, capture, began):
             continue
         held = sorted(k for k, a, b in waits if a <= start < b)
         gaps.append(dict(offset_s=round(start-lo, 4), duration_ms=round(1000*(end-start), 2), cooling=held))
-    recovery = [r for r in complete if r["provider"] == "education"]
+    recovery = [r for r in complete if r["provider"] == capture.held]
     return dict(offline=True, simulated_status=429, gaps=gaps,
                 recovered_provider_after_hold_s=round(recovery[0]["issued"]-hi,4),
-                other_education_completions_before_retry=sum(r["reported"] <= retried["issued"] for r in recovery),
+                **{"other_"+capture.held+"_completions_before_retry": sum(
+                    r["reported"] <= retried["issued"] for r in recovery)},
                 simulated_timing="curl_total_plus_real_control", retry_after_s=30, providers=budget, workers=1, parsers=1,
                 accepted_batches=signed, attempts=len(rows), complete=len(complete), held_window_leases=live,
                 new_and_reported_during_hold=Counter(r["provider"] for r in peers),

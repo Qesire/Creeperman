@@ -1,0 +1,34 @@
+{
+  "annual": {
+    "best_per_group_lower_bound": 0,
+    "by_label_lower_bound": 0,
+    "groups": 31,
+    "in_b": null,
+    "outside_b": null,
+    "pairs": 181
+  },
+  "combined": {
+    "best_per_group_lower_bound": 0,
+    "by_label_lower_bound": 0,
+    "groups": 153,
+    "in_b": null,
+    "outside_b": null,
+    "pairs": 5522
+  },
+  "features": [
+    "www. 前缀",
+    "首标签全是数字",
+    "首标签含数字",
+    "首标签含连字符",
+    "首标签至少 24 字符"
+  ],
+  "previous": {
+    "best_per_group_lower_bound": 0,
+    "by_label_lower_bound": 0,
+    "groups": 122,
+    "in_b": null,
+    "outside_b": null,
+    "pairs": 5341
+  },
+  "workbook": "4a908f529f3eb73a08fbf313dc458d377fdf444495951a168e644fa063042ea2"
+}

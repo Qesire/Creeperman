@@ -1,0 +1,115 @@
+{
+  "role": "frontier",
+  "data_kind": "recorded",
+  "isolation": "separate_quota",
+  "state": "hub",
+  "directory_feed": {
+    "root": "directory-indexes",
+    "max_pending": 2,
+    "providers": {
+      "webby": "webby",
+      "dlibyear98": "dlib98",
+      "dlibyear00": "dlib98",
+      "impress": "impress",
+      "education": "education"
+    }
+  },
+  "frontier": {
+    "consumer_id": "pc",
+    "workers": {
+      "d": [
+        "discovery"
+      ],
+      "a": [
+        "html",
+        "text"
+      ]
+    },
+    "providers": {
+      "webby": {
+        "hosts": [
+          "www.webbyawards.com"
+        ],
+        "requests": 20,
+        "bytes": 67108864,
+        "window_seconds": 3600,
+        "interval_s": 2,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "dlib98": {
+        "hosts": [
+          "www.dlib.org"
+        ],
+        "requests": 20,
+        "bytes": 67108864,
+        "window_seconds": 3600,
+        "interval_s": 2,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "impress": {
+        "hosts": [
+          "internet.watch.impress.co.jp"
+        ],
+        "requests": 20,
+        "bytes": 67108864,
+        "window_seconds": 3600,
+        "interval_s": 2,
+        "adaptive": {
+          "initial_s": 5
+        }
+      },
+      "education": {
+        "hosts": [
+          "www.educationworld.com"
+        ],
+        "requests": 20,
+        "bytes": 67108864,
+        "window_seconds": 3600,
+        "interval_s": 2,
+        "adaptive": {
+          "initial_s": 5
+        }
+      }
+    },
+    "discovery": {
+      "node": "d",
+      "low": 2,
+      "high": 6,
+      "online_s": 180,
+      "providers": {
+        "webby": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "dlib98": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "impress": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        },
+        "education": {
+          "requests_max": 2,
+          "bytes_max": 3145728
+        }
+      }
+    },
+    "publisher": {
+      "reserve_bytes": 0,
+      "claimants": [
+        "a"
+      ],
+      "parallel": [
+        "webby",
+        "dlib98",
+        "impress",
+        "education"
+      ]
+    }
+  }
+}
