@@ -31,11 +31,11 @@ def arrivals(ready, duration, interval, width, live, hold, lead):
 def _timings(db, now, horizon, providers, initial):
     # Use one common observation clock. Do not add cold per-site rate spikes.
     rows = [r for r in db.execute("""
-        SELECT t.provider,a.issued,coalesce(n.at,a.reported),a.requests,a.bytes
+        SELECT t.provider,a.issued,coalesce(n.at,a.reported),a.outcome
         FROM (SELECT attempt_id,task_id,issued,reported,requests,bytes,outcome,late,unknown
               FROM attempts ORDER BY rowid DESC LIMIT 512) a
         JOIN tasks t USING(task_id) LEFT JOIN network_finished n USING(attempt_id)
-        WHERE a.issued>=? AND a.reported<=? AND a.outcome='complete' AND a.late=0
+        WHERE a.issued>=? AND a.reported<=? AND a.outcome IN ('complete','blocked') AND a.late=0
           AND a.requests>0 AND NOT coalesce(a.unknown,0)
           AND coalesce(n.at,a.reported) BETWEEN a.issued AND a.reported""",
         (now-horizon, now)) if r[0] in providers]
@@ -44,10 +44,14 @@ def _timings(db, now, horizon, providers, initial):
         AND issued>=? AND reported BETWEEN issued AND ? AND reported<expires
         AND reason='directory_index_received' ORDER BY issued DESC LIMIT 512""",
         (now-horizon, now)) if r[0] in providers]
-    rate = len(rows)/max(1., now-min(r[1] for r in rows)) if rows else 0.
+    # A terminal 404 consumes one queued original too. Retried grants return
+    # to the same queue and must not inflate new demand during throttling.
+    span = max(1., now-min(r[1] for r in rows)) if rows else 1.
+    rate = len(rows)/span
+    success = sum(r[3] == "complete" for r in rows)/span
     download = stock._p90([r[2]-r[1] for r in rows]) or initial
     index = stock._p90([r[1] for r in recent]) or initial
-    return rate, index, download
+    return rate, success, index, download
 
 
 def _eligible(hub, db, now, index):
@@ -98,7 +102,7 @@ def _supply(hub, db, now, index, limit, nodes, rooms, lead, download):
 
 def select(owner):
     """Activate whole provider groups, never a second budget for the same host."""
-    from .directory_feed import index_requests, original_requests, _family, issue_catalogs
+    from .directory_feed import index_requests, original_requests, _family, index_hops
 
     hub = next(iter(owner.indexes.values())).control
     groups = {}
@@ -113,8 +117,12 @@ def select(owner):
         active = set(groups).difference(owner.standby)
         initial = max((2*hub.providers[k].get("adaptive", {}).get("initial_s", 0)
                        for k in groups), default=0) or .5
-        rate, lookup, download = _timings(db, now, hub.discovery["online_s"], active, initial)
-        lead = lookup + download + .5
+        rate, success, lookup, download = _timings(db, now, hub.discovery["online_s"], active, initial)
+        # A cold annual catalog requires a second observed index before a
+        # single document can be issued. Independent suppliers can warm in parallel.
+        hops = max((min(index_hops(i.key) for i in groups[name])
+                    for name in owner.standby), default=1)
+        lead = hops * (lookup + .5) + download
         target = ceil(rate * lead)
         eligible = {k: _eligible(hub, db, now, v[0]) for k, v in groups.items()}
         capacity, warming = {}, set()
@@ -131,8 +139,11 @@ def select(owner):
         viable = sum(n > 0 for n in capacity.values())
         units = sum(capacity.values())
         missing = max(0, target - units)
+        # One service can vanish at any time. Start the next eligible search
+        # while the busiest origin still has credit to deliver its last wave.
+        loss = max(0, target - (units - max(capacity.values(), default=0)))
         typical = max(1, ceil(units / viable)) if viable else hub.discovery["low"]
-        need = max(2 - viable, ceil(missing / typical)) - len(warming)
+        need = max(0, max(2 - viable, ceil(loss / typical)) - len(warming))
         activate = []
         for name in owner.standby:
             if len(activate) >= need:
@@ -146,14 +157,17 @@ def select(owner):
             lookup_size = hub.discovery["providers"][name]["bytes_max"]
             if max(due, busy) > now or not any(
                     count >= index_requests(i.key) + original_requests(_family(i.key))
-                    + (2 if i.key in issue_catalogs.CATALOGS else 0)
-                    and size >= 4*MIB + lookup_size * (1 + int(i.key in issue_catalogs.CATALOGS))
+                    + 2 * (index_hops(i.key) - 1)
+                    and size >= 4*MIB + lookup_size * index_hops(i.key)
                     for i in groups[name]):
                 continue
             activate.append(name)
     for name in activate:
         owner.standby.remove(name)
-    return dict(activated=activate, standby=list(owner.standby), completions_s=round(rate, 5),
+    return dict(activated=activate, standby=list(owner.standby), completions_s=round(success, 5),
+                consumption_s=round(rate, 5), index_hops=hops, shortfall=missing,
+                after_largest_outage=loss, viable=viable,
+                independent_needed=max(0, need - len(activate)),
                 index_p90_s=round(lookup, 3), download_p90_s=round(download, 3),
                 lead_s=round(lead, 3), demand=target, covered=units, cover_by_provider=capacity,
                 warming=sorted(warming))

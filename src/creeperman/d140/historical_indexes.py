@@ -13,6 +13,7 @@ from . import arsvi_directory as arsvi, birzeit_directory as birzeit
 from . import period_archive, weekly_archive
 from .common import require
 from .issue_catalogs import DLIB, ISSUES, MONTHS, PAGES, WEBBY, original_pattern
+from .publisher_directories import _Page
 
 ROOTS = {
     "ariadne": period_archive.ROOT,
@@ -81,6 +82,35 @@ for key in SUBJECTS:
 
 DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
 
+# From September 2000 the contents page links the column through its
+# opening subsection. Older Pointers links remain valid on every issue.
+_DLIB_IN_PRINT = {key: PAGES[key].replace("contents.html", "clips.html")
+                  for key, (family, number, _) in ISSUES.items()
+                  if family == "dlib01" or family == "dlib00" and number >= 9}
+
+
+def dlib_link(page_key, href, label):
+    """Bind an observed contents link to its own month and subsection."""
+    clips = f"{ISSUES[page_key][1]:02d}clips.html"
+    if href == clips+"#pointers":
+        return " ".join(label.split()).casefold() == "pointers in this column"
+    return page_key in _DLIB_IN_PRINT and href == clips and label.strip() == "In Print"
+
+
+def _dlib_issue(key, text):
+    family, _, month = ISSUES[key]
+    if f"<title>D-Lib Magazine ({month} {DLIB[family]})</title>".casefold() in text.casefold():
+        return True
+    if key != "dlib0107":
+        return False
+    # This contents page abbreviates the joint issue in its title. Its
+    # visible masthead still names July/August. This exception never applies
+    # to a Clips original, an August URL or another year's contents.
+    page = _Page(text.encode())
+    banners = [t for t in page.find("img") if t.attrs.get("alt") == "D-Lib Magazine"]
+    return (page.title() == "D-Lib Magazine (July 2001)" and len(banners) == 1
+            and banners[0].attrs.get("src") == "images/banner_jul-aug01.gif")
+
 
 def route(key, url):
     if key not in ROUTES:
@@ -113,9 +143,7 @@ def check_index(key, text):
         require(f'<option value="{ROOTS[key]}" selected>{WEBBY[key][0]}</option>' in text,
                 "wrong Webby press archive")
     if key in ISSUES:
-        family, _, month = ISSUES[key]
-        require(f"<title>D-Lib Magazine ({month} {DLIB[family]})</title>".casefold() in text.casefold(),
-                "wrong D-Lib issue")
+        require(_dlib_issue(key, text), "wrong D-Lib issue")
     if key == "tldp":
         require(re.search(r"v5\.38,\s+7 March 1999\b", text), "wrong HOWTO edition")
     if key == "ncsa":
@@ -157,7 +185,7 @@ def years(key, url, label, before, section):
         year, _, expected = WEBBY[key]
         return (year,) if label == expected else ()
     if key in DLIB:
-        if key == "dlib01" and label == "In Print":
+        if url in _DLIB_IN_PRINT.values() and label == "In Print":
             return (DLIB[key],)
         return (DLIB[key],) if label.casefold() == "pointers in this column" else ()
     if key == "ncsa":

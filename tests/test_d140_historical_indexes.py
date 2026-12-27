@@ -202,6 +202,57 @@ def test_pointers_only_remove_exact_section_fragment():
         feed.candidates("dlib0002", page)
 
 
+@pytest.mark.parametrize("key", ["dlib0009", "dlib0010", "dlib0011", "dlib0012", "dlib01"])
+def test_dlib_transition_keeps_exact_issue_and_section(key):
+    family, number, month = hi.ISSUES[key]
+    year = hi.DLIB[family]
+    clips = f"{number:02d}clips.html"
+    header = f"<title>D-Lib Magazine ({month} {year})</title>"
+    link = f'<a href="{clips}">In Print</a>'
+    body = (header+link+f'<a href="{clips}#points">Point to Point</a>').encode()
+    row, = feed.candidates(key, body)
+    assert row["url"] == feed.INDEXES[key].replace("contents.html", "clips.html")
+    assert row["href"] == clips and row["title"] == "In Print" and row["years"] == [year]
+    assert row["index_sha256"] == hashlib.sha256(body).hexdigest()
+    assert material_routes.identify(dict(url=row["url"]))[0] == "review_required"
+    for bad in (link.replace(clips, "02clips.html"), link.replace(clips, clips+"#pointers"),
+                link.replace(clips, clips+"?x"), link.replace("In Print", "Pointers in this Column"),
+                link.replace("In Print", "Point to Point"), link.replace("In Print", "In Print (PDF)")):
+        assert not feed.candidates(key, (header+bad).encode())
+    with pytest.raises(ValueError, match="wrong D-Lib issue"):
+        feed.candidates(key, body.replace(month.encode(), b"February"))
+
+
+def test_dlib_earlier_reports_keep_their_pointers_route_only():
+    for key in ("dlib98", "dlib0002", "dlib0007", "dlib9912"):
+        family, number, month = hi.ISSUES[key]
+        header = f"<title>D-Lib Magazine ({month} {hi.DLIB[family]})</title>"
+        clips = f"{number:02d}clips.html"
+        url = feed.INDEXES[key].replace("contents.html", "clips.html")
+        assert not feed.candidates(key, (header+f'<a href="{clips}">In Print</a>').encode())
+        assert not hi.years(family, url, "In Print", "", None)
+        old = header+f'<a href="{clips}#pointers">Pointers in this Column</a>'
+        row, = feed.candidates(key, old.encode())
+        assert row["url"] == url and row["href"] == clips+"#pointers"
+
+
+def test_dlib_abbreviated_joint_title_requires_2001_combined_banner():
+    header = '<title>D-Lib Magazine (July 2001)</title>'
+    banner = '<img src="images/banner_jul-aug01.gif" alt="D-Lib Magazine">'
+    link = '<a href="07clips.html">In Print</a>'
+    page = header+banner+link
+    row, = feed.candidates("dlib0107", page.encode())
+    assert row["url"].endswith("/july01/07clips.html") and row["years"] == [2001]
+    assert not feed.candidates("dlib0107", page.replace("07clips", "08clips").encode())
+    for bad in (page.replace("July", "August"), page.replace("jul-aug01", "jul-aug00"),
+                page.replace(banner, ""), page.replace(banner, banner+banner),
+                page.replace(banner, f"<!--{banner}-->"), page.replace("<img", "<img hidden")):
+        with pytest.raises(ValueError, match="wrong D-Lib issue"):
+            feed.candidates("dlib0107", bad.encode())
+    with pytest.raises(ValueError, match="wrong D-Lib issue"):
+        feed.candidates("dlib0007", page.replace("2001", "2000").encode())
+
+
 def _online(root, key, ceiling=3):
     from urllib.parse import urlsplit
 

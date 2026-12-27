@@ -4,6 +4,7 @@
   "isolation": "separate_quota",
   "state": "hub",
   "directory_feed": {
+    "expand_registered": true,
     "root": "directory-indexes",
     "providers": {
       "webby": "webby",

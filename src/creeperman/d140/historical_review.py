@@ -10,7 +10,7 @@ import hashlib
 
 from .. import source_review
 from . import historical_indexes as indexes, labour_directory, ncsa_directory, oxford_directory
-from . import adminet_directory, arsvi_directory, birzeit_directory, education_catalog
+from . import adminet_directory, arsvi_directory, birzeit_directory, edu_sites, education_catalog, watch_periods, watch_review
 from . import botany_directory, dlib_directory, issue_catalogs, scout_subjects, webby_directory, webwatch_directory
 from .common import require
 
@@ -18,6 +18,8 @@ PARSERS = {
     "adminet": adminet_directory,
     "arsvi": arsvi_directory,
     "education": education_catalog,
+    "watchday": watch_review,
+    "edusites": edu_sites,
     "birzeit": birzeit_directory,
     "botany": botany_directory,
     **{k: webby_directory for k in indexes.WEBBY},
@@ -31,6 +33,8 @@ PARSERS = {
 ROUTES = {
     adminet_directory.RECIPE: ("A5", "review", "adminet-dated-list-and-named-site"),
     arsvi_directory.RECIPE: ("A5", "review", "arsvi-volume-registration-and-address"),
+    edu_sites.RECIPE: ("A5", "review", "dated-great-sites-article-and-printed-url"),
+    watch_review.RECIPE: ("A5", "review", "watch-day-masthead-and-featured-address"),
     education_catalog.RECIPE: ("A5", "review", "monthly-editorial-site-review"),
     birzeit_directory.RECIPE: ("A5", "review", "birzeit-category-and-entry-date"),
     botany_directory.RECIPE: ("A5", "review", "daily-botanical-selection-and-issue"),
@@ -53,8 +57,22 @@ def identify(url):
         parser = webby_directory if url.startswith(issue_catalogs.PRESS) else dlib_directory
         return "metadata_only", (parser.RECIPE,)
     for key, parser in PARSERS.items():
+        if key == "edusites":
+            if url in edu_sites.PAGES.values() or url in edu_sites.CATALOGS.values():
+                return "metadata_only", (parser.RECIPE,)
+            if parser.issue(url):
+                return "review_required", (parser.RECIPE,)
+            continue
+        if key == "watchday":
+            if url == watch_periods.CATALOGS["watchreviews"] or any(
+                    url == page and watch_periods.family(k) == key for k, page in watch_periods.PAGES.items()):
+                return "metadata_only", (parser.RECIPE,)
+            if parser.issue(url):
+                return "review_required", (parser.RECIPE,)
+            continue
         if key == "education":
-            if url in education_catalog.INDEXES.values() or url == education_catalog.LEGACY:
+            if (url in education_catalog.INDEXES.values() or url == education_catalog.LEGACY
+                    or url in education_catalog.CATALOGS.values() or url in education_catalog.PAGES.values()):
                 return "metadata_only", (parser.RECIPE,)
             if education_catalog.issue(url):
                 return "review_required", (parser.RECIPE,)
@@ -75,7 +93,7 @@ def proposals(task, body, records):
     key, url = task["origin_family"], task["source_url"]
     require(key in PARSERS and task["contract"] == f"directory-{key}-v1"
             and task["format"] == "html" and
-            (education_catalog.issue(url) if key == "education" else indexes.route(key, url)),
+            (PARSERS[key].issue(url) if key in ("education", "watchday", "edusites") else indexes.route(key, url)),
             "wrong directory scope")
     require(isinstance(body, bytes) and task["input"] == {
         "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}, "unbound original")

@@ -29,6 +29,13 @@ class Stop(Exception):
         super().__init__(reason)
 
 
+class PeerBackoff(Stop):
+    """A preflight guard stopped an unsent GET. Never forward a second charge."""
+    def __init__(self, reason, remaining):
+        super().__init__(reason)
+        self.remaining = remaining
+
+
 @lru_cache(maxsize=1)
 def _trust():
     # Share immutable trust roots only. Connections are pinned and checked
@@ -133,11 +140,17 @@ def _takes_deadline(opener):
 class Acquisition:
     """No request RPC. Pre-debit the durable journal before touching the socket."""
     def __init__(self, lease, cost, persist, *, agent, timeout, opener=open_source,
-                 clock=time.time, sleep=time.sleep, progress=None, observation_clock=None):
+                 clock=time.time, sleep=time.sleep, progress=None, observation_clock=None,
+                 controller=None, local_cooldown=None):
         self.grant, self.cost, self.persist = lease["grant"], cost, persist
         self.lease = lease
         from . import request_clock
         self.group_clock = request_clock.shared(self.grant)
+        worker = getattr(progress, "worker", None)
+        if controller is None:
+            controller = getattr(worker, "frontier", None)
+        self.peers = request_clock.peer_guard(self.grant, controller)
+        self.local_cooldown = local_cooldown if self.peers else None
         self.start_clock = None
         self.memo = getattr(progress, "http_memory", None)
         self.observation_clock = observation_clock or getattr(progress, "observation_clock", clock)
@@ -186,6 +199,24 @@ class Acquisition:
                 self.cost["retry_after_s"] = max(30, (ready or 0) - now)
                 raise Stop("robots_time_window")
 
+    def _before_send(self):
+        # A local controller can expose newer ledger state without an RPC.
+        # Check lease expiry again after that read, including on TLS setup.
+        remaining = self.local_cooldown() if self.local_cooldown else 0
+        refusal = self.peers.refusal() if self.peers else None
+        self._deadline()
+        if remaining is None or remaining > 0 or refusal:
+            # A prior successful robots response is still billable, but
+            # is not a successful transfer nor a second pressure signal.
+            if self.pace:
+                self.pace.sample["complete"] = False
+            if refusal:
+                origin, wait = refusal
+                raise PeerBackoff("peer_backoff_" + origin, max(remaining or 0, wait))
+            if remaining is None:
+                raise PeerBackoff("provider_clock_unavailable", 0)
+            raise PeerBackoff("cooldown", remaining)
+
     def _allowed(self, url):
         p = urlsplit(url)
         path = unquote(p.path)
@@ -213,13 +244,15 @@ class Acquisition:
         if (self.clock() + wait >= self.grant["expires_at"] or time.monotonic() + wait >= self.deadline):
             raise Stop("grant_expired")
         if wait:
+            if self.peers:
+                self._before_send()
             self.sleep(wait)
         if self.group_clock:
             def slack():
                 return min(self.grant["expires_at"]-self.clock(), self.deadline-time.monotonic())
             if not self.group_clock.take(self.interval, slack, self.sleep):
                 raise Stop("grant_expired")
-        self._deadline()
+        self._before_send()
 
     def _feedback(self, url, status, headers):
         # Absolute Retry-After dates must not lose time spent in a claim.
@@ -253,6 +286,8 @@ class Acquisition:
             if self.pace and status not in (401, 403) and delay is not None:
                 fallback = self.interval
             self.cost["retry_after_s"] = max(delay or 0, fallback)
+            if self.peers:
+                self.peers.refuse(self.grant["attempt_id"], self.cost["retry_after_s"])
             if self.group_clock:
                 self.group_clock.observe(retry=self.cost["retry_after_s"])
             raise Stop(f"service_backoff_{status}")
@@ -330,9 +365,8 @@ class Acquisition:
         try:
             if self.start_clock is not None:
                 self.start_clock.before_open(self)
-            self._deadline()
             self.previous = self.clock()
-            options = {"check_deadline": self._deadline} if _takes_deadline(self.opener) else {}
+            options = {"check_deadline": self._before_send} if _takes_deadline(self.opener) else {}
             if self._session is not None:
                 options["_session"] = self._session
             if validators:
@@ -341,6 +375,7 @@ class Acquisition:
                 start, end, size = byte_range
                 require(exact and not passthrough and end - start == maximum, "unbound range")
                 options.setdefault("headers", {})["Range"] = f"bytes={start}-{end-1}"
+            self._before_send()
             before_headers = time.perf_counter_ns()
             with self.opener(url, self.agent, self.timeout, **options) as response:
                 header_ns = time.perf_counter_ns() - before_headers
@@ -432,7 +467,7 @@ class Acquisition:
                     self.cost["interval_s"] = self.interval = self.pace.interval()
                 return code, headers
         except Stop as exc:
-            if exc.reason in ("grant_expired", "robots_time_window", "publisher_paused"):
+            if isinstance(exc, PeerBackoff) or exc.reason in ("grant_expired", "robots_time_window", "publisher_paused"):
                 # Deadline checks only run before this physical HTTP request.
                 self.cost["requests"] -= 1
             self.cost["unknown"] = False

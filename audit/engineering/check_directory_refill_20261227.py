@@ -84,7 +84,7 @@ class Recorded:
             yield f
 
 
-def execute(base, capture, *, limit=2, feed_pause=None, summarize=None):
+def execute(base, capture, *, limit=2, feed_pause=None, summarize=None, include_collections=True):
     keys = list(dict.fromkeys(capture.routes.values()))
     policies = {k:dict(interval_s=2, adaptive=dict(initial_s=5), window_seconds=3600, requests=capture.requests,
                        bytes=64*MIB, hosts=[urlsplit(df.INDEXES[k]).hostname]) for k in keys}
@@ -98,7 +98,8 @@ def execute(base, capture, *, limit=2, feed_pause=None, summarize=None):
     intake = direct.Intake(hub, base/"spool", nodes=["a"], reserve=0)
     inbox = Inbox(base/"pc", "pc", "recorded", disk_reserve=0, backlog_bytes=512*MIB)
     feed = df.Feed(hub, base/"index", providers=capture.routes, max_pending=limit, acquire=capture.acquire,
-                   opener=capture.get, exclude=capture.exclude, agent="Creeperman-D140/1.0")
+                   opener=capture.get, exclude=capture.exclude, agent="Creeperman-D140/1.0",
+                   include_collections=include_collections)
     with ExitStack() as stack:
         cert, key = certificate(base)
         tokens = {n:secrets.token_urlsafe(40) for n in ("a","pc","d")}

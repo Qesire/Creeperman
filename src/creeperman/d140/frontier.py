@@ -133,6 +133,44 @@ class ProviderBudget:
         return window, grant
 
 
+def _peer_resume(db, attempt, provider, body, now, discovery):
+    """Reuse a *reported* sibling refusal only for an interrupted parallel GET.
+
+    This changes the task retry timer only. Reconcile every reservation and
+    any actual robots/redirect traffic independently. Reports arriving before
+    the original refusal follow ordinary retry so they cannot spin on reissue.
+    """
+    cost = body["cost"]
+    if (body["batches"] or cost["unknown"] or "retry_after_s" in cost
+            or cost["requests"] >= attempt["requests_max"]
+            or cost.get("pace", {}).get("complete") is not False):
+        return None
+    if cost["requests"]:
+        if cost.get("last_status") not in (200, 206, 301, 302, 303, 307, 308, 404, 410):
+            return None
+    elif cost["bytes"] or "last_status" in cost:
+        return None
+    origin = body["reason"].removeprefix("peer_backoff_")
+    owner = discovery["node"] if discovery and provider in discovery["providers"] else None
+    row = db.execute("""SELECT a.reported,a.reason,a.details
+        FROM attempts a JOIN tasks t USING(task_id)
+        WHERE a.attempt_id=? AND a.node_id=? AND t.provider=? AND a.task_id<>?
+          AND a.reported>=? AND a.late=0 AND a.outcome='retry'
+        UNION ALL SELECT reported,reason,cost FROM discovery_attempts
+        WHERE attempt_id=? AND node_id=? AND provider=? AND lane='pages'
+          AND reported>=? AND reported<expires""",
+        (origin, attempt["node_id"], provider, attempt["task_id"], attempt["issued"],
+         origin, owner, provider, attempt["issued"])).fetchone()
+    if row and row[2]:
+        source = decode(row[2])
+        status = source.get("last_status")
+        resume = row[0] + source.get("retry_after_s", 0)
+        if (source.get("unknown") is False and source.get("requests", 0) > 0
+                and status and row[1] == f"service_backoff_{status}" and row[0] <= now < resume):
+            return resume
+    return None
+
+
 class Frontier(ProviderBudget):
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
@@ -471,6 +509,7 @@ class Frontier(ProviderBudget):
             probes[shape] = wire(versions).decode()
         requests = wire([body["request_id"] for body in bodies]).decode()
         poll_acks = any(body.get("stream") is None for body in bodies)
+        dedicated = bool(self.publisher and node in self.publisher["dedicated"])
         deadline = time.monotonic() + wait
         # Keep one reader and its statement cache, with no transaction or
         # cursor across sleeps. Check the version *before* probing so a
@@ -492,12 +531,12 @@ class Frontier(ProviderBudget):
                         if dispatch.candidates(db, now, node, capacity, scratch, volume, None,
                                 versions=versions, publisher=self.publisher, auxiliary=auxiliary, memory=memory):
                             return
-                        if db.execute("""SELECT 1 FROM tasks
-                            WHERE ((state='DEFERRED' AND not_before<=?) OR (state='LEASED' AND lease_until<=?))
-                            AND parser_version IN (SELECT value FROM json_each(?))
-                            AND (node IS NULL OR node=?) LIMIT 1""", (now, now, pins, node)).fetchone():
+                        # A deferred task can mature just before its provider's
+                        # final Retry-After. Keep the existing poll armed.
+                        if dispatch.refresh_due(db, now, node, pins, capacity, scratch, volume, memory,
+                                                auxiliary=auxiliary, dedicated=dedicated):
                             return
-                    due = dispatch.next_transition(db, now)
+                    due = dispatch.next_transition(db, now, through=now+wait)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return wait
@@ -693,9 +732,12 @@ class Frontier(ProviderBudget):
                     and capacity and soft and not acks):
                 # A successful local deletion confirmation skipped the long
                 # poll; let its next fresh request wait for work. Otherwise
-                # the idle cycle includes the completed wait and lasts at
-                # least one second. Older publishers still see a wake hint.
+                # keep a full idle cycle unless compatible work is about to
+                # open. This only schedules a fresh claim, never a GET.
                 delay = .1 if retired else max(.1, 1. - (_waited or 0))
+                if watch_origins and delay > .1:
+                    delay = dispatch.stream_delay(db, now, delay, node, capacity, scratch, volume, versions,
+                        dedicated=node in self.publisher["dedicated"], memory=memory, denied=denied, fallback=fallback)
                 result.update(queue_wait=True, retry_after_s=delay)
                 if self.publisher:
                     result["retry_reason"] = "provider_forecast"
@@ -915,6 +957,10 @@ class Frontier(ProviderBudget):
                     db.execute("INSERT INTO awaiting_review VALUES(?,?)", (task["task_id"], learning.arm(task)))
                 failures = min(8, row["failures"] + 1) if outcome == "retry" else 0
                 delay = max(wait, min(3600, 30 * 2**(failures - 1))) if failures else wait
+                if wave is not None and outcome == "retry" and reason.startswith("peer_backoff_"):
+                    resume = _peer_resume(db, attempt, task["provider"], body, now, self.discovery)
+                    if resume is not None:
+                        failures, delay = row["failures"], resume - now
                 db.execute("""UPDATE tasks SET state=?,cursor=?,reason=?,not_before=?,attempt_id=NULL,
                      lease_until=NULL,failures=?,ready_at=? WHERE task_id=?""",
                      (state, cursor, reason, now + delay, failures,

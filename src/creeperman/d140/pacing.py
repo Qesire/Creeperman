@@ -134,7 +134,11 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False, wave=
     _check_allowance(sample, cost["requests"])
     if "remaining" in sample:
         db.execute("""INSERT INTO provider_allowance VALUES(?,?,?,?)
-            ON CONFLICT(provider) DO UPDATE SET remaining=excluded.remaining, reset_at=excluded.reset_at,
+            ON CONFLICT(provider) DO UPDATE SET
+            remaining=CASE WHEN excluded.reset_at=provider_allowance.reset_at
+                           THEN min(provider_allowance.remaining,excluded.remaining)
+                           ELSE excluded.remaining END,
+            reset_at=excluded.reset_at,
             updated=excluded.updated WHERE provider_allowance.updated<=excluded.updated""",
             (provider, sample["remaining"], sample.get("reset_at"), now))
     count = integer(sample.get("count", 0), 0, cost["requests"])

@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 import re
 from urllib.parse import unquote, urlsplit
 
-from . import education_catalog, portfolio
+from . import education_catalog, portfolio, watch_periods
 from .common import fingerprint
 
 VERSION = "potential-v1"
@@ -185,9 +185,30 @@ def classify(task):
     if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
             r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", identity):
         return Leaf("R", provider, "software-index", "lsm", "text", "", year, _part(path))
-    if contract == "directory-impress-v1" and fmt == "html" and re.fullmatch(
-            r"https://internet\.watch\.impress\.co\.jp/www/article/(?:9[6-9]|(?:199[6-9]|200[01])/)"
-            r"\d{4}/[a-zA-Z0-9_-]+\.html?", identity):
+    if contract == "directory-naarchive-v1" and fmt == "html":
+        from . import na_archive
+        if edition := na_archive.issue(identity):
+            return Leaf("R", provider, "reference", "na-digest", "resources", "us", year, _part(edition))
+    if contract == "directory-watchcolumns-v1" and fmt == "html":
+        from . import watch_columns
+        if edition := watch_columns.issue(identity):
+            return Leaf("R", provider, "reference", "internet-watch", "columns", "jp", year, _part(edition.isoformat()))
+    if contract == "directory-uksearch-v1" and fmt == "html":
+        from . import uk_surveys
+        if edition := uk_surveys.issue(identity):
+            return Leaf("B3", provider, "archive-index", "ukoln-search-surveys", "survey", "uk", year, _part(edition))
+    if contract == "directory-edusites-v1" and fmt == "html":
+        from . import edu_sites
+        if article := edu_sites.issue(identity):
+            return Leaf("A5", provider, "directory", "education-world", "guides", "us", year, _part(article))
+    if contract == "directory-dlibfeature-v1" and fmt == "html":
+        from . import dlib_features
+        if edition := dlib_features.issue(identity):
+            return Leaf("R", provider, "reference", "dlib-collections", "feature", "us", year, _part(edition))
+    if contract == "directory-watchday-v1" and fmt == "html" and (day := watch_periods.daily_issue(identity)):
+        return Leaf("A5", provider, "directory", "internet-watch", "daily", "jp", year, _part(day.isoformat()))
+    if (contract == "directory-impress-v1" and fmt == "html" and watch_periods.issue(identity)
+            and not watch_periods.daily_issue(identity)):
         return Leaf("A5", provider, "directory", "internet-watch", "features", "jp", year, _part("kikaku"))
     if contract == "directory-education-v1" and fmt == "html" and (issue := education_catalog.issue(identity)):
         return Leaf("A5", provider, "directory", "education-world", "reviews", "us", year, _part(issue))

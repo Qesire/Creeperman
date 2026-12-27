@@ -135,3 +135,117 @@ def test_legacy_clock_and_unrecognized_headers():
         assert "remaining" not in cost["pace"]
     clock.allowance_header({"ratelimit-remaining":"2","ratelimit-reset":"50"}, 10)
     assert cost["pace"]["remaining"] == 2 and cost["pace"]["reset_at"] == 60
+
+
+def test_signed_catalog_chain_funds_every_lookup_and_original(tmp_path):
+    hub, _ = hot(tmp_path)
+    owner = feed.Feed(hub, tmp_path/"chain", acquire=True, providers={"edusites": "education"},
+                      standby=["education"])
+    assert feed.index_hops("edusites") == 3
+    assert feed.index_hops("edusitearchive") == feed.index_hops("edumonths") == 2
+    assert feed.index_hops("edu0698") == 1
+    # Six catalog and index requests plus a pair for the original.
+    hub.providers["education"]["requests"] = 7
+    assert not forecast.select(owner)["activated"]
+    hub.providers["education"]["requests"] = 8
+    result = forecast.select(owner)
+    assert result["activated"] == ["education"] and result["index_hops"] == 3
+    assert result["independent_needed"] == 1
+
+
+def test_terminal_cost_consumes_queue_retries_do_not(tmp_path):
+    hub, owner = hot(tmp_path)
+    now = hub.clock()
+    with database(hub.path, write=True) as db:
+        task, = db.execute("SELECT task_id FROM tasks WHERE provider='education' LIMIT 1").fetchone()
+        for j, outcome in enumerate(("blocked", "complete", "retry")):
+            db.execute("""INSERT INTO attempts(attempt_id,task_id,issued,reported,late,unknown,requests,bytes,outcome)
+                        VALUES(?,?,?,?,0,0,2,500,?)""", (f"sample{j}", task, now-5+j, now-4+j, outcome))
+    result = forecast.select(owner)
+    assert abs(
+        result["consumption_s"] - 2*result["completions_s"]) < .00002
+    assert result["shortfall"] == max(0, result["demand"]-result["covered"])
+
+
+def test_wide_window_does_not_consume_ready_buffer(tmp_path):
+    hub, owner = hot(tmp_path)
+    assert owner.limit == hub.discovery["max_pending"] > 2*hub.discovery["high"]
+    now = hub.clock()
+    with database(hub.path, write=True) as db:
+        template = feed.candidates("education", EDUCATION)[0]
+        for i in range(12):
+            item = dict(template, url=f"https://www.educationworld.com/awards/past/r0599-{i+10:02}.shtml")
+            task = hub.register(db, feed.prepare(hub, "education", "education", item))["task_id"]
+            db.execute("UPDATE tasks SET state='LEASED',lease_until=? WHERE task_id=?", (now+60, task))
+        db.execute("UPDATE tasks SET state='PRODUCED' WHERE provider='education' AND state='READY'")
+    count, reason = owner._demand(owner.indexes["education"])
+    assert count > 0 and reason == "needed" and owner.inventory["education"]["occupied"] == 12
+
+
+def test_witnessed_navigation_shared_clock_and_native_registration(tmp_path, monkeypatch):
+    from test_d140_watch_periods import DAILY
+    from creeperman.d140 import historical_review, source_tree, watch_review
+    hub, _ = hot(tmp_path)
+    owner = feed.Feed(hub, tmp_path/"catalog", providers={"watchreviews": "impress"})
+    catalog = """<title>今日の注目サイト バックナンバー</title>
+        <a href="0101_12.htm">'01 1月～12月のバックナンバー</a>"""
+    pages = {"watchreviews": catalog.encode(), "watchreview2001": DAILY.encode()}
+    monkeypatch.setattr(feed.Index, "read", lambda self, acquire: pages[self.key])
+    with ThreadPoolExecutor(1) as pool:
+        result = owner.once(pool)
+        assert result["created"] == {"watchreviews": 0, "watchreview2001": 1}
+    with database(hub.path) as db:
+        task = json.loads(db.execute("SELECT description FROM tasks WHERE provider='impress'").fetchone()[0])
+        assert task["origin_family"] == "watchday"
+        assert source_tree.classify(task).series == "internet-watch"
+        assert historical_review.identify(task["source_url"]) == ("review_required", (watch_review.RECIPE,))
+    for key in ("watchreview2001", "watchpick", "edu0698", "edusiteall", "edusitearchive"):
+        with pytest.raises(ValueError, match="registered directory roots"):
+            feed.Feed(hub, tmp_path/"invalid", providers={key: "impress"})
+
+
+def test_expansion_reuses_registered_budgets_after_standby_runs_out(tmp_path):
+    hub, _ = hot(tmp_path)
+    service = feed.Feed(hub, tmp_path/"expanded", providers={"education": "education"}, acquire=True,
+                        expand_registered=True)
+    assert set(service.indexes) == set(feed.registered_roots(hub))
+    assert set(service.standby) == hub.discovery["providers"].keys() - {"education"}
+    assert "edumonths" in service.indexes and "edusites" in service.indexes
+    assert "watchday" not in service.standby and "edusites" not in service.standby
+    assert "watchpick" not in service.indexes and "watchdaily" not in service.indexes
+    assert "na1996" not in service.indexes and "botany" not in service.indexes
+    assert {service.indexes[k].provider for k in ("watchnews", "watchreviews", "watchspecial")} == {"impress"}
+    service.standby.clear()
+    with database(hub.path, write=True) as db:
+        db.execute("UPDATE tasks SET state='PRODUCED'")
+    service.problems = dict.fromkeys(service.indexes, "exhausted")
+    with ThreadPoolExecutor(1) as pool:
+        last = service.tick(pool)["forecast"]
+    assert last["viable"] == 0 and last["independent_needed"] == 2 and not last["activated"]
+
+
+def test_last_healthy_origin_wakes_independent_reserve_before_empty(tmp_path):
+    hub, owner = hot(tmp_path)
+    now = hub.clock()
+    with database(hub.path, write=True) as db:
+        task, = db.execute("SELECT task_id FROM tasks LIMIT 1").fetchone()
+        db.execute("""INSERT INTO attempts(attempt_id,task_id,issued,reported,late,unknown,requests,bytes,outcome)
+                     VALUES('test',?,?,?,0,0,2,500,'complete')""", (task, now-10, now-8))
+        db.execute("""INSERT INTO discovery_attempts(attempt_id,provider,lane,issued,reported,expires,reason)
+                     VALUES('index','education','pages',?,?,?,'directory_index_received')""",
+                   (now-19, now-6, now+60))
+    result = forecast.select(owner)
+    assert result["covered"] >= result["demand"] == 2
+    assert result["shortfall"] == 0 and result["after_largest_outage"] == 1
+    assert result["activated"] == ["lwn"]
+
+
+def test_delayed_balance_does_not_refill_same_remote_window(tmp_path):
+    hub, _ = hot(tmp_path)
+    now = hub.clock()
+    with database(hub.path, write=True) as db:
+        for j, (left, end, expected) in enumerate(((5, 60, 5), (1, 60, 1), (4, 60, 1), (9, 120, 9))):
+            cost = dict(requests=1, bytes=0, unknown=False, last_status=200,
+                        pace={"remaining": left, "reset_at": now+end})
+            pacing.apply(db, "education", "receipt", cost, now+j)
+            assert forecast.room(hub, db, now+j, "education")[0] == expected

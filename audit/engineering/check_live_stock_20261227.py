@@ -74,7 +74,7 @@ def config_replay(bodies, children):
         finally:
             worker.close()
         opts = dict(node.values["directory_feed"])
-        owner = feed.Feed(hub, base/opts.pop("root"), **opts)
+        owner = feed.Feed(hub, base/opts.pop("root"), include_collections=False, **opts)
         roots = set(opts["providers"])
         require(len(roots) == 25 and len(hub.providers) == 17 and set(bodies) <= roots | children,
                 "incomplete configuration")
@@ -105,7 +105,8 @@ def search(root, run):
             require(key in children, "monthly page not found in preceding catalog")
         body = bodies[key] = checked_body(root/"indexes"/(obj["sha"]+".body"), obj)
         pages = set()
-        rows = list(feed.candidates(key, body, next_pages=pages))
+        # Keep the signed issue inventory at its original Pointers-only scope.
+        rows = list(feed.candidates(key, body, next_pages=pages, include_collections=False))
         children.update(pages)
         indexes[key] = dict(candidates=len(rows), next_pages=len(pages))
         for row in rows:

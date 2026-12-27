@@ -31,13 +31,14 @@ _PROVIDER = """
         AND t.bytes_max<=coalesce(json_extract(p.policy,'$.bytes'),9223372036854775807)-p.bytes))))
 """
 _MISSING = "EXISTS(SELECT 1 FROM missing_inputs m WHERE m.task_id=t.task_id AND m.node_id=:node)"
-_ELIGIBLE = f"""
-    t.state='READY' AND t.not_before<=:now AND t.parser_version IN (SELECT value FROM json_each(:versions))
+_FITS = f"""
+    t.parser_version IN (SELECT value FROM json_each(:versions))
     AND (t.node IS NULL OR t.node=:node) AND t.output_max<=:capacity AND NOT {_MISSING}
     AND coalesce(w.bytes,:fallback)<=:memory AND t.provider NOT IN (SELECT value FROM json_each(:denied))
     AND ((h.owner=:node AND t.output_max<=:volume) OR (h.owner IS NULL AND t.scratch<=:scratch
          AND t.output_max<=:volume-t.scratch AND {_PROVIDER}))
 """
+_ELIGIBLE = "t.state='READY' AND t.not_before<=:now AND " + _FITS
 _ORDER = "ORDER BY t.priority DESC,t.not_before,t.enqueued,t.rowid"
 # D112 editions and generic Catalog files both carry source-execution-v1.
 # Give the existing edition lane its own fair turn without changing any task IDs.
@@ -57,22 +58,41 @@ def refresh(db, now):
     hold(db)
 
 
-def next_transition(db, now):
+def refresh_due(db, now, node, pins, capacity, scratch, volume, memory, *, auxiliary, dedicated):
+    """Would the writer's refresh expose work for this particular long poll?"""
+    return db.execute(f"""SELECT 1 FROM tasks t {_JOINS}
+        WHERE ((t.state='DEFERRED' AND t.not_before<=:now)
+               OR (t.state='LEASED' AND t.lease_until<=:now))
+          AND (NOT :auxiliary OR h.owner IS NULL) AND (NOT :dedicated OR t.node=:node)
+          AND {_FITS} LIMIT 1""",
+        dict(now=now, node=node, versions=pins, capacity=capacity, scratch=scratch, volume=volume,
+             memory=memory, auxiliary=auxiliary, dedicated=dedicated, denied="[]", fallback=0)).fetchone()
+
+
+def next_transition(db, now, *, through=float("inf")):
     """Earliest change in claim eligibility that needs no database commit.
 
     Both READY.not_before and DEFERRED.not_before are real deadlines.
     Provider windows, origin pacing and temporary custody can also change
     without an enqueue. An early recheck never confers a grant.
     """
+    # A wave of refusals sets a different retry time per task. Until the
+    # provider opens, only a reusable local input can bypass that clock.
+    # Bound the filtered range to this poll, not the whole deferred backlog.
     return db.execute("""SELECT min(due_at) FROM (
         SELECT min(not_before) due_at FROM tasks WHERE state='READY' AND not_before>:now
-        UNION ALL SELECT min(not_before) FROM tasks WHERE state='DEFERRED' AND not_before>:now
+        UNION ALL SELECT min(t.not_before) FROM tasks t INDEXED BY due
+            WHERE t.state='DEFERRED' AND t.not_before>:now AND t.not_before<=:through
+              AND (t.requests_max=0 OR EXISTS (SELECT 1 FROM providers p WHERE p.provider=t.provider
+                   AND max(p.busy_until,p.next_epoch)<=t.not_before)
+                   OR EXISTS (SELECT 1 FROM network_inputs i JOIN held_inputs h ON h.original=i.original
+                      WHERE i.task_id=t.task_id AND h.until>t.not_before))
         UNION ALL SELECT min(lease_until) FROM tasks WHERE state='LEASED' AND lease_until>:now
         UNION ALL SELECT min(until) FROM held_inputs WHERE until>:now
         UNION ALL SELECT min(max(busy_until,next_epoch)) FROM providers WHERE max(busy_until,next_epoch)>:now
         UNION ALL SELECT min((window+1)*json_extract(policy,'$.window_seconds')) FROM providers
                     WHERE (window+1)*json_extract(policy,'$.window_seconds')>:now
-        )""", {"now": now}).fetchone()[0]
+        )""", {"now": now, "through": through}).fetchone()[0]
 
 
 def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versions=None, publisher=None, auxiliary=False,
@@ -139,6 +159,25 @@ def _opening(db, params, dedicated, checked):
     if checked is not None:
         checked[key] = match
     return match
+
+
+def stream_delay(db, now, delay, node, capacity, scratch, volume, versions, *, dedicated,
+                 memory, denied, fallback):
+    """Short polls should not sleep through a known, compatible service opening."""
+    params = dict(node=node, versions=wire(versions).decode(), capacity=capacity, scratch=scratch,
+                  volume=volume, memory=memory, denied=wire(denied).decode(), fallback=fallback,
+                  dedicated=dedicated, after=now)
+    for provider, due in db.execute("""SELECT provider,max(next_epoch,busy_until) FROM providers
+            WHERE max(next_epoch,busy_until)>? AND max(next_epoch,busy_until)<? ORDER BY 2""",
+            (now, now+delay)):
+        params.update(provider=provider, now=due)
+        if _opening(db, params, dedicated, None) or db.execute(f"""
+                SELECT 1 FROM tasks t INDEXED BY due {_JOINS}
+                WHERE t.state='DEFERRED' AND t.not_before>:after AND t.not_before<=:now
+                  AND t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL
+                  AND (NOT :dedicated OR t.node=:node) AND {_FITS} LIMIT 1""", params).fetchone():
+            return max(.1, due-now)
+    return delay
 
 
 def wake_hint(db, now, node, capacity, scratch, volume, versions, idle, *, publisher=None, **fit):

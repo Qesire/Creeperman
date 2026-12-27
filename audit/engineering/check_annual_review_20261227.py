@@ -80,7 +80,8 @@ def indexes(root, run):
         require(key not in bodies and obj["status"] == 200 and fingerprint(obj["url"]) == grant["url_sha256"]
                 and (obj["sha"], obj["size"]) == (grant["sha256"], grant["bytes"]), "wrong snapshot")
         body = bodies[key] = checked_body(root/"indexes"/(obj["sha"]+".body"), obj)
-        for row in feed.candidates(key, body, next_pages=children):
+        # This trace predates the separate D-Lib collection profiles.
+        for row in feed.candidates(key, body, next_pages=children, include_collections=False):
             require(row["index"] == obj["url"] and row["index_sha256"] == obj["sha"]
                     and row["url"] not in originals, "foreign or duplicate issue")
             originals[row["url"]] = (feed._family(key), obj["service"])
@@ -107,7 +108,7 @@ def offline_feed(bodies, children):
         finally:
             worker.close()
         opts = dict(node.values["directory_feed"])
-        owner = feed.Feed(hub, root/opts.pop("root"), **opts)
+        owner = feed.Feed(hub, root/opts.pop("root"), include_collections=False, **opts)
         with patch.object(feed.Index, "read", lambda idx, acquire: bodies.get(idx.key)), ThreadPoolExecutor(2) as pool:
             result = owner.once(pool)
             require(set(owner.indexes) == set(opts["providers"]) | children and not owner.problems

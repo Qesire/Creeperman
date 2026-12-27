@@ -74,7 +74,7 @@ def main():
     if args.extend:
         capture.extend(args.extend, args.per_extra or 4)
     with TemporaryDirectory() as tmp, patch.object(feed.Index, "read", lambda idx, acquire: capture.bodies.get(idx.key)):
-        data = execute(Path(tmp), capture)
+        data = execute(Path(tmp), capture, include_collections=False)
     if args.extend:
         data["previous_trace"] = PREVIOUS_TRACE
     print(json.dumps(dict(data, held=args.held, trace=TRACE, discovery="verified_snapshot_replay"),

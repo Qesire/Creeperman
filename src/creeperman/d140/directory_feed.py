@@ -1,6 +1,6 @@
 """Independent, witnessed directory indexes feeding native D140 downloads.
 
-Each service has one immutable index receipt in this campaign. The index
+Each index has one immutable receipt in this campaign. The index
 only selects a potential original; it cannot confer a website year.
 """
 from __future__ import annotations
@@ -17,8 +17,9 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
-from . import education_catalog, historical_indexes as historical, issue_catalogs
-from .acquire import Acquisition, Stop, open_source
+from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
+from . import na_archive, uk_surveys, watch_columns, watch_periods
+from .acquire import Acquisition, PeerBackoff, Stop, open_source
 from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
 from .lsm_directory import ARCHIVE
@@ -32,7 +33,28 @@ INDEXES = {
     "lsm": ARCHIVE,
     "impress": "https://internet.watch.impress.co.jp/www/backno/kikaku.htm",
     "education": education_catalog.LEGACY,
+    "watchspecial": watch_periods.SPECIAL,
+    "uksearch": uk_surveys.ROOT,
+    **watch_periods.CATALOGS,
+    **watch_periods.PAGES,
+    **education_catalog.CATALOGS,
+    **education_catalog.PAGES,
+    **edu_sites.CATALOGS,
+    **edu_sites.PAGES,
+    **na_archive.CATALOGS,
+    **na_archive.PAGES,
+    **watch_columns.CATALOGS,
+    **watch_columns.PAGES,
 }
+_ARCHIVES = (issue_catalogs, education_catalog, watch_periods, edu_sites, na_archive, watch_columns)
+CATALOGS = {k: mod for mod in _ARCHIVES for k in mod.CATALOGS}
+# An intermediate table of contents can itself contain complete, dated entries.
+PAGES = {k for mod in _ARCHIVES for k in mod.PAGES} | {"edusitearchive", "watchdaily"}
+
+
+def index_hops(key):
+    """Number of catalogs and final lists before the first original."""
+    return 3 if key == "edusites" else 2 if key in CATALOGS else 1
 
 
 def index_requests(key):
@@ -46,7 +68,17 @@ def original_requests(key):
 
 
 def _family(page):
-    if page in education_catalog.INDEXES:
+    if page in na_archive.CATALOGS or page in na_archive.PAGES:
+        return "naarchive"
+    if page in watch_columns.CATALOGS or page in watch_columns.PAGES:
+        return "watchcolumns"
+    if page in edu_sites.CATALOGS or page in edu_sites.PAGES:
+        return "edusites"
+    if page == "watchspecial":
+        return "impress"
+    if page in watch_periods.CATALOGS or page in watch_periods.PAGES:
+        return watch_periods.family(page)
+    if page in education_catalog.INDEXES or page in education_catalog.PAGES or page in education_catalog.CATALOGS:
         return "education"
     if page in issue_catalogs.ISSUES:
         return issue_catalogs.ISSUES[page][0]
@@ -134,11 +166,27 @@ class Index(Owner):
 
             debit(cost)
             out = io.BytesIO()
-            tx = Acquisition(dict(grant=grant, data_kind=self.kind), cost, debit, agent=self.agent,
-                             clock=self.clock, timeout=self.limits.timeout, opener=self.opener)
             body = publication = None
             try:
-                tx.read(self.url, out, MIB, redirects=False)
+                # The controller may have learned of a refusal after issuing
+                # this grant. Read a fresh local snapshot at each send, with
+                # no RPC and no read transaction spanning a network wait.
+                with database(self.control.path) as db:
+                    db.execute("PRAGMA query_only=ON")
+
+                    def cooldown():
+                        try:
+                            row = db.execute("SELECT next_epoch FROM providers WHERE provider=?",
+                                             (self.provider,)).fetchone()
+                        except sqlite3.OperationalError:
+                            return None
+                        # busy_until includes this index's own reservation.
+                        return max(0, row[0] - self.clock()) if row else None
+
+                    tx = Acquisition(dict(grant=grant, data_kind=self.kind), cost, debit, agent=self.agent,
+                                     clock=self.clock, timeout=self.limits.timeout, opener=self.opener,
+                                     controller=self.control, local_cooldown=cooldown)
+                    tx.read(self.url, out, MIB, redirects=False)
                 body = out.getvalue()
                 if not body:
                     body = None
@@ -150,7 +198,12 @@ class Index(Owner):
                 reason = self.wait_reason = exc.reason
                 if exc.outcome == "blocked":
                     publication = dict(url=self.url, attempt_id=grant["attempt_id"], blocked=reason)
-                self.wait = max(30, cost.get("retry_after_s", 0))
+                if isinstance(exc, PeerBackoff):
+                    self.wait = exc.remaining
+                    if self.wait:
+                        self.wait_reason = "cooldown"
+                else:
+                    self.wait = max(30, cost.get("retry_after_s", 0))
             cost["elapsed_ms"] = round((time.monotonic()-started)*1000)
             self._record(grant, cost, reason, phase="REPORT", response=body, publication=publication)
             self.recover(publish=self._publish)
@@ -215,9 +268,19 @@ class _Links(HTMLParser):
             self.previous = text.strip()
 
 
-def candidates(key, body, *, next_pages=None):
+def candidates(key, body, *, next_pages=None, include_collections=True):
     """Search observed links, binding article and edition dates to their indexes."""
-    if key in education_catalog.INDEXES:
+    if key in na_archive.PAGES:
+        return na_archive.candidates(key, body)
+    if key in watch_columns.PAGES:
+        return watch_columns.candidates(key, body)
+    if key == "uksearch":
+        return uk_surveys.candidates(body)
+    if key in edu_sites.PAGES:
+        return edu_sites.candidates(key, body)
+    if key in watch_periods.PAGES:
+        return watch_periods.candidates(key, body)
+    if key in education_catalog.INDEXES or key in education_catalog.PAGES:
         return education_catalog.candidates(key, body)
     base = INDEXES[key]
     page_key = key
@@ -226,12 +289,18 @@ def candidates(key, body, *, next_pages=None):
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
-        text = body.decode("cp932" if key in ("impress", "arsvi") else "latin1")
-    if key in issue_catalogs.CATALOGS:
-        observed = issue_catalogs.children(key, text)
+        text = body.decode("cp932" if key in ("impress", "arsvi", "watchday", "watchcolumns") else "latin1")
+    if page_key in CATALOGS:
+        observed = CATALOGS[page_key].children(page_key, text)
+        if page_key == "watchcolumn":
+            observed.update(watch_columns.children(page_key, text))
         if next_pages is not None:
             next_pages.update(observed)
+        if page_key == "watchdaily":
+            return watch_columns.candidates(page_key, body)
         return []
+    if page_key == "watchspecial":
+        require(re.search(r"<title>\s*特集バックナンバー\s*</title>", text, re.I), "wrong Watch features")
     historical.check_index(page_key, text)
     parser.feed(text)
     parser.close()
@@ -246,12 +315,7 @@ def candidates(key, body, *, next_pages=None):
             next_pages.add(key+"2")
         target = href
         if key in historical.DLIB:
-            number = issue_catalogs.ISSUES[page_key][1]
-            if key == "dlib01" and href == f"{number:02d}clips.html" and label.strip() == "In Print":
-                # The 2001 table of contents links the column through its first
-                # subsection. Its date alone cannot identify a listed website.
-                pass
-            elif href != f"{number:02d}clips.html#pointers":
+            if not historical.dlib_link(page_key, href, label):
                 continue
             target = href.split("#")[0]
         if not label.strip() or re.search(r"[\x00-\x20\\#?]", target):
@@ -289,20 +353,18 @@ def candidates(key, body, *, next_pages=None):
                 continue
             year = 1999
         else:
-            m = re.fullmatch(r"/www/article/(?:(\d{4})/|(9[6-9]))(\d\d)(\d\d)/[a-zA-Z0-9_-]+\.html?",
-                             parsed.path)
-            if not m:
+            day = watch_periods.issue(url)
+            if not day or watch_periods.daily_issue(url):
                 continue
-            year = int(m[1] or "19"+m[2])
-            try:
-                day = date(year, int(m[3]), int(m[4]))
-            except ValueError:
-                continue
+            year = day.year
             if section != year or not before.endswith(f"【{day.month}月{day.day}日】"):
                 continue
             # Prefer curated lists over general features.
             if re.search("プロバイダー|名産品|就職|公式サイト|ISP", label, re.I):
                 rank = 3
+            elif page_key == "watchspecial" and re.search(
+                    "ページ|サイト|サーバー|ショッピング|電脳商店街|モール|データベース|検索|オークション|オンライン書店", label):
+                rank = 2
             elif re.search("リンク集|サイト集|サイト一覧", label):
                 rank = 2
             else:
@@ -310,6 +372,9 @@ def candidates(key, body, *, next_pages=None):
         if 1996 <= year <= 2001:
             found[url] = dict(url=url, rank=rank, year=year, index_sha256=index_hash,
                               index=base, href=href, position=list(pos), title=label.strip())
+    if include_collections and page_key in issue_catalogs.ISSUES:
+        for lead in dlib_features.candidates(page_key, body):
+            found.setdefault(lead["url"], lead)
     return sorted(found.values(), key=lambda item: -item["rank"])
 
 
@@ -331,27 +396,54 @@ def prepare(hub, key, provider, item, history=None):
                        output_max_bytes=8*MIB, history_db=history)
 
 
+def registered_roots(hub):
+    """Discover supported roots only under the Hub's explicitly granted hostnames."""
+    by_host = {host: name for name in hub.discovery["providers"] for host in hub.providers[name]["hosts"]}
+    roots = {}
+    for key, url in INDEXES.items():
+        if key in PAGES or key in historical.CONTINUATIONS:
+            continue
+        name = by_host.get(urlsplit(url).hostname)
+        if name and hub.discovery["providers"][name]["requests_max"] >= index_requests(key):
+            roots[key] = name
+    return roots
+
+
 class Feed:
     """One lookahead buffer per provider, continuously consumed by the normal claim path."""
 
     def __init__(self, hub, root, *, providers, max_pending=None, history=None, acquire=False,
-                 agent="Creeperman-D140", opener=open_source, exclude=(), standby=()):
+                 agent="Creeperman-D140", opener=open_source, exclude=(), standby=(), include_collections=True,
+                 expand_registered=False):
         require(hub.publisher and providers and set(providers) <= INDEXES.keys()
-                and not set(providers).intersection(historical.CONTINUATIONS.keys() | issue_catalogs.PAGES.keys()),
+                and not set(providers).intersection(historical.CONTINUATIONS.keys() | PAGES),
                 "expected registered directory roots")
+        require(type(expand_registered) is bool and type(include_collections) is bool, "invalid pool options")
+        require(isinstance(standby, (list, tuple)) and all(isinstance(k, str) for k in standby),
+                "expected independent standby providers")
+        if expand_registered:
+            extra = registered_roots(hub)
+            # Previously unconfigured services join the forecast queue. Archives
+            # sharing a host never receive a separate allowance or activation.
+            cold = sorted(set(extra.values()) - set(providers.values()) - set(standby))
+            standby = [*standby, *cold]
+            providers = {**providers, **{k: name for k, name in extra.items() if k not in providers}}
         hosts = {urlsplit(INDEXES[key]).hostname for key in providers}
         require(len(hosts) == len(set(providers.values())), "one provider per directory host")
-        require(isinstance(standby, (list, tuple)) and all(isinstance(k, str) for k in standby)
-                and len(standby) == len(set(standby)) and set(standby) <= set(providers.values()),
+        require(len(standby) == len(set(standby)) and set(standby) <= set(providers.values()),
                 "expected independent standby providers")
         self.standby = list(standby) if acquire else []
+        self.forecasting = bool(acquire and (standby or expand_registered))
         self.root = root
         self.indexes = {k: Index(hub, root, k, p, opener=opener, agent=agent) for k, p in providers.items()}
         if max_pending is None:
-            max_pending = min(2*hub.discovery["high"], hub.discovery["max_pending"])
+            # The safety budget covers leases and unacknowledged segments too.
+            # A separate 2*high cap can leave zero runway at a wider origin.
+            max_pending = hub.discovery["max_pending"]
         self.limit = integer(max_pending, 1, hub.discovery["max_pending"])
         self.inventory = {}
         self.history, self.acquire = history, acquire
+        self.include_collections = include_collections
         self.exclude = set(exclude)
         self.pending, self.next_check, self.futures = {}, {}, {}
         self.problems = {}
@@ -369,14 +461,18 @@ class Feed:
 
     def _fill(self, index, pending, *, bounded=True):
         hub, provider = index.control, index.provider
-        demand, _ = self._demand(index)
+        demand, reason = self._demand(index)
+        if not demand:
+            # Every calendar on this host sees the same eligibility and stock.
+            self._blocked[provider] = reason
+            return 0
         added = scanned = 0
         # Resume a long prefix of already processed originals across ticks
         # so another provider can enqueue while a restarted feed catches up.
         while pending and added < demand and (not bounded or scanned < max(16, 2*demand)):
             scanned += 1
             item = pending[-1]
-            route = _family(index.key)
+            route = item.get("origin_family", _family(index.key))
             prepared = prepare(hub, route, provider, item, self.history)
             with database(hub.path, write=True) as db:
                 result = hub.register(db, prepared)
@@ -414,8 +510,8 @@ class Feed:
                     self.cooldowns[index.provider] = self.next_check[key]
                 return reason, 0
             next_pages = set()
-            links = candidates(key, body, next_pages=next_pages)
-            require(links or (key in issue_catalogs.CATALOGS and next_pages), "index contains no recognized entries")
+            links = candidates(key, body, next_pages=next_pages, include_collections=self.include_collections)
+            require(links or (key in CATALOGS and next_pages), "index contains no recognized entries")
             for follow in sorted(next_pages):
                 self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
                                              agent=index.agent, opener=index.opener)
@@ -423,6 +519,8 @@ class Feed:
         pending = self.pending[key]
         if not pending:
             return 0, 0
+        if index.provider in self._blocked:
+            return len(pending), 0
         # Use the same lock across feeds, including those configured with
         # disjoint subsets of the collections on a shared host.
         lane = next(k for k, url in INDEXES.items() if urlsplit(url).hostname == urlsplit(index.url).hostname)
@@ -448,7 +546,7 @@ class Feed:
         self._blocked = {}
         self.inventory = {}
         forecast = {}
-        if self.standby:
+        if self.forecasting:
             from . import directory_forecast
             forecast = directory_forecast.select(self)
         added, status = {}, dict(visited or {})
