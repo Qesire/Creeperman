@@ -1,0 +1,2302 @@
+{
+  "combined": {
+    "by_year": {
+      "1996": 4891,
+      "1997": 449,
+      "1998": 1260,
+      "1999": 3606,
+      "2000": 6914,
+      "2001": 2281
+    },
+    "distinct_pairs": 19401,
+    "gross_eed_ceiling": "10425.1199",
+    "in_a": null,
+    "in_b": null,
+    "net_eed": null,
+    "outside_b": null,
+    "outside_both": null,
+    "outside_both_eed_ceiling": null,
+    "proposals": 26059
+  },
+  "costs": {
+    "bucket_cost": {
+      "adminet": {
+        "bytes": 10544213,
+        "requests": 117
+      },
+      "ariadne": {
+        "bytes": 18730336,
+        "requests": 2310
+      },
+      "arsvi": {
+        "bytes": 102431,
+        "requests": 2
+      },
+      "birzeit": {},
+      "dlib98": {
+        "bytes": 3782302,
+        "requests": 201
+      },
+      "education": {
+        "bytes": 103613620,
+        "requests": 2366
+      },
+      "gazette": {
+        "bytes": 1354095,
+        "requests": 68
+      },
+      "impress": {
+        "bytes": 15869692,
+        "requests": 2334
+      },
+      "labour": {
+        "bytes": 39559,
+        "requests": 2
+      },
+      "lsm": {
+        "bytes": 1237908,
+        "requests": 4
+      },
+      "lwn": {
+        "bytes": 28550731,
+        "requests": 415
+      },
+      "nadigest": {
+        "bytes": 2869967,
+        "requests": 115
+      },
+      "ncsa": {
+        "bytes": 3149,
+        "requests": 2
+      },
+      "oxford": {
+        "bytes": 5094,
+        "requests": 2
+      },
+      "scoutse": {
+        "bytes": 11358912,
+        "requests": 226
+      },
+      "sparrow": {
+        "bytes": 2345,
+        "requests": 2
+      },
+      "stanford": {
+        "bytes": 950791,
+        "requests": 28
+      },
+      "tldp": {
+        "bytes": 11761,
+        "requests": 2
+      },
+      "webby": {
+        "bytes": 230206,
+        "requests": 6
+      },
+      "webwatch": {
+        "bytes": 344838,
+        "requests": 12
+      }
+    },
+    "cached_robots": 2261,
+    "clock": 499548,
+    "exceptions": 0,
+    "hour_gets": 8215,
+    "hour_known_remaining": 0,
+    "hour_phases": {
+      "index": 192,
+      "original": 5424,
+      "robots": 2599
+    },
+    "hour_received_bytes": 206027715,
+    "hour_services": {
+      "adminet": 117,
+      "ariadne": 2310,
+      "arsvi": 2,
+      "dlib98": 201,
+      "education": 2366,
+      "gazette": 68,
+      "impress": 2334,
+      "labour": 2,
+      "lsm": 4,
+      "lwn": 415,
+      "nadigest": 115,
+      "ncsa": 2,
+      "oxford": 2,
+      "scoutse": 227,
+      "sparrow": 2,
+      "stanford": 28,
+      "tldp": 2,
+      "webby": 6,
+      "webwatch": 12
+    },
+    "hour_status": {
+      "200": 6432,
+      "301": 790,
+      "404": 925,
+      "429": 4,
+      "500": 2,
+      "503": 62
+    },
+    "physical": 8289,
+    "reported_allowances": 0,
+    "tested_s": 3600,
+    "through_drain_s": 3662.193,
+    "transactions": 4893,
+    "warmup_s": 43.639
+  },
+  "current": {
+    "by_year": {
+      "1996": 20,
+      "1997": 327,
+      "1998": 972,
+      "1999": 2489,
+      "2000": 6834,
+      "2001": 1926
+    },
+    "distinct_pairs": 12568,
+    "gross_eed_ceiling": "6496.7630",
+    "in_a": null,
+    "in_b": null,
+    "net_eed": null,
+    "outside_b": null,
+    "outside_both": null,
+    "outside_both_eed_ceiling": null,
+    "proposals": 16100
+  },
+  "custody": {
+    "bytes": 185863767,
+    "families": {
+      "adminet": {
+        "bytes": 10902948,
+        "distinct_pairs": 7805,
+        "objects": 72,
+        "observations": 105542,
+        "proposals": 8444,
+        "segments": 141,
+        "with_proposals": 52
+      },
+      "ariadne": {
+        "bytes": 18856689,
+        "objects": 775,
+        "observations": 42710,
+        "segments": 775
+      },
+      "birzeit": {
+        "bytes": 63807,
+        "distinct_pairs": 30,
+        "objects": 3,
+        "observations": 303,
+        "proposals": 30,
+        "segments": 3,
+        "with_proposals": 3
+      },
+      "dlib00": {
+        "bytes": 674117,
+        "distinct_pairs": 148,
+        "objects": 9,
+        "observations": 2433,
+        "proposals": 260,
+        "segments": 9,
+        "with_proposals": 5
+      },
+      "dlib01": {
+        "bytes": 809953,
+        "distinct_pairs": 0,
+        "objects": 11,
+        "observations": 2524,
+        "proposals": 0,
+        "segments": 11,
+        "with_proposals": 0
+      },
+      "dlib98": {
+        "bytes": 509164,
+        "distinct_pairs": 120,
+        "objects": 9,
+        "observations": 1263,
+        "proposals": 191,
+        "segments": 9,
+        "with_proposals": 9
+      },
+      "dlib99": {
+        "bytes": 491300,
+        "distinct_pairs": 163,
+        "objects": 7,
+        "observations": 1537,
+        "proposals": 256,
+        "segments": 7,
+        "with_proposals": 7
+      },
+      "dlibfeature": {
+        "bytes": 521046,
+        "objects": 40,
+        "observations": 1084,
+        "segments": 40
+      },
+      "education": {
+        "bytes": 88548039,
+        "distinct_pairs": 392,
+        "objects": 966,
+        "observations": 237372,
+        "proposals": 403,
+        "segments": 966,
+        "with_proposals": 403
+      },
+      "edusites": {
+        "bytes": 8299815,
+        "distinct_pairs": 83,
+        "objects": 88,
+        "observations": 22695,
+        "proposals": 96,
+        "segments": 88,
+        "with_proposals": 24
+      },
+      "gazette": {
+        "bytes": 926092,
+        "objects": 33,
+        "observations": 3541,
+        "segments": 33
+      },
+      "impress": {
+        "bytes": 4420961,
+        "objects": 852,
+        "observations": 11749,
+        "segments": 852
+      },
+      "lsm": {
+        "bytes": 1228801,
+        "objects": 1,
+        "observations": 2518,
+        "segments": 4
+      },
+      "lwn": {
+        "bytes": 28237245,
+        "objects": 200,
+        "observations": 126253,
+        "segments": 205
+      },
+      "naarchive": {
+        "bytes": 1791437,
+        "objects": 44,
+        "observations": 900,
+        "segments": 44
+      },
+      "nadigest": {
+        "bytes": 795639,
+        "objects": 21,
+        "observations": 390,
+        "segments": 21
+      },
+      "scoutbe": {
+        "bytes": 4067688,
+        "distinct_pairs": 759,
+        "objects": 58,
+        "observations": 17615,
+        "proposals": 1638,
+        "segments": 58,
+        "with_proposals": 55
+      },
+      "scoutse": {
+        "bytes": 3912063,
+        "distinct_pairs": 1641,
+        "objects": 55,
+        "observations": 12445,
+        "proposals": 2472,
+        "segments": 55,
+        "with_proposals": 52
+      },
+      "scoutss": {
+        "bytes": 3280981,
+        "distinct_pairs": 896,
+        "objects": 49,
+        "observations": 12060,
+        "proposals": 1562,
+        "segments": 49,
+        "with_proposals": 46
+      },
+      "stanford": {
+        "bytes": 938012,
+        "objects": 14,
+        "observations": 1195,
+        "segments": 14
+      },
+      "uksearch": {
+        "bytes": 336055,
+        "objects": 4,
+        "observations": 2282,
+        "segments": 4
+      },
+      "watchcolumns": {
+        "bytes": 3767355,
+        "objects": 391,
+        "observations": 8937,
+        "segments": 391
+      },
+      "watchday": {
+        "bytes": 2484560,
+        "distinct_pairs": 701,
+        "objects": 829,
+        "observations": 6311,
+        "proposals": 748,
+        "segments": 829,
+        "with_proposals": 748
+      }
+    },
+    "objects": 4531,
+    "observations": 623659,
+    "paired_education": {
+      "after": 272,
+      "before": 154,
+      "objects": 483
+    },
+    "parts": 4608
+  },
+  "discovery": {
+    "activations": [
+      {
+        "at": -42.023,
+        "covered": 0,
+        "demand": 0,
+        "largest_loss": null,
+        "lead": 20.5,
+        "origins": [
+          "adminet",
+          "ariadne"
+        ],
+        "rate": 0.0
+      },
+      {
+        "at": -8.701,
+        "covered": 9,
+        "demand": 18,
+        "largest_loss": null,
+        "lead": 35.072,
+        "origins": [
+          "lwn",
+          "impress"
+        ],
+        "rate": 0.50223
+      },
+      {
+        "at": 58.226,
+        "covered": 16,
+        "demand": 21,
+        "largest_loss": null,
+        "lead": 25.108,
+        "origins": [
+          "arsvi"
+        ],
+        "rate": 0.80492
+      },
+      {
+        "at": 74.793,
+        "covered": 20,
+        "demand": 26,
+        "largest_loss": null,
+        "lead": 26.631,
+        "origins": [
+          "ncsa",
+          "oxford"
+        ],
+        "rate": 0.94128
+      },
+      {
+        "at": 90.766,
+        "covered": 24,
+        "demand": 30,
+        "largest_loss": null,
+        "lead": 28.135,
+        "origins": [
+          "stanford",
+          "webby"
+        ],
+        "rate": 1.05517
+      },
+      {
+        "at": 101.876,
+        "covered": 27,
+        "demand": 32,
+        "largest_loss": null,
+        "lead": 26.349,
+        "origins": [
+          "labour"
+        ],
+        "rate": 1.19759
+      },
+      {
+        "at": 125.376,
+        "covered": 25,
+        "demand": 36,
+        "largest_loss": null,
+        "lead": 26.812,
+        "origins": [
+          "webwatch",
+          "sparrow",
+          "lsm"
+        ],
+        "rate": 1.3307
+      },
+      {
+        "at": 149.76,
+        "covered": 19,
+        "demand": 47,
+        "largest_loss": null,
+        "lead": 31.466,
+        "origins": [
+          "gazette",
+          "nadigest",
+          "tldp"
+        ],
+        "rate": 1.46797
+      }
+    ],
+    "anchor_urls": 4859,
+    "eligible_urls": 4650,
+    "excluded": 211,
+    "exploratory": [
+      "https://admi.net/world/new/",
+      "https://www.educationworld.com/a_tech/archives/internet.shtml",
+      "https://www.educationworld.com/a_tech/archives/sites.shtml",
+      "https://www.educationworld.com/a_tech/archives/webquest.shtml",
+      "https://www.educationworld.com/a_lesson/archives/scavenger_hunt.shtml"
+    ],
+    "registered": 4623,
+    "rejected": {},
+    "states": {
+      "BLOCKED": 89,
+      "DEFERRED": 1,
+      "PRODUCED": 4531,
+      "READY": 2
+    },
+    "unused_by_provider": {
+      "scoutse": 27
+    },
+    "verified_indexes": 198
+  },
+  "extra": {
+    "costs": {
+      "exceptions": 0,
+      "phases": {
+        "index": 42,
+        "original": 204,
+        "robots": 115
+      },
+      "physical": 361,
+      "services": {
+        "debian": 149,
+        "seltzer": 44,
+        "w3news": 168
+      },
+      "sessions": [
+        {
+          "elapsed_s": 139.7377,
+          "leases": {
+            "gaps": 3,
+            "idle_pct": 0.484,
+            "idle_s": 0.6761,
+            "longest_s": 0.4184,
+            "mean": 6.552,
+            "p90_gap_s": 0.4184,
+            "peak": 18,
+            "single_s": 9.54
+          },
+          "verified": 172
+        },
+        {
+          "elapsed_s": 208.8875,
+          "leases": {
+            "gaps": 18,
+            "idle_pct": 39.691,
+            "idle_s": 82.9103,
+            "longest_s": 22.2643,
+            "mean": 1.042,
+            "p90_gap_s": 14.8143,
+            "peak": 4,
+            "single_s": 61.9856
+          },
+          "verified": 31
+        }
+      ],
+      "status": {
+        "200": 329,
+        "404": 31,
+        "503": 1
+      }
+    },
+    "custody": {
+      "bytes": 4349600,
+      "families": {
+        "debian": {
+          "bytes": 1393576,
+          "objects": 123,
+          "observations": 8465,
+          "segments": 123
+        },
+        "seltzer": {
+          "bytes": 1924512,
+          "objects": 34,
+          "observations": 3253,
+          "segments": 34
+        },
+        "w3news": {
+          "bytes": 1031512,
+          "objects": 46,
+          "observations": 4613,
+          "segments": 46
+        }
+      },
+      "objects": 203,
+      "observations": 16331,
+      "paired_education": {
+        "after": 0,
+        "before": 0,
+        "objects": 0
+      },
+      "parts": 203
+    },
+    "discovery": {
+      "activations": [
+        {
+          "at": 9.103,
+          "covered": 5,
+          "demand": 3,
+          "largest_loss": 3,
+          "lead": 21.458,
+          "origins": [
+            "w3news"
+          ],
+          "rate": 0.11452
+        }
+      ],
+      "anchor_urls": 203,
+      "eligible_urls": 203,
+      "excluded": 0,
+      "exploratory": [],
+      "registered": 203,
+      "rejected": {
+        "w32000p11": "no eligible link",
+        "w32001p23": "no eligible link"
+      },
+      "states": {
+        "PRODUCED": 203
+      },
+      "unused_by_provider": {},
+      "verified_indexes": 42
+    },
+    "hold_events": [
+      {
+        "after_report": 0,
+        "at": 2251.855,
+        "before_report": 0,
+        "first_get_s": 30.2213,
+        "header": null,
+        "hold_s": 30.0,
+        "peer_objects": 22,
+        "peers": {
+          "seltzer": 22
+        },
+        "phase": "original",
+        "recovered_s": 46.6783,
+        "reported": 2251.8778145313263,
+        "same_service_grants": 0,
+        "service": "debian",
+        "status": 503
+      }
+    ],
+    "overlap": {
+      "gets_in_reported_holds": {},
+      "same_origin_grants": 0
+    },
+    "trace": "919649a2e709aed5746cb7b450f4664cd872a55ab76d704ebf03c94ad9c9e066"
+  },
+  "hold_events": [
+    {
+      "after_report": 0,
+      "at": 15.6017,
+      "before_report": 0,
+      "first_get_s": 30.8011,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 22,
+      "peers": {
+        "adminet": 2,
+        "ariadne": 11,
+        "dlib98": 1,
+        "education": 7,
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 62.0636,
+      "reported": 15.626660585403442,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 35.7196,
+      "before_report": 0,
+      "first_get_s": 30.6591,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 30,
+      "peers": {
+        "ariadne": 7,
+        "education": 21,
+        "lwn": 1,
+        "scoutse": 1
+      },
+      "phase": "robots",
+      "recovered_s": 60.2833,
+      "reported": 35.981759548187256,
+      "same_service_grants": 0,
+      "service": "adminet",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 89.4951,
+      "before_report": 2,
+      "first_get_s": 0.1203,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 42,
+      "peers": {
+        "adminet": 9,
+        "ariadne": 14,
+        "dlib98": 1,
+        "education": 15,
+        "stanford": 3
+      },
+      "phase": "robots",
+      "recovered_s": 104.6483,
+      "reported": 89.81943392753601,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 89.5031,
+      "before_report": 2,
+      "first_get_s": 0.1178,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 42,
+      "peers": {
+        "adminet": 9,
+        "ariadne": 14,
+        "dlib98": 1,
+        "education": 15,
+        "stanford": 3
+      },
+      "phase": "robots",
+      "recovered_s": 152.1272,
+      "reported": 89.82198166847229,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 137.9742,
+      "before_report": 0,
+      "first_get_s": 30.522,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 2,
+      "peers": {
+        "adminet": 1,
+        "dlib98": 1
+      },
+      "phase": "original",
+      "recovered_s": 60.8103,
+      "reported": 137.99694991111755,
+      "same_service_grants": 0,
+      "service": "stanford",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 202.9886,
+      "before_report": 0,
+      "first_get_s": 35.4784,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 39,
+      "peers": {
+        "ariadne": 12,
+        "dlib98": 1,
+        "education": 10,
+        "gazette": 4,
+        "lwn": 6,
+        "nadigest": 6
+      },
+      "phase": "original",
+      "recovered_s": 105.3677,
+      "reported": 204.88855719566345,
+      "same_service_grants": 0,
+      "service": "adminet",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 244.6762,
+      "before_report": 0,
+      "first_get_s": 1.013,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 50,
+      "peers": {
+        "ariadne": 12,
+        "dlib98": 1,
+        "education": 15,
+        "gazette": 12,
+        "lwn": 9,
+        "scoutse": 1
+      },
+      "phase": "robots",
+      "recovered_s": 100.9,
+      "reported": 244.7015609741211,
+      "same_service_grants": 0,
+      "service": "adminet",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 244.6754,
+      "before_report": 0,
+      "first_get_s": 1.0055,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 50,
+      "peers": {
+        "ariadne": 12,
+        "dlib98": 1,
+        "education": 15,
+        "gazette": 12,
+        "lwn": 9,
+        "scoutse": 1
+      },
+      "phase": "robots",
+      "recovered_s": 106.6364,
+      "reported": 244.70906853675842,
+      "same_service_grants": 0,
+      "service": "adminet",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 303.3385,
+      "before_report": 0,
+      "first_get_s": 30.0208,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 48,
+      "peers": {
+        "ariadne": 12,
+        "dlib98": 2,
+        "education": 23,
+        "lwn": 11
+      },
+      "phase": "original",
+      "recovered_s": 43.5804,
+      "reported": 306.26698327064514,
+      "same_service_grants": 0,
+      "service": "adminet",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 316.8313,
+      "before_report": 1,
+      "first_get_s": 300.0206,
+      "header": "300",
+      "hold_s": 300.0,
+      "peer_objects": 614,
+      "peers": {
+        "adminet": 14,
+        "ariadne": 228,
+        "dlib98": 12,
+        "education": 265,
+        "impress": 85,
+        "scoutse": 10
+      },
+      "phase": "robots",
+      "recovered_s": 329.8792,
+      "reported": 319.46716713905334,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 429
+    },
+    {
+      "after_report": 2,
+      "at": 537.4989,
+      "before_report": 0,
+      "first_get_s": 2.449,
+      "header": null,
+      "hold_s": 30,
+      "peer_objects": 36,
+      "peers": {
+        "ariadne": 12,
+        "education": 24
+      },
+      "phase": "robots",
+      "recovered_s": null,
+      "reported": 537.5116288661957,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 714.0246,
+      "before_report": 6,
+      "first_get_s": 301.0109,
+      "header": "300",
+      "hold_s": 300.0,
+      "peer_objects": 1006,
+      "peers": {
+        "ariadne": 258,
+        "dlib98": 45,
+        "education": 329,
+        "impress": 364,
+        "scoutse": 10
+      },
+      "phase": "robots",
+      "recovered_s": 320.3416,
+      "reported": 715.2885611057281,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 429
+    },
+    {
+      "after_report": 0,
+      "at": 714.4633,
+      "before_report": 1,
+      "first_get_s": 300.8256,
+      "header": "300",
+      "hold_s": 300.0,
+      "peer_objects": 1006,
+      "peers": {
+        "ariadne": 258,
+        "dlib98": 45,
+        "education": 329,
+        "impress": 364,
+        "scoutse": 10
+      },
+      "phase": "robots",
+      "recovered_s": 320.0257,
+      "reported": 715.4738204479218,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 429
+    },
+    {
+      "after_report": 0,
+      "at": 714.5494,
+      "before_report": 1,
+      "first_get_s": 300.7661,
+      "header": "300",
+      "hold_s": 300.0,
+      "peer_objects": 1005,
+      "peers": {
+        "ariadne": 258,
+        "dlib98": 45,
+        "education": 329,
+        "impress": 363,
+        "scoutse": 10
+      },
+      "phase": "robots",
+      "recovered_s": 320.0811,
+      "reported": 715.5333375930786,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 429
+    },
+    {
+      "after_report": 0,
+      "at": 719.401,
+      "before_report": 0,
+      "first_get_s": 296.8775,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 89,
+      "peers": {
+        "ariadne": 16,
+        "dlib98": 1,
+        "education": 26,
+        "impress": 46
+      },
+      "phase": "original",
+      "recovered_s": 316.1895,
+      "reported": 719.4219501018524,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 869.4791,
+      "before_report": 0,
+      "first_get_s": 30.2359,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 41,
+      "peers": {
+        "ariadne": 23,
+        "education": 18
+      },
+      "phase": "original",
+      "recovered_s": 53.4996,
+      "reported": 869.5238287448883,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 869.4846,
+      "before_report": 0,
+      "first_get_s": 30.1924,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 41,
+      "peers": {
+        "ariadne": 23,
+        "education": 18
+      },
+      "phase": "original",
+      "recovered_s": 53.4478,
+      "reported": 869.5672919750214,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 869.4829,
+      "before_report": 0,
+      "first_get_s": 30.1845,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 41,
+      "peers": {
+        "ariadne": 23,
+        "education": 18
+      },
+      "phase": "original",
+      "recovered_s": 52.9547,
+      "reported": 869.5751585960388,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 869.4874,
+      "before_report": 0,
+      "first_get_s": 30.1786,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 42,
+      "peers": {
+        "ariadne": 24,
+        "education": 18
+      },
+      "phase": "original",
+      "recovered_s": 41.737,
+      "reported": 869.5810534954071,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 869.4797,
+      "before_report": 0,
+      "first_get_s": 30.1769,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 42,
+      "peers": {
+        "ariadne": 24,
+        "education": 18
+      },
+      "phase": "original",
+      "recovered_s": 53.5253,
+      "reported": 869.5827941894531,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 869.4866,
+      "before_report": 0,
+      "first_get_s": 30.1501,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 42,
+      "peers": {
+        "ariadne": 24,
+        "education": 18
+      },
+      "phase": "original",
+      "recovered_s": 41.7,
+      "reported": 869.6096069812775,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 2,
+      "at": 954.0818,
+      "before_report": 0,
+      "first_get_s": 1.0904,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 62,
+      "peers": {
+        "ariadne": 24,
+        "dlib98": 13,
+        "education": 24,
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 40.7041,
+      "reported": 954.4857668876648,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 2,
+      "at": 954.0848,
+      "before_report": 0,
+      "first_get_s": 1.0886,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 62,
+      "peers": {
+        "ariadne": 24,
+        "dlib98": 13,
+        "education": 24,
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 40.6984,
+      "reported": 954.4875836372375,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 2,
+      "at": 954.0829,
+      "before_report": 0,
+      "first_get_s": 1.0804,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 62,
+      "peers": {
+        "ariadne": 24,
+        "dlib98": 13,
+        "education": 24,
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 40.6845,
+      "reported": 954.4958095550537,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 2,
+      "at": 954.0855,
+      "before_report": 0,
+      "first_get_s": 1.0722,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 62,
+      "peers": {
+        "ariadne": 24,
+        "dlib98": 13,
+        "education": 24,
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 40.6898,
+      "reported": 954.5039823055267,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1005.6254,
+      "before_report": 0,
+      "first_get_s": 30.0338,
+      "header": null,
+      "hold_s": 30,
+      "peer_objects": 73,
+      "peers": {
+        "ariadne": 18,
+        "education": 42,
+        "lwn": 13
+      },
+      "phase": "robots",
+      "recovered_s": null,
+      "reported": 1005.6421864032745,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 3,
+      "at": 1039.0017,
+      "before_report": 4,
+      "first_get_s": 0.0964,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 77,
+      "peers": {
+        "education": 28,
+        "impress": 48,
+        "scoutse": 1
+      },
+      "phase": "robots",
+      "recovered_s": 98.1927,
+      "reported": 1039.2019386291504,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 503
+    },
+    {
+      "after_report": 4,
+      "at": 1089.2329,
+      "before_report": 0,
+      "first_get_s": 0.1931,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 115,
+      "peers": {
+        "education": 23,
+        "impress": 91,
+        "scoutse": 1
+      },
+      "phase": "robots",
+      "recovered_s": 48.1902,
+      "reported": 1089.2558510303497,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 503
+    },
+    {
+      "after_report": 4,
+      "at": 1089.259,
+      "before_report": 0,
+      "first_get_s": 0.1582,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 114,
+      "peers": {
+        "education": 23,
+        "impress": 90,
+        "scoutse": 1
+      },
+      "phase": "robots",
+      "recovered_s": 48.0857,
+      "reported": 1089.2907559871674,
+      "same_service_grants": 0,
+      "service": "lwn",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1115.232,
+      "before_report": 0,
+      "first_get_s": 30.0506,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 25,
+      "peers": {
+        "education": 10,
+        "lwn": 15
+      },
+      "phase": "original",
+      "recovered_s": 42.4236,
+      "reported": 1115.2784943580627,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1115.231,
+      "before_report": 0,
+      "first_get_s": 30.0345,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 25,
+      "peers": {
+        "education": 10,
+        "lwn": 15
+      },
+      "phase": "original",
+      "recovered_s": 42.3921,
+      "reported": 1115.2946105003357,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1115.2302,
+      "before_report": 0,
+      "first_get_s": 30.0322,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 25,
+      "peers": {
+        "education": 10,
+        "lwn": 15
+      },
+      "phase": "original",
+      "recovered_s": 59.7469,
+      "reported": 1115.2969377040863,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 1226.4511,
+      "before_report": 0,
+      "first_get_s": 1.902,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 35.404,
+      "reported": 1226.4922659397125,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 1226.4459,
+      "before_report": 0,
+      "first_get_s": 1.8895,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 35.1462,
+      "reported": 1226.5048241615295,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 1226.4483,
+      "before_report": 0,
+      "first_get_s": 1.8862,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 35.3975,
+      "reported": 1226.5081341266632,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 1226.4479,
+      "before_report": 0,
+      "first_get_s": 1.8681,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 35.2367,
+      "reported": 1226.5262370109558,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 1226.452,
+      "before_report": 0,
+      "first_get_s": 1.8649,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 35.2734,
+      "reported": 1226.5294456481934,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 1226.4449,
+      "before_report": 0,
+      "first_get_s": 1.8607,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 39.561,
+      "reported": 1226.5336561203003,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 1,
+      "at": 1267.6657,
+      "before_report": 0,
+      "first_get_s": 2.574,
+      "header": null,
+      "hold_s": 30,
+      "peer_objects": 0,
+      "peers": {},
+      "phase": "robots",
+      "recovered_s": null,
+      "reported": 1267.684846162796,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1319.457,
+      "before_report": 0,
+      "first_get_s": 31.205,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 2,
+      "peers": {
+        "webwatch": 2
+      },
+      "phase": "original",
+      "recovered_s": 47.2169,
+      "reported": 1319.529405117035,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1319.4508,
+      "before_report": 0,
+      "first_get_s": 31.1933,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 2,
+      "peers": {
+        "webwatch": 2
+      },
+      "phase": "original",
+      "recovered_s": 47.1796,
+      "reported": 1319.5411369800568,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1319.4538,
+      "before_report": 0,
+      "first_get_s": 31.1848,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 2,
+      "peers": {
+        "webwatch": 2
+      },
+      "phase": "original",
+      "recovered_s": 47.52,
+      "reported": 1319.5496094226837,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1319.4548,
+      "before_report": 0,
+      "first_get_s": 31.1692,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 2,
+      "peers": {
+        "webwatch": 2
+      },
+      "phase": "original",
+      "recovered_s": 47.5007,
+      "reported": 1319.5651803016663,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1319.4524,
+      "before_report": 0,
+      "first_get_s": 31.1679,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 2,
+      "peers": {
+        "webwatch": 2
+      },
+      "phase": "original",
+      "recovered_s": 57.0072,
+      "reported": 1319.5665321350098,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1381.8443,
+      "before_report": 0,
+      "first_get_s": 30.0232,
+      "header": null,
+      "hold_s": 30,
+      "peer_objects": 0,
+      "peers": {},
+      "phase": "robots",
+      "recovered_s": null,
+      "reported": 1381.857006072998,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1415.4739,
+      "before_report": 0,
+      "first_get_s": 127.9563,
+      "header": null,
+      "hold_s": 30,
+      "peer_objects": 40,
+      "peers": {
+        "impress": 40
+      },
+      "phase": "robots",
+      "recovered_s": null,
+      "reported": 1415.4837763309479,
+      "same_service_grants": 0,
+      "service": "nadigest",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1444.7976,
+      "before_report": 0,
+      "first_get_s": 31.1017,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 39.0949,
+      "reported": 1444.8415277004242,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1444.7963,
+      "before_report": 0,
+      "first_get_s": 31.0852,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 38.6141,
+      "reported": 1444.8580236434937,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1444.7943,
+      "before_report": 0,
+      "first_get_s": 31.0579,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 34.8306,
+      "reported": 1444.8853478431702,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1444.8002,
+      "before_report": 0,
+      "first_get_s": 31.0528,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 38.6057,
+      "reported": 1444.8904461860657,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1444.799,
+      "before_report": 0,
+      "first_get_s": 31.0517,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 34.6885,
+      "reported": 1444.891525030136,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1444.7955,
+      "before_report": 0,
+      "first_get_s": 31.0484,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 39.0456,
+      "reported": 1444.8948276042938,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1492.7141,
+      "before_report": 0,
+      "first_get_s": 30.0172,
+      "header": null,
+      "hold_s": 30,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "index",
+      "recovered_s": null,
+      "reported": 1492.722974538803,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4596,
+      "before_report": 0,
+      "first_get_s": 31.1212,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 45.2399,
+      "reported": 1642.523003578186,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4488,
+      "before_report": 0,
+      "first_get_s": 31.108,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 45.2653,
+      "reported": 1642.5362222194672,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4529,
+      "before_report": 0,
+      "first_get_s": 31.1042,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.9166,
+      "reported": 1642.540046930313,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4589,
+      "before_report": 0,
+      "first_get_s": 30.9616,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.651,
+      "reported": 1642.6826736927032,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4546,
+      "before_report": 0,
+      "first_get_s": 30.8767,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 43.99,
+      "reported": 1642.767498254776,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4501,
+      "before_report": 0,
+      "first_get_s": 30.8626,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.5284,
+      "reported": 1642.781682729721,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4627,
+      "before_report": 0,
+      "first_get_s": 30.8283,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.6039,
+      "reported": 1642.8159413337708,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4617,
+      "before_report": 0,
+      "first_get_s": 30.8231,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.5565,
+      "reported": 1642.8211901187897,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.461,
+      "before_report": 0,
+      "first_get_s": 30.8165,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.5966,
+      "reported": 1642.8277859687805,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4579,
+      "before_report": 0,
+      "first_get_s": 30.8157,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.573,
+      "reported": 1642.8285629749298,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4601,
+      "before_report": 0,
+      "first_get_s": 30.8119,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.6338,
+      "reported": 1642.832299232483,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1642.4562,
+      "before_report": 0,
+      "first_get_s": 30.81,
+      "header": null,
+      "hold_s": 30.0,
+      "peer_objects": 1,
+      "peers": {
+        "scoutse": 1
+      },
+      "phase": "original",
+      "recovered_s": 48.5624,
+      "reported": 1642.834231853485,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    },
+    {
+      "after_report": 0,
+      "at": 1901.4467,
+      "before_report": 0,
+      "first_get_s": 30.2811,
+      "header": null,
+      "hold_s": 30,
+      "peer_objects": 0,
+      "peers": {},
+      "phase": "index",
+      "recovered_s": null,
+      "reported": 1901.4569880962372,
+      "same_service_grants": 0,
+      "service": "impress",
+      "status": 503
+    }
+  ],
+  "offline_replay": {
+    "inventory": {
+      "adminet": 3,
+      "ariadne": 3,
+      "arsvi": 3,
+      "birzeit": 3,
+      "debian": 3,
+      "dlib98": 3,
+      "education": 3,
+      "gazette": 3,
+      "impress": 3,
+      "labour": 1,
+      "lsm": 3,
+      "lwn": 3,
+      "nadigest": 3,
+      "ncsa": 3,
+      "oxford": 3,
+      "scoutse": 3,
+      "seltzer": 3,
+      "sparrow": 3,
+      "stanford": 3,
+      "tldp": 3,
+      "w3news": 3,
+      "webby": 2,
+      "webwatch": 3
+    },
+    "problems": {},
+    "providers": 23,
+    "reachable": 242,
+    "roots": 43
+  },
+  "overlap": {
+    "gets_in_reported_holds": {
+      "adminet": 1,
+      "impress": 6,
+      "lwn": 8
+    },
+    "same_origin_grants": 0
+  },
+  "prior": {
+    "by_year": {
+      "1996": 4871,
+      "1997": 122,
+      "1998": 309,
+      "1999": 1254,
+      "2000": 147,
+      "2001": 432
+    },
+    "distinct_pairs": 7135,
+    "gross_eed_ceiling": "4121.8041",
+    "in_a": null,
+    "in_b": null,
+    "net_eed": null,
+    "outside_b": null,
+    "outside_both": null,
+    "outside_both_eed_ceiling": null,
+    "proposals": 9959
+  },
+  "review": "4567ccb6c4877c8c794bd373e7316cf7c8e3f33ebbb218346d7ecc1ad3a50abf",
+  "timing": {
+    "bytes": 184856003,
+    "claims": 4659,
+    "empty_samples": {
+      "gated": 1952,
+      "no_due_ready": 113,
+      "open": 11
+    },
+    "first_half": {
+      "gaps": 21,
+      "idle_pct": 4.601,
+      "idle_s": 82.8266,
+      "longest_s": 13.3113,
+      "mean": 20.761,
+      "p90_gap_s": 10.0024,
+      "peak": 40,
+      "single_s": 110.0635
+    },
+    "first_idle_s": 1180.8019,
+    "inventory": {
+      "adminet": {
+        "changes": 175,
+        "full_without_ready": 4,
+        "max_target": 12
+      },
+      "ariadne": {
+        "changes": 689,
+        "full_without_ready": 434,
+        "max_target": 12
+      },
+      "arsvi": {
+        "changes": 1,
+        "full_without_ready": 0,
+        "max_target": 3
+      },
+      "dlib98": {
+        "changes": 69,
+        "full_without_ready": 0,
+        "max_target": 20
+      },
+      "education": {
+        "changes": 548,
+        "full_without_ready": 264,
+        "max_target": 48
+      },
+      "gazette": {
+        "changes": 25,
+        "full_without_ready": 0,
+        "max_target": 12
+      },
+      "impress": {
+        "changes": 572,
+        "full_without_ready": 80,
+        "max_target": 48
+      },
+      "labour": {
+        "changes": 1,
+        "full_without_ready": 0,
+        "max_target": 3
+      },
+      "lsm": {
+        "changes": 2,
+        "full_without_ready": 0,
+        "max_target": 3
+      },
+      "lwn": {
+        "changes": 533,
+        "full_without_ready": 11,
+        "max_target": 12
+      },
+      "nadigest": {
+        "changes": 30,
+        "full_without_ready": 0,
+        "max_target": 20
+      },
+      "ncsa": {
+        "changes": 1,
+        "full_without_ready": 0,
+        "max_target": 3
+      },
+      "oxford": {
+        "changes": 1,
+        "full_without_ready": 0,
+        "max_target": 3
+      },
+      "scoutse": {
+        "changes": 1496,
+        "full_without_ready": 0,
+        "max_target": 5
+      },
+      "sparrow": {
+        "changes": 1,
+        "full_without_ready": 0,
+        "max_target": 3
+      },
+      "stanford": {
+        "changes": 15,
+        "full_without_ready": 0,
+        "max_target": 8
+      },
+      "tldp": {
+        "changes": 1,
+        "full_without_ready": 0,
+        "max_target": 3
+      },
+      "webby": {
+        "changes": 3,
+        "full_without_ready": 0,
+        "max_target": 3
+      },
+      "webwatch": {
+        "changes": 3,
+        "full_without_ready": 0,
+        "max_target": 3
+      }
+    },
+    "leases": {
+      "gaps": 122,
+      "idle_pct": 29.709,
+      "idle_s": 1069.5107,
+      "longest_s": 40.3681,
+      "mean": 10.907,
+      "p90_gap_s": 10.019,
+      "peak": 40,
+      "single_s": 810.9162
+    },
+    "longest": [
+      {
+        "at": 2581.2527,
+        "seconds": 40.3681
+      },
+      {
+        "at": 3572.4379,
+        "seconds": 27.5621
+      },
+      {
+        "at": 1337.4046,
+        "seconds": 13.3113
+      },
+      {
+        "at": 1916.3461,
+        "seconds": 10.1318
+      },
+      {
+        "at": 2745.8095,
+        "seconds": 10.1286
+      }
+    ],
+    "max_sample_gap_s": 10.6502,
+    "mean_active_origins": 1.804,
+    "only_source_gated": {
+      "impress": 24,
+      "scoutse": 1817
+    },
+    "original_http": {
+      "gaps": 176,
+      "idle_pct": 40.34,
+      "idle_s": 1452.234,
+      "longest_s": 40.5923,
+      "mean": 6.957,
+      "p90_gap_s": 22.0682,
+      "peak": 40,
+      "single_s": 535.1228
+    },
+    "origins": {
+      "adminet": 69,
+      "ariadne": 773,
+      "dlib98": 76,
+      "education": 1049,
+      "gazette": 33,
+      "impress": 2072,
+      "lsm": 1,
+      "lwn": 200,
+      "nadigest": 65,
+      "scoutse": 161,
+      "stanford": 14,
+      "webwatch": 4
+    },
+    "samples": 6184,
+    "scout_tail": {
+      "completions": 90,
+      "gaps": 92,
+      "idle_pct": 59.415,
+      "idle_s": 968.7303,
+      "longest_s": 40.3681,
+      "mean": 0.406,
+      "p90_gap_s": 10.0226,
+      "peak": 1,
+      "single_s": 661.7298,
+      "start": 1969.54
+    },
+    "second_half": {
+      "gaps": 101,
+      "idle_pct": 54.816,
+      "idle_s": 986.6841,
+      "longest_s": 40.3681,
+      "mean": 1.054,
+      "p90_gap_s": 10.0226,
+      "peak": 13,
+      "single_s": 700.8527
+    },
+    "statuses": {
+      "document_verified": 4517,
+      "invalid_input_ValueError": 1,
+      "redirect_outside_issue": 14,
+      "service_backoff_429": 4,
+      "service_backoff_503": 55,
+      "source_http_404": 70,
+      "source_http_500": 2
+    },
+    "timeline": [
+      {
+        "completed": 577,
+        "idle_s": 0,
+        "mean": 28.745,
+        "origins": {
+          "adminet": 53,
+          "ariadne": 169,
+          "dlib98": 17,
+          "education": 193,
+          "gazette": 33,
+          "lsm": 1,
+          "lwn": 67,
+          "nadigest": 21,
+          "scoutse": 9,
+          "stanford": 14
+        },
+        "start_min": 0
+      },
+      {
+        "completed": 622,
+        "idle_s": 0,
+        "mean": 23.167,
+        "origins": {
+          "adminet": 16,
+          "ariadne": 240,
+          "dlib98": 14,
+          "education": 261,
+          "impress": 58,
+          "lwn": 22,
+          "scoutse": 11
+        },
+        "start_min": 5
+      },
+      {
+        "completed": 1055,
+        "idle_s": 0,
+        "mean": 33.308,
+        "origins": {
+          "ariadne": 244,
+          "dlib98": 5,
+          "education": 308,
+          "impress": 426,
+          "lwn": 62,
+          "scoutse": 10
+        },
+        "start_min": 10
+      },
+      {
+        "completed": 920,
+        "idle_s": 0.6954,
+        "mean": 23.17,
+        "origins": {
+          "ariadne": 120,
+          "dlib98": 40,
+          "education": 287,
+          "impress": 411,
+          "lwn": 49,
+          "scoutse": 13
+        },
+        "start_min": 15
+      },
+      {
+        "completed": 286,
+        "idle_s": 61.0748,
+        "mean": 4.557,
+        "origins": {
+          "impress": 272,
+          "scoutse": 10,
+          "webwatch": 4
+        },
+        "start_min": 20
+      },
+      {
+        "completed": 684,
+        "idle_s": 21.0564,
+        "mean": 11.617,
+        "origins": {
+          "impress": 629,
+          "nadigest": 44,
+          "scoutse": 11
+        },
+        "start_min": 25
+      },
+      {
+        "completed": 291,
+        "idle_s": 93.6686,
+        "mean": 4.3,
+        "origins": {
+          "impress": 276,
+          "scoutse": 15
+        },
+        "start_min": 30
+      },
+      {
+        "completed": 17,
+        "idle_s": 174.4452,
+        "mean": 0.419,
+        "origins": {
+          "scoutse": 17
+        },
+        "start_min": 35
+      },
+      {
+        "completed": 13,
+        "idle_s": 170.4222,
+        "mean": 0.432,
+        "origins": {
+          "scoutse": 13
+        },
+        "start_min": 40
+      },
+      {
+        "completed": 18,
+        "idle_s": 178.7217,
+        "mean": 0.404,
+        "origins": {
+          "scoutse": 18
+        },
+        "start_min": 45
+      },
+      {
+        "completed": 17,
+        "idle_s": 171.7529,
+        "mean": 0.427,
+        "origins": {
+          "scoutse": 17
+        },
+        "start_min": 50
+      },
+      {
+        "completed": 17,
+        "idle_s": 197.6736,
+        "mean": 0.341,
+        "origins": {
+          "scoutse": 17
+        },
+        "start_min": 55
+      }
+    ],
+    "verified": 4517,
+    "worker_http": {
+      "gaps": 174,
+      "idle_pct": 36.43,
+      "idle_s": 1311.4794,
+      "longest_s": 40.5923,
+      "mean": 9.182,
+      "p90_gap_s": 10.2819,
+      "peak": 40,
+      "single_s": 603.9565
+    }
+  },
+  "trace": "d2366244e1cf81b0b9184da4311454674421cb336edfe0e04056734bb96eeace"
+}
