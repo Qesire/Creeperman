@@ -9,10 +9,13 @@ from datetime import date
 import re
 from urllib.parse import urlsplit
 
+from . import arsvi_directory as arsvi, birzeit_directory as birzeit
 from .common import require
 from .issue_catalogs import DLIB, ISSUES, MONTHS, PAGES, WEBBY, original_pattern
 
 ROOTS = {
+    "arsvi": arsvi.ROOT,
+    "birzeit": birzeit.ROOT,
     "botany": "https://www.ou.edu/cas/botany-micro/bot-linx/index.shtml",
     "ncsa": "https://www.kitchencloset.com/realstuff/ncsa/whats_new-archive/1996/",
     "sparrow": "https://www.hedweb.com/siteoday/",
@@ -37,6 +40,8 @@ CONTINUATIONS = {k+"2": k for k in SUBJECTS}
 
 # Path, rank, source-tree group, role, collection, area.
 ROUTES = {
+    "arsvi": arsvi.ROUTE,
+    "birzeit": birzeit.ROUTE,
     "botany": (r"/cas/botany-micro/bot-linx/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(9[6-9]|0[01])\.shtml",
                3, "A5", "directory", "botanical-links", "us"),
     "ncsa": (r"/realstuff/ncsa/whats_new-archive/1996/whats-new-960([1-6])\.html",
@@ -85,6 +90,10 @@ def route(key, url):
 
 
 def check_index(key, text):
+    if key == "arsvi":
+        arsvi.check_index(text)
+    if key == "birzeit":
+        birzeit.check_index(text)
     if key in WEBBY:
         require(f'<option value="{ROOTS[key]}" selected>{WEBBY[key][0]}</option>' in text,
                 "wrong Webby press archive")
@@ -113,6 +122,10 @@ def years(key, url, label, before, section):
         return ()
     path = urlsplit(url).path
     label = " ".join(label.split())
+    if key == "arsvi":
+        return arsvi.years(url, label, before)
+    if key == "birzeit":
+        return birzeit.years(url, label)
     if key == "botany":
         year = 1900+int(m[2]) if m[2].startswith("9") else 2000+int(m[2])
         if label in MONTHS and label[:3].lower() == m[1] and section == year:
@@ -122,6 +135,8 @@ def years(key, url, label, before, section):
         year, _, expected = WEBBY[key]
         return (year,) if label == expected else ()
     if key in DLIB:
+        if key == "dlib01" and label == "In Print":
+            return (DLIB[key],)
         return (DLIB[key],) if label.casefold() == "pointers in this column" else ()
     if key == "ncsa":
         if label == path.rsplit("/", 1)[1]:

@@ -11,7 +11,7 @@ WEBBY = {
     "webby00": (2000, "stars-turn-out-to-honor-the-best-web-sites-of-the-year-at-the-webby-awards-2000",
                 "Stars Turn Out to Honor the Best Web Sites of the Year at The Webby Awards 2000"),
 }
-DLIB = {"dlib98": 1998, "dlib00": 2000}
+DLIB = {"dlib98": 1998, "dlib99": 1999, "dlib00": 2000, "dlib01": 2001}
 PRESS = "https://www.webbyawards.com/press/press-releases/"
 ARCHIVE = "https://www.dlib.org/"
 CATALOGS = {"webby": PRESS, **{"dlibyear"+k[-2:]: ARCHIVE+f"back{y}.html" for k, y in DLIB.items()}}

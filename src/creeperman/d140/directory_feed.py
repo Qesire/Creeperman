@@ -17,7 +17,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
-from . import historical_indexes as historical, issue_catalogs
+from . import education_catalog, historical_indexes as historical, issue_catalogs
 from .acquire import Acquisition, Stop, open_source
 from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
@@ -25,12 +25,13 @@ from .lsm_directory import ARCHIVE
 
 INDEXES = {
     **historical.ROOTS,
+    **education_catalog.INDEXES,
     **issue_catalogs.CATALOGS,
     **issue_catalogs.PAGES,
     **{next_key: historical.ROOTS[k]+"?page=1" for next_key, k in historical.CONTINUATIONS.items()},
     "lsm": ARCHIVE,
     "impress": "https://internet.watch.impress.co.jp/www/backno/kikaku.htm",
-    "education": "https://www.educationworld.com/awards/past/months/arc_r0599.shtml",
+    "education": education_catalog.LEGACY,
 }
 
 
@@ -41,6 +42,8 @@ def index_requests(key):
 
 
 def _family(page):
+    if page in education_catalog.INDEXES:
+        return "education"
     if page in issue_catalogs.ISSUES:
         return issue_catalogs.ISSUES[page][0]
     return historical.CONTINUATIONS.get(page, page)
@@ -199,6 +202,8 @@ class _Links(HTMLParser):
 
 def candidates(key, body, *, next_pages=None):
     """Search observed links, binding article and edition dates to their indexes."""
+    if key in education_catalog.INDEXES:
+        return education_catalog.candidates(key, body)
     base = INDEXES[key]
     page_key = key
     key = _family(page_key)
@@ -206,7 +211,7 @@ def candidates(key, body, *, next_pages=None):
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
-        text = body.decode("cp932" if key == "impress" else "latin1")
+        text = body.decode("cp932" if key in ("impress", "arsvi") else "latin1")
     if key in issue_catalogs.CATALOGS:
         observed = issue_catalogs.children(key, text)
         if next_pages is not None:
@@ -227,7 +232,11 @@ def candidates(key, body, *, next_pages=None):
         target = href
         if key in historical.DLIB:
             number = issue_catalogs.ISSUES[page_key][1]
-            if href != f"{number:02d}clips.html#pointers":
+            if key == "dlib01" and href == f"{number:02d}clips.html" and label.strip() == "In Print":
+                # The 2001 table of contents links the column through its first
+                # subsection. Its date alone cannot identify a listed website.
+                pass
+            elif href != f"{number:02d}clips.html#pointers":
                 continue
             target = href.split("#")[0]
         if not label.strip() or re.search(r"[\x00-\x20\\#?]", target):
@@ -299,6 +308,8 @@ def prepare(hub, key, provider, item, history=None):
                   format="text" if key == "lsm" else "html")
     if key in ("lsm", "ncsa"):
         source["charset"] = "iso-8859-1"
+    elif key == "arsvi":
+        source["charset"] = "cp932"
     return hub.prepare(source, provider=provider, transport="https", contract="directory-"+key+"-v1",
                        priority=item["rank"], requests_max=3 if key == "education" else index_requests(key),
                        bytes_max=4*MIB, input_max_bytes=3*MIB,
@@ -308,7 +319,7 @@ def prepare(hub, key, provider, item, history=None):
 class Feed:
     """One lookahead buffer per provider, continuously consumed by the normal claim path."""
 
-    def __init__(self, hub, root, *, providers, max_pending=3, history=None, acquire=False,
+    def __init__(self, hub, root, *, providers, max_pending=None, history=None, acquire=False,
                  agent="Creeperman-D140", opener=open_source, exclude=()):
         require(hub.publisher and providers and set(providers) <= INDEXES.keys()
                 and not set(providers).intersection(historical.CONTINUATIONS.keys() | issue_catalogs.PAGES.keys()),
@@ -317,31 +328,34 @@ class Feed:
         require(len(hosts) == len(set(providers.values())), "one provider per directory host")
         self.root = root
         self.indexes = {k: Index(hub, root, k, p, opener=opener, agent=agent) for k, p in providers.items()}
+        if max_pending is None:
+            max_pending = min(2*hub.discovery["high"], hub.discovery["max_pending"])
         self.limit = integer(max_pending, 1, hub.discovery["max_pending"])
+        self.inventory = {}
         self.history, self.acquire = history, acquire
         self.exclude = set(exclude)
         self.pending, self.next_check, self.futures = {}, {}, {}
         self.problems = {}
         self.cooldowns = {}
 
-    def _fill(self, index, pending):
+    def _demand(self, index):
         from . import gate
 
-        hub, provider = index.control, index.provider
+        hub = index.control
         with database(hub.path) as db:
             db.execute("BEGIN")
-            request = dict(index._request()["discovery"], provider=provider)
-            demand, _ = gate._demand(hub, db, hub.clock(), request, observe_pages=True)
-            if not demand:
-                return 0
-            depth = db.execute("""SELECT count(*) FROM (
-                SELECT task_id FROM tasks WHERE provider=? AND state IN ('READY','LEASED','DEFERRED')
-                UNION ALL
-                SELECT b.batch_id FROM batches b JOIN tasks t USING(task_id)
-                WHERE t.provider=? AND b.state='PENDING' AND b.lost IS NULL
-                LIMIT ?)""", (provider, provider, self.limit)).fetchone()[0]
-        added = 0
-        while pending and added < min(self.limit-depth, demand):
+            request = dict(index._request()["discovery"], provider=index.provider, directory_index=index.key)
+            return gate._demand(hub, db, hub.clock(), request, observe_pages=True,
+                                directory_limit=self.limit, inventory=self.inventory)
+
+    def _fill(self, index, pending, *, bounded=True):
+        hub, provider = index.control, index.provider
+        demand, _ = self._demand(index)
+        added = scanned = 0
+        # Resume a long prefix of already processed originals across ticks
+        # so another provider can enqueue while a restarted feed catches up.
+        while pending and added < demand and (not bounded or scanned < max(16, 2*demand)):
+            scanned += 1
             item = pending[-1]
             route = _family(index.key)
             prepared = prepare(hub, route, provider, item, self.history)
@@ -351,7 +365,7 @@ class Feed:
             added += int(bool(result["created"]) and result["state"] == "READY")
         return added
 
-    def _step(self, key, index, pool):
+    def _step(self, key, index, pool, *, bounded=True):
         if key in self.problems:
             return self.problems[key], 0
         if time.monotonic() < self.next_check.get(key, 0):
@@ -363,13 +377,11 @@ class Feed:
                 if self.acquire and not any(p.exists() for p in (index.journal, index.snapshot, index.review)):
                     if time.monotonic() < self.cooldowns.get(index.provider, 0):
                         return "cooldown", 0
-                    from . import gate
-                    hub = index.control
-                    with database(hub.path) as db:
-                        db.execute("BEGIN")
-                        request = dict(index._request()["discovery"], provider=index.provider)
-                        demand, reason = gate._demand(hub, db, hub.clock(), request, observe_pages=True)
+                    if index.provider in self._blocked:
+                        return self._blocked[index.provider], 0
+                    demand, reason = self._demand(index)
                     if not demand:
+                        self._blocked[index.provider] = reason
                         return reason, 0
                 self.futures[key] = pool.submit(index.read, acquire=self.acquire)
             if not self.futures[key].done():
@@ -379,7 +391,7 @@ class Feed:
                 reason = getattr(index, "wait_reason", "missing_index")
                 delay = 1 if reason in ("no_online_capacity", "buffered") else max(1, index.wait)
                 self.next_check[key] = time.monotonic() + delay
-                if reason == "cooldown" or reason.startswith("service_backoff_"):
+                if reason in ("cooldown", "original_reserved") or reason.startswith("service_backoff_"):
                     self.cooldowns[index.provider] = self.next_check[key]
                 return reason, 0
             next_pages = set()
@@ -396,7 +408,7 @@ class Feed:
         # disjoint subsets of the collections on a shared host.
         lane = next(k for k, url in INDEXES.items() if urlsplit(url).hostname == urlsplit(index.url).hostname)
         with collector_lock(self.root/lane/"fill"):
-            count = self._fill(index, pending)
+            count = self._fill(index, pending, bounded=bounded)
         return len(pending), count
 
     def once(self, pool):
@@ -414,10 +426,12 @@ class Feed:
                 wait(list(self.futures.values()))
 
     def tick(self, pool, *, visited=None):
+        self._blocked = {}
+        self.inventory = {}
         added, status = {}, dict(visited or {})
         # Rotate registered families after a successful enqueue, even when
         # the provider has only one open place.
-        # Interleave the same month across years while the two D-Lib
+        # Interleave the same month across years while the D-Lib
         # archives share a single budget. Other providers retain rotation.
         issues = iter(sorted((k for k in self.indexes if k in issue_catalogs.ISSUES),
                              key=lambda k: issue_catalogs.ISSUES[k][1]))
@@ -427,7 +441,7 @@ class Feed:
                 continue
             index = self.indexes[key]
             try:
-                status[key], count = self._step(key, index, pool)
+                status[key], count = self._step(key, index, pool, bounded=visited is None)
                 if key in self.pending:
                     added[key] = count
                 if count and any(k != key and other.provider == index.provider
@@ -442,4 +456,4 @@ class Feed:
         for key in self.indexes.keys()-status.keys():
             status[key] = "reading"
         return dict(state="feeding" if any(status.values()) else "exhausted",
-                    pending=status, created=added)
+                    pending=status, created=added, inventory=self.inventory)

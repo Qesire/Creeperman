@@ -17,6 +17,7 @@ from functools import lru_cache, partial
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 from .. import robots_http
+from . import education_catalog
 from ..source_network import ROBOTS_BYTES, _rate_interval, _retry_after, public_url
 from .common import CHUNK, require, sync
 from .pacing import ResponseClock
@@ -523,8 +524,8 @@ class Acquisition:
                     self.memo.stage(self, headers, target.getvalue())
                 return url, headers
             following = public_url(urljoin(url, headers.get("location", "")))
-            if self.lease.get("contract") == "directory-education-v1" and not re.fullmatch(
-                    r"https://www\.educationworld\.com/awards/past/r0599-\d\d\.shtml", following or ""):
+            if (self.lease.get("contract") == "directory-education-v1"
+                    and not education_catalog.same_issue(self.url, following)):
                 raise Stop("redirect_outside_issue", "blocked")
             if (self.grant.get("ia_item_servers") and url == self.url and following
                     and url.startswith("https://archive.org/download/") and not self.item_servers):

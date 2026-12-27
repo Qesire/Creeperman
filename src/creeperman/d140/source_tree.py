@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 import re
 from urllib.parse import unquote, urlsplit
 
-from . import portfolio
+from . import education_catalog, portfolio
 from .common import fingerprint
 
 VERSION = "potential-v1"
@@ -189,9 +189,8 @@ def classify(task):
             r"https://internet\.watch\.impress\.co\.jp/www/article/(?:9[6-9]|(?:199[6-9]|200[01])/)"
             r"\d{4}/[a-zA-Z0-9_-]+\.html?", identity):
         return Leaf("A5", provider, "directory", "internet-watch", "features", "jp", year, _part("kikaku"))
-    if contract == "directory-education-v1" and fmt == "html" and re.fullmatch(
-            r"https://www\.educationworld\.com/awards/past/r0599-\d\d\.shtml", identity):
-        return Leaf("A5", provider, "directory", "education-world", "reviews", "us", year, _part("r0599"))
+    if contract == "directory-education-v1" and fmt == "html" and (issue := education_catalog.issue(identity)):
+        return Leaf("A5", provider, "directory", "education-world", "reviews", "us", year, _part(issue))
     if provider == "ibiblio" and contract == "retained-lsm-v1":
         return Leaf("R", provider, "software-index", "lsm", label(fmt), "", year, _part(path))
     words = _words(family+" "+stem+" "+provider)

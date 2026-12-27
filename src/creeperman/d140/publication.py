@@ -20,6 +20,8 @@ def _fields(r):
 
 
 DDL = f"""
+CREATE INDEX IF NOT EXISTS active_directory_tasks ON tasks(provider,state)
+ WHERE state IN ('READY','LEASED','DEFERRED');
 CREATE TABLE IF NOT EXISTS published(
  task TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,provider TEXT NOT NULL,
  format TEXT NOT NULL,shape TEXT NOT NULL,version TEXT NOT NULL,network INTEGER NOT NULL,

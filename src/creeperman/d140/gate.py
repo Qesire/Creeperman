@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS discovery_attempts(
  window INTEGER,issued REAL,expires REAL,requests_max INTEGER,bytes_max INTEGER,reported REAL,reason TEXT,
  cost BLOB,report_hash TEXT,receipt BLOB);
 CREATE INDEX IF NOT EXISTS discovery_history ON discovery_attempts(lane,issued);
+CREATE INDEX IF NOT EXISTS directory_response_history ON discovery_attempts(provider,issued)
+ WHERE lane='pages' AND reason='directory_index_received';
 CREATE INDEX IF NOT EXISTS active_searches ON discovery_attempts(provider,lane,expires)
  WHERE reported IS NULL;
 CREATE TABLE IF NOT EXISTS discovery_responses(
@@ -164,7 +166,7 @@ def _sealed_editions(db):
     return queued
 
 
-def _demand(frontier, db, now, request, *, observe_pages=False):
+def _demand(frontier, db, now, request, *, observe_pages=False, directory_limit=None, inventory=None):
     cfg = frontier.discovery
     if observe_pages:
         require(request["lane"] == "pages" and request.get("provider") in cfg["providers"],
@@ -195,6 +197,9 @@ def _demand(frontier, db, now, request, *, observe_pages=False):
     if frontier.publisher:
         from .publication import demand
         provider = request.get("provider")
+        if provider and request["lane"] == "pages" and request.get("directory_index") is not None:
+            from . import directory_stock
+            return directory_stock.demand(frontier, db, now, caps, nodes, rooms, provider, directory_limit, inventory)
         # The first question (no URL) only wakes a discovery lane. Evaluate
         # its configured original providers independently. A real HTTP grant
         # must still pass the URL-bound, per-service check below.
@@ -317,6 +322,10 @@ def claim(frontier, db, node, body, now):
     if index is not None:
         requests = index_requests(index)
         require(ceiling["requests_max"] >= requests, "budget directory robots check")
+        if frontier.publisher:
+            from . import directory_stock
+            if directory_stock.protects_download(frontier, db, now, provider, requests, ceiling["bytes_max"]):
+                return {**result, "state": "original_reserved", "retry_after_s": 1}
     require(not publisher or requests >= 2, "budget the publisher robots request")
     require(not periodical or requests >= 2, "budget the IA robots request")
     reserve = {"provider": provider, "reuse": None, "requests_max": requests, "bytes_max": ceiling["bytes_max"]}

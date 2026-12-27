@@ -24,6 +24,11 @@ def subject(key):
 
 
 PAGES = {
+    "arsvi": ('<title>関連ホームページ，等</title><h1>関連ホームページ，等</h1>※1999年登録分（1707）は'
+              '<a href="01999.htm">別に掲載</a>').encode("cp932"),
+    "birzeit": (b"<title>The Complete Guide to Palestine's Websites</title>"
+                b'<body data-wayback-url="https://web.archive.org/web/20000815060916id_/http://www.birzeit.edu:80/links/">'
+                b'CATEGORY INDEX: <a href="/sites/birzeit.edu/links/inc.html">Internet &amp; Computers</a></body>'),
     "botany": b'<p>1998: <a href="jul98.shtml">July</a></p>',
     "ncsa": (b'<title>Index of /realstuff/ncsa/whats_new-archive/1996/</title>'
              b'<a href="whats-new-9601.html">whats-new-9601.html</a>'),
@@ -50,9 +55,9 @@ PAGES = {
 @pytest.mark.parametrize("key", hi.ROOTS)
 def test_routes_can_be_ranked_without_assigning_year(key):
     data = PAGES[key]
-    row, = feed.candidates(key, data+data)
+    row, = feed.candidates(key, data if key in ("arsvi", "birzeit") else data+data)
     url = row["url"]
-    assert row["index"] == feed.INDEXES[key] and row["index_sha256"] == hashlib.sha256(data+data).hexdigest()
+    assert row["index"] == feed.INDEXES[key] and row["index_sha256"] == hashlib.sha256(data if key in ("arsvi", "birzeit") else data+data).hexdigest()
     assert not hi.route(key, url+"?a") and not hi.route(key, url.replace("https:", "http:"))
     leaf = source_tree.classify(dict(contract=f"directory-{key}-v1", format="html", source_url=url,
                                     provider="registered", origin_family=key))
