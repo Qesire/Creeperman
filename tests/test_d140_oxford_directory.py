@@ -86,3 +86,18 @@ def test_multiple_links_require_explicit_mirror_labels():
     results = cti.entries(URL, body.encode())
     assert [r["witness"]["address_label"] for r in results] == list(labels)
     assert not cti.entries(URL, body.replace("US mirror site:", "See also:").encode())
+
+
+def test_december_special_only_signed_final_link():
+    url = URL.replace("may.htm", "dec.html")
+    intro = (INTRO.replace("May", "December").replace("December 1999</td>",
+             "December 1999 - The Millennium and Apocalyptic Visions</td>")
+             .replace('<b><font size="+1">Éditions</font></b>',
+                      '<b>Course</b> <a href="http://inline.example.org/">Reading</a>'))
+    end = END.replace("31 August", "21 December").replace("/news/may", "/news/dec.html")
+    body = intro + "<b>" + link(ADDRESS) + "</b>" + end
+    result, = cti.entries(url, body.encode())
+    assert result["selector"]["reference"] == ADDRESS and result["witness"]["edition"] == "1999-12"
+    for old, new in [("Visions", "Studies"), ("(SS)", ""), ("<b><a", "<a"),
+                     ("21 December", "15 November"), ("December 1999 -", "May 1999 -")]:
+        assert not cti.entries(url, body.replace(old, new).encode())
