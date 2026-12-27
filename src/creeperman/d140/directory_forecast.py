@@ -83,11 +83,11 @@ def _supply(hub, db, now, index, limit, nodes, rooms, lead, download):
     left = room(hub, db, now, name)
     mean = db.execute("""SELECT avg(requests),avg(bytes),avg(dt) FROM (
         SELECT a.requests,a.bytes,coalesce(n.at,a.reported)-a.issued AS dt
-        FROM (SELECT attempt_id,task_id,issued,reported,requests,bytes,outcome,late,unknown
+        FROM (SELECT rowid AS seq,attempt_id,task_id,issued,reported,requests,bytes,outcome,late,unknown
               FROM attempts ORDER BY rowid DESC LIMIT 512) a
         JOIN tasks t USING(task_id) LEFT JOIN network_finished n USING(attempt_id)
-        WHERE t.provider=? AND a.issued>=? AND a.outcome='complete' AND a.requests>0
-          AND a.late=0 AND NOT coalesce(a.unknown,0) LIMIT 16)""",
+        WHERE t.provider=? AND a.issued>=? AND a.outcome IN ('complete','blocked') AND a.requests>0
+          AND a.late=0 AND NOT coalesce(a.unknown,0) ORDER BY a.seq DESC LIMIT 16)""",
         (name, now-hub.discovery["online_s"])).fetchone()
     for k in (0, 1):
         ready = fund(left[k], ready, reserve[k], mean[k])

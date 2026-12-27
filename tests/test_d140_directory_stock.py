@@ -140,3 +140,21 @@ def test_2001_explicit_first_subsection_only():
     assert item["years"] == [2001] and item["url"].endswith("january01/01clips.html")
     for wrong in (source.replace(b"01clips", b"02clips"), source.replace(b"In Print", b"News")):
         assert not feed.candidates("dlib01", wrong)
+
+
+def test_terminal_404_depletes_stock_and_live_robots_extends_refill(tmp_path):
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    with database(hub.path, write=True) as db:
+        for i, item in enumerate(feed.candidates("education", EDUCATION)):
+            task = hub.register(db, feed.prepare(hub, "education", "education", item))["task_id"]
+            db.execute("""INSERT INTO attempts(attempt_id,task_id,issued,reported,late,unknown,requests,outcome)
+                          VALUES(?,?,90,92,0,0,1,?)""",
+                       (f"done-{i}", task, "blocked" if i else "complete"))
+        first = stock.measure(db, 100, "education", 80, 2, 12)
+        assert first["consumption_s"] == .2 and first["completions_s"] == .1
+        db.execute("INSERT INTO provider_feedback(provider,delay,robots) VALUES('education',5,10)")
+        paced = stock.measure(db, 100, "education", 80, 2, 12)
+        assert paced["interval_s"] == 10 and paced["target"] > first["target"]
+        db.execute("UPDATE provider_feedback SET header_rate=20")
+        assert stock.measure(db, 100, "education", 80, 2, 12)["interval_s"] == 20

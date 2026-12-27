@@ -11,30 +11,34 @@ def _p90(values):
     return sorted(values)[ceil(.9 * len(values))-1] if values else 0.0
 
 
-def target(now, samples, searches, interval, minimum, maximum):
+def target(now, samples, searches, interval, minimum, maximum, *, completed=None):
     """A ready reserve for one replenishment plus a second cycle when refilling.
 
     Samples are (issued, network released, reported). The denominator includes
     gaps between jobs and time since the last completion, never idle polls.
     """
-    rate = len(samples) / max(1., now - min(s[0] for s in samples)) if samples else 0.
+    span = max(1., now - min(s[0] for s in samples)) if samples else 1.
+    rate = len(samples) / span
+    successful = len(samples) if completed is None else completed
     download = _p90([end-start for start, end, _ in samples])
     lookup = _p90(searches)
     cycle = lookup + interval + .5  # one feed tick after the provider opens
     low = min(maximum, max(minimum, ceil(rate * (cycle + download))))
     high = min(maximum, max(low + 1, ceil(rate * (2*cycle + download))))
     return dict(low=low, target=high, limit=maximum, samples=len(samples), indexes=len(searches),
-                completions_s=round(rate, 5), index_p90_s=round(lookup, 3), network_p90_s=round(download, 3))
+                consumption_s=round(rate, 5), completions_s=round(successful/span, 5), interval_s=interval,
+                index_p90_s=round(lookup, 3), network_p90_s=round(download, 3))
 
 
 def measure(db, now, provider, horizon, minimum, maximum, *, search_horizon=None):
     # Bound work even after years of ledger accumulation. Joining before
     # LIMIT would scan the entire attempts table for a new or idle origin.
-    samples = db.execute("""SELECT a.issued,coalesce(n.at,a.reported),a.reported
+    # Terminal refusals also consume a queue entry. Retries reuse their entry.
+    rows = db.execute("""SELECT a.issued,coalesce(n.at,a.reported),a.reported,a.outcome
         FROM (SELECT rowid AS seq,attempt_id,task_id,issued,reported,late,outcome,requests,unknown
               FROM attempts ORDER BY rowid DESC LIMIT 512) a
         JOIN tasks t ON a.task_id=t.task_id LEFT JOIN network_finished n ON n.attempt_id=a.attempt_id
-        WHERE t.provider=? AND a.outcome='complete' AND a.late=0 AND a.requests>0
+        WHERE t.provider=? AND a.outcome IN ('complete','blocked') AND a.late=0 AND a.requests>0
         AND NOT coalesce(a.unknown,0) AND a.issued>=? AND a.reported<=?
         AND coalesce(n.at,a.reported) BETWEEN a.issued AND a.reported
         ORDER BY a.seq DESC LIMIT 16""",
@@ -43,8 +47,13 @@ def measure(db, now, provider, horizon, minimum, maximum, *, search_horizon=None
         WHERE provider=? AND lane='pages' AND reason='directory_index_received'
         AND issued>=? AND reported BETWEEN issued AND ? AND reported<expires
         ORDER BY issued DESC LIMIT 16""", (provider, now-(search_horizon or horizon), now))]
-    interval = db.execute("SELECT interval FROM providers WHERE provider=?", (provider,)).fetchone()[0]
-    return target(now, samples, searches, interval or 0, minimum, maximum)
+    # In adaptive mode the configured floor can be zero even on an origin
+    # whose robots or response headers mandate a long wait after each GET.
+    interval = db.execute("""SELECT max(p.interval,coalesce(f.header_rate,0),coalesce(f.robots,0))
+        FROM providers p LEFT JOIN provider_feedback f USING(provider) WHERE p.provider=?""",
+        (provider,)).fetchone()[0]
+    return target(now, [row[:3] for row in rows], searches, interval, minimum, maximum,
+                  completed=sum(row[3] == "complete" for row in rows))
 
 
 def obligations(db, provider, limit):
