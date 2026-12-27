@@ -21,6 +21,7 @@ from weakref import WeakSet
 from .. import source_semantics
 from ..locking import CollectorBusy, collector_lock
 from . import dlib_features, edu_sites, education_catalog, historical_indexes as historical, issue_catalogs
+from . import announcement_calendar
 from . import press_archive, project_announcements, reference_guides, resource_archives, tidbits_archive, web_awards
 from . import crln_archive, debian_issues, ioad, na_archive, uk_surveys, w3_news, watch_columns, watch_periods
 from .acquire import Acquisition, PeerBackoff, Stop, open_source
@@ -28,7 +29,8 @@ from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
 from .lsm_directory import ARCHIVE
 
-_ADAPTERS = {key: module for module in (reference_guides, resource_archives, web_awards, project_announcements, press_archive)
+_ADAPTERS = {key: module for module in (reference_guides, resource_archives, web_awards, project_announcements,
+                                        press_archive, announcement_calendar)
              for key in module.ROOTS}
 _GUIDES = {key: module.ROOTS[key] for key, module in _ADAPTERS.items()}
 _GUIDES["tidbits"] = tidbits_archive.ROOT
@@ -76,6 +78,12 @@ def index_hops(key, *, forecast=False):
         # require them to be funded, synthesize links or stop there.
         return 3 + (5 if forecast else 0)
     return 3 if key == "edusites" else 2 if key in CATALOGS else 1
+
+
+def remaining_hops(index, *, forecast=False):
+    if index.key.startswith("delorie-"):
+        return announcement_calendar.remaining(index.url) or 1
+    return index_hops(index.key, forecast=forecast)
 
 
 def index_requests(key):
@@ -139,6 +147,15 @@ class Index(Owner):
         super().__init__(root/key, hub, self, node=cfg["node"], kind=hub.kind, lane="pages",
                          limits=hub.limits, opener=opener, clock=hub.clock, agent=agent)
         self.snapshot = self.state/"index.json"
+        # When a previously generic lead gains a specialist, the canonical
+        # key changes. Replay its prior receipt in place. Grant ownership
+        # and content are checked again by _verified before parsing.
+        self.prior_state = None
+        if _family(key) in _GUIDES and not self.snapshot.exists():
+            self.prior_state = root/("learned-"+fingerprint(url))
+            prior = self.prior_state/"index.json"
+            if prior.is_file():
+                self.snapshot = prior
         # This hint only orders work within a provider. The reader still
         # checks current journal state and verifies every receipt.
         self.restored = self.snapshot.is_file()
@@ -180,6 +197,7 @@ class Index(Owner):
             save(self.review, item)
             return
         self._verified(item)
+        self.snapshot = self.state/"index.json"
         save(self.snapshot, item)
 
     def _expanded_grant(self, item):
@@ -205,6 +223,9 @@ class Index(Owner):
                 if not acquire or not self._expanded_grant(item):
                     raise ValueError("blocked directory index " + reason)
                 self.review.replace(self.state/("review-"+fingerprint(item)+".json"))
+            if self.prior_state and self.prior_state.is_dir():
+                require(not (self.prior_state/self.journal.name).exists()
+                        and not (self.prior_state/self.review.name).exists(), "unresolved prior directory index")
             if self.snapshot.exists():
                 return self._verified(decode(self.snapshot.read_bytes()))
             if not acquire or self.withdrawn:
@@ -559,6 +580,16 @@ class Feed:
                             for name in growth["providers"]), "invalid directory growth scope")
             self._refresh()
 
+    def profile_changed(self):
+        """A local atomic replacement wakes a drained feed without any RPC or GET."""
+        if self.growth is None:
+            return False
+        try:
+            info = Path(self.growth["profile"]).stat()
+        except OSError:
+            return self.revision is not None
+        return (info.st_ino, info.st_size, info.st_mtime_ns) != self.revision
+
     def _refresh(self):
         from . import directory_growth, directory_yield
 
@@ -736,10 +767,17 @@ class Feed:
         if not capacity:
             return not peers
         # Only witnessed siblings of the same paginated archive overlap.
-        if any(_page_group(self.learned_roots, k) != root for k in peers):
+        remaining = demand - len(peers) * capacity
+        if remaining <= 0 or any(_page_group(self.learned_roots, k) != root for k in peers):
             return False
-        staged = sum(len(items) for k, items in self.pending.items() if _page_group(self.learned_roots, k) == root)
-        return staged + len(peers) * capacity < demand
+        # A restored archive can leave thousands of empty calendars behind.
+        # Count the staged items once, only if a reader might actually fit.
+        if getattr(self, "_staged", None) is None:
+            self._staged = Counter()
+            for name, items in self.pending.items():
+                if items:
+                    self._staged[_page_group(self.learned_roots, name)] += len(items)
+        return self._staged[root] < remaining
 
     def _step(self, key, index, pool, *, bounded=True, first=False):
         if key in self.problems:
@@ -877,14 +915,22 @@ class Feed:
     def _order(self, keys):
         """Drain completed reads and give independent origins the next open slots."""
         inflight = Counter(self.indexes[k].provider for k, f in self.futures.items() if not f.done())
+        staged_turns = Counter()
         now = time.monotonic()
 
         def order(key):
             if key in self.futures:
                 return (0,)
-            if key in self.pending or key in self.problems or self.next_check.get(key, 0) > now:
+            if key in self.problems or self.next_check.get(key, 0) > now:
                 return (1,)
             provider = self.indexes[key].provider
+            if key in self.pending:
+                # Replaying one page of duplicates may not produce even a
+                # first job. Give each peer a turn before trying its siblings.
+                if not self.pending[key]:
+                    return (1,)
+                staged_turns[provider] += 1
+                return (1, staged_turns[provider])
             inflight[provider] += 1
             return (2, inflight[provider], self._turns.get(provider, 0))
 
@@ -893,7 +939,7 @@ class Feed:
         # ahead of the only paid month that has work ready to publish.
         # Preserve the relative order of *other* providers, including ties.
         ordered = sorted(keys, key=order)
-        paid = {self.indexes[k].provider for k in ordered if self.indexes[k].restored
+        paid = {self.indexes[k].provider for k in ordered if (self.indexes[k].restored or k.startswith("delorie-"))
                 and k not in self.pending and k not in self.futures and k not in self.problems
                 and self.next_check.get(k, 0) <= now}
         if paid:
@@ -904,7 +950,11 @@ class Feed:
                         and key not in self.problems and self.next_check.get(key, 0) <= now):
                     positions[provider].append(n)
             for slots in positions.values():
-                work = sorted((ordered[i] for i in slots), key=lambda k: not self.indexes[k].restored)
+                # Within a calendar follow the shortest witnessed path to
+                # a document before spending a turn on another whole year.
+                work = sorted((ordered[i] for i in slots), key=lambda k: (
+                    not self.indexes[k].restored,
+                    remaining_hops(self.indexes[k]) if k.startswith("delorie-") else 1))
                 for i, key in zip(slots, work):
                     ordered[i] = key
         return ordered
@@ -914,6 +964,7 @@ class Feed:
         self._replaying = False
         self._refilling = {}
         self._read_demand = {}
+        self._staged = None
         width = self.hub.limits.connections
         self._width = min(width, getattr(pool, "_max_workers", width))
         self.inventory = {}
@@ -922,7 +973,9 @@ class Feed:
             self._refresh()
         self._readers = {f for f in self._readers if not f.done()}
         if not self.indexes:
-            forecast = dict(activated=[], independent_needed=2, viable=0, learned=0)
+            forecast = dict(activated=[], independent_needed=2, viable=0, learned=0,
+                            registered_services=len(self.hub.discovery["providers"]), routed_services=0,
+                            stocked_services=0, funded_services=[])
             if self.profile_error:
                 forecast["profile_error"] = self.profile_error
             return dict(state="feeding", pending={}, created={}, inventory={}, forecast=forecast)
@@ -949,6 +1002,7 @@ class Feed:
 
         def visit(key, first):
             index = self.indexes[key]
+            before = len(self.pending.get(key, ()))
             try:
                 status[key], count = self._step(key, index, pool, bounded=visited is None, first=first)
                 if count:
@@ -964,6 +1018,13 @@ class Feed:
             except (OSError, CollectorBusy, sqlite3.OperationalError) as exc:
                 self.next_check[key] = time.monotonic() + 30
                 status[key] = "unavailable: " + type(exc).__name__
+            finally:
+                # A reader may finish immediately. Duplicate skips and
+                # committed waves also move the cursor before a later error.
+                if self._staged is not None:
+                    change = len(self.pending.get(key, ())) - before
+                    if change:
+                        self._staged[_page_group(self.learned_roots, key)] += change
 
         # Get an empty origin's first usable job into the shared queue before
         # spending a whole refill on another host. Keep single-origin throughput.

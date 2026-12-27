@@ -246,6 +246,61 @@ def projection(db):
                 originals=sorted({r[0] for r in db.execute("SELECT original FROM debits WHERE original IS NOT NULL")}))
 
 
+def _lead_order(item, specialists):
+    """Rank the best witnessed path of each cold service before its siblings."""
+    w = item["witness"]
+    # A specialized parser, a direct directory or editorial lead and a
+    # general archive require successively more interpretation. Number of
+    # unique referring providers breaks ties. Repeated articles cannot vote.
+    group = (0 if w["url"] in specialists else 1 if w["signal"] in issue_growth._RANK
+             else 2 if w["signal"] == "editorial" else 3)
+    return group, -len(set(item["parents"]))
+
+
+def _specialists():
+    from . import directory_feed, linuxfr_archive
+    return {url for k, url in directory_feed.INDEXES.items() if k not in directory_feed.PAGES
+            and k not in directory_feed.historical.CONTINUATIONS} | {linuxfr_archive.ROOT}
+
+
+def prospects(data, config):
+    """Group a trusted projection for local review. This file grants no network access."""
+    require(config["role"] == "frontier" and config["data_kind"] == "recorded"
+            and data["schema"] == SCHEMA, "expected recorded directory configuration")
+    policies = config["frontier"]["providers"]
+    scope = set(config["directory_feed"]["growth"]["providers"])
+    require(scope <= policies.keys(), "unknown discovery provider")
+    hosts = {}
+    for name, rule in policies.items():
+        for h in rule["hosts"]:
+            require(h not in hosts, "ambiguous directory host")
+            hosts[h] = name
+    seen, specialists = set(data["originals"]), _specialists()
+    result = {}
+    for item in sorted(data["leads"], key=lambda x: _lead_order(x, specialists)):
+        w = item["witness"]
+        url = w["url"]
+        host = urlsplit(url).hostname
+        service = hosts.get(host)
+        if service in item["parents"] or fingerprint(url) in seen:
+            continue
+        # A parent publisher, personal subdomain or alias is not proof of
+        # independence. Group unknown www aliases for review only.
+        label = host.removeprefix("www.")
+        if label == urlsplit(w["parent"]).hostname.removeprefix("www."):
+            continue
+        status = "authorized" if service in scope else "outside_scope" if service else "unregistered"
+        key = status, service or label
+        row = result.setdefault(key, dict(status=status, provider=service, representative=host,
+                                signal=w["signal"], specialist=url in specialists, urls=[], parents=set()))
+        row["parents"].update(item["parents"])
+        row["urls"].append(url)
+    for row in result.values():
+        row["parents"] = sorted(row["parents"])
+    return dict(schema="d140.directory-prospects.v1", profile_sha256=fingerprint(data),
+                counts=dict(Counter(k[0] for k in result)), groups=list(result.values()))
+
+
 def main(argv=None):
     from ..locking import collector_lock
     from . import directory_watch
@@ -256,6 +311,8 @@ def main(argv=None):
     parser.add_argument("--frontier", type=Path, help="read-only Frontier sqlite file")
     parser.add_argument("--evidence", type=Path, help="PC directory with signed-off zstd segments")
     parser.add_argument("--review", nargs=2, metavar=("REVIEW_JSON_GZ", "PIN"))
+    parser.add_argument("--prospects-config", type=Path,
+                        help="write an independent-host review queue beside the private profile")
     parser.add_argument("--follow", action="store_true")
     parser.add_argument("--interval", type=float, default=5.)
     parser.add_argument("--stop-file", type=Path)
@@ -268,6 +325,7 @@ def main(argv=None):
     target = root/"profile.json"
     reviews = pinned(Path(args.review[0]), args.review[1]) if args.review else None
     captures = args.capture or []
+    config = decode(args.prospects_config.read_bytes()) if args.prospects_config else None
     with collector_lock(root/"learn"):
         initial = True
         while True:
@@ -283,6 +341,8 @@ def main(argv=None):
             # A crash before publication is repaired unconditionally on restart.
             if publish:
                 save(target, result, replace=True)
+                if config is not None:
+                    save(root/"prospects.json", prospects(result, config), replace=True)
                 hosts = {urlsplit(i["witness"]["url"]).hostname for i in result["leads"]}
                 print(wire(dict(added=added, hosts=len(hosts), leads=len(result["leads"]),
                                 profile_sha256=fingerprint(result), stats=result["stats"])).decode(), flush=True)
@@ -304,7 +364,8 @@ def profile(path, hub, allowed):
     seen = {digest(k) for k in data["originals"]}
     hosts = {host: name for name in allowed for host in hub.providers[name]["hosts"]}
     found = {}
-    for item in data["leads"]:
+    specialists = _specialists()
+    for item in sorted(data["leads"], key=lambda x: _lead_order(x, specialists)):
         w = item["witness"]
         url = w["url"]
         service = hosts.get(urlsplit(url).hostname)

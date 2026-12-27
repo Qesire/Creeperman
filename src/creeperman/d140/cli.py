@@ -363,7 +363,7 @@ class Node:
                     with ThreadPoolExecutor(max_workers=frontier.limits.connections) as pool:
                         def poll():
                             return service.tick(pool) if args.continuous else service.once(pool)
-                        return _run(poll, args)
+                        return _run(poll, args, changed=service.profile_changed if service.growth else None)
                 feeder = Feed(frontier, self.path(opts.pop("root")), history=queue,
                               acquire=args.acquire, **opts)
                 job = feeder.tick
@@ -670,8 +670,8 @@ def _run(job, args, *, changed=None, publisher=None):
         while (left := until - time.monotonic()) > 0:
             if args.stop_file and args.stop_file.exists():
                 return
-            if (changed and result["state"] in ("sources_exhausted", "awaiting_witness", "buffered", "backpressure")
-                    and changed()):
+            if (changed and result["state"] in ("sources_exhausted", "awaiting_witness", "buffered",
+                                                "backpressure", "exhausted") and changed()):
                 break
             time.sleep(min(left, pause))
             pause = min(.2 if fast_until and time.monotonic() < fast_until else 1, pause * 2)

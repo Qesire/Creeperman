@@ -22,6 +22,11 @@ from .common import CHUNK, require, sync
 from .pacing import ResponseClock, allowances
 
 
+# The Delorie CGI can return this exact message with status 200 for
+# both listings and originals. It is a service signal, not a document.
+_DEFER_BODY = b"Try again later.\n"
+
+
 class Stop(Exception):
     def __init__(self, reason, outcome="retry"):
         self.outcome, self.reason = outcome, reason
@@ -276,20 +281,23 @@ class Acquisition:
             self.start_clock.stop()
         self.retry_indicated = delay is not None
         if delay is not None or status in (401, 403, 425, 429, 503):
-            if self.start_clock is not None:
-                # Halt unstarted sibling sockets before this response is
-                # journaled, acknowledged or observed by the coordinator.
-                self.start_clock.stop()
-            # Explicit access refusals remain separate from temporary pressure.
-            fallback = 3600 if status in (401, 403) else 30
-            if self.pace and status not in (401, 403) and delay is not None:
-                fallback = self.interval
-            self.cost["retry_after_s"] = max(delay or 0, fallback)
-            if self.peers:
-                self.peers.refuse(self.grant["attempt_id"], self.cost["retry_after_s"])
-            if self.group_clock:
-                self.group_clock.observe(retry=self.cost["retry_after_s"])
-            raise Stop(f"service_backoff_{status}")
+            self._backoff(status, delay)
+
+    def _backoff(self, status, delay):
+        if self.start_clock is not None:
+            # Halt unstarted sibling sockets before this response is
+            # journaled, acknowledged or observed by the coordinator.
+            self.start_clock.stop()
+        # Explicit access refusals remain separate from temporary pressure.
+        fallback = 3600 if status in (401, 403) else 30
+        if self.pace and status not in (401, 403) and delay is not None:
+            fallback = self.interval
+        self.cost["retry_after_s"] = max(delay or 0, fallback)
+        if self.peers:
+            self.peers.refuse(self.grant["attempt_id"], self.cost["retry_after_s"])
+        if self.group_clock:
+            self.group_clock.observe(retry=self.cost["retry_after_s"])
+        raise Stop(f"service_backoff_{status}")
 
     def _bind_item(self, url, location):
         """Bind only the exact file to a storage host named in public item metadata."""
@@ -437,6 +445,10 @@ class Acquisition:
                 limit = min(remaining, maximum + 1)
                 total = 0
                 signature = b""
+                check_notice = (not byte_range and not passthrough and code == 200
+                                and (known is None or int(known) == len(_DEFER_BODY))
+                                and (url.startswith("https://www.delorie.com/archives/")
+                                     or url == "https://www.delorie.com/robots.txt"))
                 while total < limit:
                     if self.network is not None:
                         read_started = time.perf_counter_ns()
@@ -451,6 +463,13 @@ class Acquisition:
                         signature += block[:3-len(signature)]
                     if total > maximum:
                         raise Stop("oversized_response", "blocked")
+                    if check_notice:
+                        if total <= len(_DEFER_BODY):
+                            signature += block
+                            continue
+                        if signature:
+                            target.write(signature)
+                        check_notice = False
                     target.write(block)
                     if self.progress and not robots and not passthrough and url == self.url:
                         self.progress("download", (start if byte_range else 0) + total)
@@ -460,6 +479,11 @@ class Acquisition:
                     raise Stop("no_budget_for_eof_check", "blocked")
                 if (known is not None and total != int(known)) or (exact and total != maximum):
                     raise Stop("truncated_response")
+                if check_notice:
+                    if signature == _DEFER_BODY:
+                        self._backoff(code, None)
+                    if signature:
+                        target.write(signature)
                 self.cost["unknown"] = False
                 if self.pace and not self.cost.get("retry_after_s"):
                     self.pace.observe(latency)

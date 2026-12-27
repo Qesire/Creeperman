@@ -135,7 +135,7 @@ def _supply(hub, db, now, index, limit, nodes, rooms, lead, download, last_wave,
 
 def _fundable(hub, db, now, name, indexes, *, reading=False):
     """Original reservations left after the cheapest witnessed chain on this host."""
-    from .directory_feed import index_requests, original_requests, _family, index_hops
+    from .directory_feed import index_requests, original_requests, _family, remaining_hops
 
     due, busy = db.execute("SELECT next_epoch,busy_until FROM providers WHERE provider=?",
                            (name,)).fetchone()
@@ -145,7 +145,7 @@ def _fundable(hub, db, now, name, indexes, *, reading=False):
     lookup_size = hub.discovery["providers"][name]["bytes_max"]
     best = 0
     for index in indexes:
-        later = index_hops(index.key) - 1
+        later = remaining_hops(index) - 1
         requests = 2 * later
         volume = lookup_size * later
         if not reading:
@@ -158,7 +158,7 @@ def _fundable(hub, db, now, name, indexes, *, reading=False):
 
 def select(owner):
     """Activate whole provider groups, never a second budget for the same host."""
-    from .directory_feed import index_hops
+    from .directory_feed import remaining_hops
 
     hub = next(iter(owner.indexes.values())).control
     groups = {}
@@ -176,7 +176,7 @@ def select(owner):
         rate, success, lookup, download = _timings(db, now, hub.discovery["online_s"], active, initial)
         # A cold annual catalog requires a second observed index before a
         # single document can be issued. Independent suppliers can warm in parallel.
-        cold = {name: min(index_hops(i.key, forecast=True) for i in indexes)
+        cold = {name: min(remaining_hops(i, forecast=True) for i in indexes)
                 for name, indexes in groups.items()}
         hops = max((cold[name] for name in owner.standby), default=1)
         lead = hops * (lookup + .5) + download
@@ -261,6 +261,9 @@ def select(owner):
     for name in activate:
         owner.standby.remove(name)
     return dict(activated=activate, standby=list(owner.standby), completions_s=round(success, 5),
+                registered_services=len(hub.discovery["providers"]), routed_services=len(groups),
+                stocked_services=sum(name in published for name in groups),
+                funded_services=sorted(name for name, count in capacity.items() if count),
                 consumption_s=round(rate, 5), index_hops=hops, shortfall=missing,
                 after_largest_outage=loss, viable=viable,
                 fallback_capacity=fallback, expected_per_replacement=typical,
