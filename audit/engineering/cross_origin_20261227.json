@@ -1,0 +1,236 @@
+{
+  "fixture": "synthetic_fixture",
+  "net_eed": null,
+  "parsers": 1,
+  "phase_size": 16,
+  "production": false,
+  "retry_after_s": 3,
+  "slow_s": 4.5,
+  "summary": {
+    "first_healthy_claim_ms": 11.37,
+    "first_healthy_get_ms": 22.31,
+    "healthy_lease_coverage": 0.98145,
+    "longest_without_healthy_lease_ms": 20.29,
+    "phase_medians": [
+      {
+        "delay_ms": 8,
+        "download_ms": 25.11,
+        "peak_gets": 3,
+        "target": 8.5,
+        "window": 9.5
+      },
+      {
+        "delay_ms": 320,
+        "download_ms": 331.697,
+        "peak_gets": 7,
+        "target": 11.0,
+        "window": 76.0
+      },
+      {
+        "delay_ms": 8,
+        "download_ms": 25.449,
+        "peak_gets": 3,
+        "target": 8.5,
+        "window": 9.0
+      }
+    ],
+    "ready_without_healthy_lease_ms": 41.18,
+    "recovery_delay_ms": 3.4
+  },
+  "tls_loopback": true,
+  "trials": [
+    {
+      "acked": 50,
+      "attempts": 51,
+      "charged_bytes": 104033,
+      "cleaned": 50,
+      "during_hold_and_slow_issued_and_reported": 48,
+      "during_hold_issued": 48,
+      "during_slow_issued_and_reported": 48,
+      "elapsed_s": 4.584,
+      "failed_task_deferred_s": 30.0,
+      "first_healthy_claim_ms": 11.37,
+      "first_healthy_get_ms": 22.31,
+      "healthy": 48,
+      "healthy_lease_coverage": 0.98161,
+      "healthy_ready_s": 2.2392,
+      "observed_after_429_s": 4.546,
+      "other_issued_after_429": true,
+      "phase_medians": [
+        {
+          "delay_ms": 8,
+          "download_ms": 25.57,
+          "peak_gets": 4,
+          "target": 8.5,
+          "window": 9.5
+        },
+        {
+          "delay_ms": 320,
+          "download_ms": 338.257,
+          "peak_gets": 7,
+          "target": 13.0,
+          "window": 76.0
+        },
+        {
+          "delay_ms": 8,
+          "download_ms": 54.977,
+          "peak_gets": 4,
+          "target": 9.5,
+          "window": 9.5
+        }
+      ],
+      "physical_requests": 102,
+      "provider_hold_s": 3.0,
+      "ready_without_healthy_get": {
+        "max_ms": 140.35,
+        "total_ms": 809.47
+      },
+      "ready_without_healthy_lease": {
+        "max_ms": 20.15,
+        "total_ms": 41.18
+      },
+      "ready_without_lease": {
+        "max_ms": 0,
+        "total_ms": 0
+      },
+      "recovered_after_429_s": 3.0243,
+      "recovery_delay_ms": 3.4,
+      "rejected_requests": 1,
+      "slow_bonus_peak": 5,
+      "throttled_attempts": 2,
+      "throttled_remaining": {
+        "DEFERRED": 1,
+        "PRODUCED": 1
+      }
+    },
+    {
+      "acked": 50,
+      "attempts": 51,
+      "charged_bytes": 104033,
+      "cleaned": 50,
+      "during_hold_and_slow_issued_and_reported": 48,
+      "during_hold_issued": 48,
+      "during_slow_issued_and_reported": 48,
+      "elapsed_s": 4.548,
+      "failed_task_deferred_s": 30.0,
+      "first_healthy_claim_ms": 15.77,
+      "first_healthy_get_ms": 30.64,
+      "healthy": 48,
+      "healthy_lease_coverage": 0.97681,
+      "healthy_ready_s": 1.9458,
+      "observed_after_429_s": 4.532,
+      "other_issued_after_429": true,
+      "phase_medians": [
+        {
+          "delay_ms": 8,
+          "download_ms": 25.11,
+          "peak_gets": 3,
+          "target": 10.0,
+          "window": 11.0
+        },
+        {
+          "delay_ms": 320,
+          "download_ms": 328.713,
+          "peak_gets": 7,
+          "target": 11.0,
+          "window": 94.5
+        },
+        {
+          "delay_ms": 8,
+          "download_ms": 24.593,
+          "peak_gets": 2,
+          "target": 8.5,
+          "window": 9.0
+        }
+      ],
+      "physical_requests": 102,
+      "provider_hold_s": 3.0,
+      "ready_without_healthy_get": {
+        "max_ms": 91.44,
+        "total_ms": 541.13
+      },
+      "ready_without_healthy_lease": {
+        "max_ms": 15.77,
+        "total_ms": 45.13
+      },
+      "ready_without_lease": {
+        "max_ms": 0,
+        "total_ms": 0
+      },
+      "recovered_after_429_s": 3.3645,
+      "recovery_delay_ms": 343.97,
+      "rejected_requests": 1,
+      "slow_bonus_peak": 6,
+      "throttled_attempts": 2,
+      "throttled_remaining": {
+        "DEFERRED": 1,
+        "PRODUCED": 1
+      }
+    },
+    {
+      "acked": 50,
+      "attempts": 51,
+      "charged_bytes": 104033,
+      "cleaned": 50,
+      "during_hold_and_slow_issued_and_reported": 48,
+      "during_hold_issued": 48,
+      "during_slow_issued_and_reported": 48,
+      "elapsed_s": 4.554,
+      "failed_task_deferred_s": 30.0,
+      "first_healthy_claim_ms": 10.23,
+      "first_healthy_get_ms": 19.01,
+      "healthy": 48,
+      "healthy_lease_coverage": 0.98145,
+      "healthy_ready_s": 2.0248,
+      "observed_after_429_s": 4.53,
+      "other_issued_after_429": true,
+      "phase_medians": [
+        {
+          "delay_ms": 8,
+          "download_ms": 22.831,
+          "peak_gets": 3,
+          "target": 8.0,
+          "window": 9.0
+        },
+        {
+          "delay_ms": 320,
+          "download_ms": 331.697,
+          "peak_gets": 7,
+          "target": 11.0,
+          "window": 64.0
+        },
+        {
+          "delay_ms": 8,
+          "download_ms": 25.449,
+          "peak_gets": 3,
+          "target": 8.0,
+          "window": 8.0
+        }
+      ],
+      "physical_requests": 102,
+      "provider_hold_s": 3.0,
+      "ready_without_healthy_get": {
+        "max_ms": 132.15,
+        "total_ms": 638.67
+      },
+      "ready_without_healthy_lease": {
+        "max_ms": 20.29,
+        "total_ms": 37.56
+      },
+      "ready_without_lease": {
+        "max_ms": 0,
+        "total_ms": 0
+      },
+      "recovered_after_429_s": 3.023,
+      "recovery_delay_ms": 1.65,
+      "rejected_requests": 1,
+      "slow_bonus_peak": 6,
+      "throttled_attempts": 2,
+      "throttled_remaining": {
+        "DEFERRED": 1,
+        "PRODUCED": 1
+      }
+    }
+  ],
+  "workers": 1
+}

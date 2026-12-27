@@ -1,0 +1,53 @@
+{
+  "accepted_batches": 50,
+  "attempts": 32,
+  "complete": 31,
+  "elapsed_to_last_report_s": 144.476,
+  "gaps": [
+    {
+      "cooling": [
+        "impress",
+        "lsm"
+      ],
+      "duration_ms": 1124.6,
+      "offset_s": 4.8853
+    },
+    {
+      "cooling": [
+        "lsm"
+      ],
+      "duration_ms": 2.72,
+      "offset_s": 6.0099
+    },
+    {
+      "cooling": [
+        "impress"
+      ],
+      "duration_ms": 10.55,
+      "offset_s": 23.3676
+    }
+  ],
+  "held_window_leases": {
+    "parallel_s": 19.0278,
+    "peak": 2,
+    "seconds": 28.8621
+  },
+  "new_and_reported_during_hold": {
+    "impress": 3,
+    "lsm": 1
+  },
+  "offline": true,
+  "other_education_completions_before_retry": 7,
+  "parsers": 1,
+  "providers": {
+    "education": 13,
+    "impress": 21,
+    "lsm": 14
+  },
+  "recovered_provider_after_hold_s": 0.0027,
+  "retry_after_s": 30,
+  "same_task_retry_after_hold_s": 49.2682,
+  "simulated_status": 429,
+  "simulated_timing": "curl_total_plus_real_control",
+  "workers": 1
+}

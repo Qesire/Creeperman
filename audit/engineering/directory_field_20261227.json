@@ -1,0 +1,187 @@
+{
+  "directories": {
+    "http": {
+      "charged": {
+        "education": {
+          "bytes": 847565,
+          "requests": 22
+        },
+        "impress": {
+          "bytes": 201629,
+          "requests": 23
+        },
+        "lsm": {
+          "bytes": 8856322,
+          "requests": 18
+        }
+      },
+      "curl_bytes": 9993266,
+      "statuses": {
+        "200": 61,
+        "301": 1,
+        "404": 1
+      }
+    },
+    "lsm_review": {
+      "distinct_host_years_in_matches": 1234,
+      "distinct_host_years_specialized": 1287,
+      "rejected_as_line_wrap": 530,
+      "site_fields": 13157,
+      "specialized_by_year": {
+        "1996": 91,
+        "1997": 191,
+        "1998": 359,
+        "1999": 291,
+        "2000": 176,
+        "2001": 179
+      },
+      "supplemental_appearances": 336,
+      "supplemental_by_year": {
+        "1996": 3,
+        "1997": 1,
+        "1998": 10,
+        "1999": 15,
+        "2000": 10,
+        "2001": 14
+      },
+      "supplemental_fingerprint": "c577ea6e7052357240ce7015cbcf4b76689955567e9da5f88ecbd651696c6de9",
+      "supplemental_hosts": 49,
+      "supplemental_keys": 53,
+      "unique_selector_matches_in_deliveries": 12627
+    },
+    "sources": {
+      "education": {
+        "BLOCKED": 1,
+        "PRODUCED": 8,
+        "READY": 2,
+        "attempts": 10,
+        "batches": 8,
+        "candidates": 17,
+        "observations": 1955,
+        "observed_hosts_including_templates": 23
+      },
+      "impress": {
+        "PRODUCED": 15,
+        "READY": 2,
+        "attempts": 15,
+        "batches": 15,
+        "candidates": 26,
+        "observations": 745,
+        "observed_hosts_including_templates": 319
+      },
+      "lsm": {
+        "PRODUCED": 8,
+        "attempts": 8,
+        "batches": 27,
+        "candidates": 9,
+        "observations": 17225,
+        "observed_hosts_including_templates": 1359
+      }
+    },
+    "timing": {
+      "admission": [
+        9
+      ],
+      "attempts_per_phase": [
+        26,
+        7
+      ],
+      "completed_after_education_budget": 3,
+      "cross_origin": {
+        "education": {
+          "max_get_s": 5.528008,
+          "new_peer_leases_completed": 6,
+          "originals": 10,
+          "peer_completions": 4,
+          "with_other_original": 8
+        },
+        "impress": {
+          "max_get_s": 6.28766,
+          "new_peer_leases_completed": 4,
+          "originals": 15,
+          "peer_completions": 10,
+          "with_other_original": 12
+        },
+        "lsm": {
+          "max_get_s": 7.301008,
+          "new_peer_leases_completed": 5,
+          "originals": 8,
+          "peer_completions": 11,
+          "with_other_original": 8
+        }
+      },
+      "first_index_to_last_receipt_s": 354.5733,
+      "get_lower_bound": {
+        "parallel_s": 96.3575,
+        "peak": 3,
+        "seconds": 133.0023
+      },
+      "index_grants_s": 15.5145,
+      "index_to_first_issue_gap_s": 127.8474,
+      "leases": {
+        "parallel_s": 119.3673,
+        "peak": 3,
+        "seconds": 142.5575
+      },
+      "mean_leases": 2.3428,
+      "new_after_education_budget": 1,
+      "observed_completions": 31,
+      "original_lower_bound": {
+        "parallel_s": 50.832,
+        "peak": 3,
+        "seconds": 96.6002
+      },
+      "time_to_final_ack_s": 142.6628,
+      "verified_originals_per_minute": 13.047,
+      "with_overdue_inflight": 7,
+      "with_restart_s": 211.1657,
+      "work_s": 142.5575
+    }
+  },
+  "net_eed": null,
+  "production": false,
+  "publisher": {
+    "distinct_host_years": 202,
+    "entries": 202,
+    "first_page_start_to_last_receipt_s": 56.569,
+    "http": {
+      "charged": {
+        "print": {
+          "bytes": 213780,
+          "requests": 13
+        }
+      },
+      "curl_bytes": 213987,
+      "statuses": {
+        "200": 12,
+        "404": 1
+      }
+    },
+    "limits": [
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      4,
+      4,
+      4,
+      4,
+      4,
+      4
+    ],
+    "max_s": 25.2024,
+    "median_s": 10.7333,
+    "page_gets": {
+      "parallel_s": 44.5627,
+      "peak": 4,
+      "seconds": 55.8753
+    },
+    "pages": 12,
+    "sum_page_get_s": 148.1656
+  },
+  "recorded": true,
+  "schema": "d140.directory-field.v1",
+  "trace": "032d9b5d155ec4f5e417a43b420f476f6d17c0d12ecbd70e9c46531b33d828ca"
+}
