@@ -9,15 +9,20 @@ from collections import Counter
 import hashlib
 
 from .. import source_review
-from . import historical_indexes as indexes, ncsa_directory, scout_subjects, webwatch_directory
+from . import historical_indexes as indexes, labour_directory, ncsa_directory, oxford_directory
+from . import scout_subjects, webwatch_directory
 from .common import require
 
 PARSERS = {
     "ncsa": ncsa_directory,
+    "oxford": oxford_directory,
+    "labour": labour_directory,
     "webwatch": webwatch_directory,
     **{key: scout_subjects for key in indexes.SUBJECTS},
 }
 ROUTES = {
+    oxford_directory.RECIPE: ("A5", "review", "cti-month-and-selected-website"),
+    labour_directory.RECIPE: ("A5", "review", "labour-award-week-and-printed-address"),
     ncsa_directory.RECIPE: ("A5", "review", "mosaic-day-and-displayed-website"),
     webwatch_directory.RECIPE: ("B3", "review", "crawl-date-and-linked-from-column"),
     scout_subjects.RECIPE: ("A5", "review", "subject-masthead-and-listed-website"),
