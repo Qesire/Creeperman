@@ -25,7 +25,7 @@ def distribution(seconds):
                 max_ms=round(values[-1], 2))
 
 
-def delivered(folder, item, entries):
+def delivered(folder, item, entries, *, direct_retired=None):
     task, manifest, ack = item["task"], item["manifest"], item["receipt"]
     require(task["data_kind"] == "recorded" and item["state"] == "CLEANED" and
             not (item["lost"] or item["late"] or item["requests"] or item["bytes"]) and
@@ -33,7 +33,9 @@ def delivered(folder, item, entries):
             task["task_id"] == manifest["task_id"] and
             ack["node_id"] == item["node_id"] == manifest["node_id"] and
             ack["sha256"] == manifest["payload_sha256"] and
-            item["enqueued"] <= item["issued"] <= item["reported"] <= item["received"] <= item["cleaned"],
+            item["enqueued"] <= item["issued"] <= item["reported"] <= item["received"] and
+            (item["received"] <= item["cleaned"] if direct_retired is None else
+             item["reported"] <= item["cleaned"] == direct_retired),
             "changed delivery")
     path = folder/"evidence"/(manifest["batch_id"]+".ndjson.zst")
     rows = list(evidence.records(path, task, manifest, DEFAULT_LIMITS))

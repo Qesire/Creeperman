@@ -1,0 +1,505 @@
+{
+  "acked": 28,
+  "budget": {
+    "bytes": 475838,
+    "requests": 30
+  },
+  "cleaned": 28,
+  "minimum_start_gap_s": 3.1296,
+  "net_eed": null,
+  "operator_start_gap_s": 3.1,
+  "pages": 28,
+  "prior_pages": 122,
+  "production": false,
+  "queries": 6,
+  "records": 2600,
+  "relative_seconds_by_phase": {
+    "initial": [
+      {
+        "ack": 9.65626,
+        "end": 9.2792,
+        "enqueued": 9.41963,
+        "issued": 9.4382,
+        "new": 10,
+        "page": 47,
+        "records": 93,
+        "selectors": 10,
+        "start": 0.0,
+        "term": "开发区"
+      },
+      {
+        "ack": 21.05126,
+        "end": 20.62853,
+        "enqueued": 20.76186,
+        "issued": 20.8101,
+        "new": 9,
+        "page": 48,
+        "records": 93,
+        "selectors": 10,
+        "start": 9.55897,
+        "term": "开发区"
+      },
+      {
+        "ack": 19.00819,
+        "end": 18.69313,
+        "enqueued": 18.82238,
+        "issued": 18.84159,
+        "new": 17,
+        "page": 23,
+        "records": 93,
+        "selectors": 22,
+        "start": 12.7198,
+        "term": "免费空间"
+      },
+      {
+        "ack": 23.93607,
+        "end": 23.59645,
+        "enqueued": 23.73014,
+        "issued": 23.80769,
+        "new": 3,
+        "page": 17,
+        "records": 93,
+        "selectors": 10,
+        "start": 18.96289,
+        "term": "163"
+      },
+      {
+        "ack": 31.47572,
+        "end": 31.11088,
+        "enqueued": 31.26996,
+        "issued": 31.29439,
+        "new": 17,
+        "page": 24,
+        "records": 93,
+        "selectors": 19,
+        "start": 22.11028,
+        "term": "免费空间"
+      },
+      {
+        "ack": 33.01311,
+        "end": 32.62531,
+        "enqueued": 32.79294,
+        "issued": 32.82376,
+        "new": 10,
+        "page": 49,
+        "records": 93,
+        "selectors": 10,
+        "start": 25.24673,
+        "term": "开发区"
+      },
+      {
+        "ack": 50.3017,
+        "end": 49.63106,
+        "enqueued": 49.99805,
+        "issued": 50.05636,
+        "new": 5,
+        "page": 11,
+        "records": 93,
+        "selectors": 16,
+        "start": 28.39436,
+        "term": "同学录"
+      },
+      {
+        "ack": 40.09478,
+        "end": 39.76737,
+        "enqueued": 39.89736,
+        "issued": 39.96119,
+        "new": 15,
+        "page": 25,
+        "records": 93,
+        "selectors": 15,
+        "start": 31.52972,
+        "term": "免费空间"
+      },
+      {
+        "ack": 41.48686,
+        "end": 41.21632,
+        "enqueued": 41.33851,
+        "issued": 41.35388,
+        "new": 14,
+        "page": 50,
+        "records": 93,
+        "selectors": 15,
+        "start": 34.67164,
+        "term": "开发区"
+      },
+      {
+        "ack": 51.15888,
+        "end": 50.7563,
+        "enqueued": 50.89025,
+        "issued": 50.94859,
+        "new": 0,
+        "page": 18,
+        "records": 93,
+        "selectors": 10,
+        "start": 37.8192,
+        "term": "163"
+      },
+      {
+        "ack": 50.06925,
+        "end": 49.58136,
+        "enqueued": 49.76867,
+        "issued": 49.83964,
+        "new": 9,
+        "page": 26,
+        "records": 93,
+        "selectors": 10,
+        "start": 40.96355,
+        "term": "免费空间"
+      },
+      {
+        "ack": 52.37122,
+        "end": 51.99917,
+        "enqueued": 52.15873,
+        "issued": 52.22864,
+        "new": 4,
+        "page": 17,
+        "records": 89,
+        "selectors": 8,
+        "start": 44.10706,
+        "term": "校友"
+      }
+    ],
+    "parallel": [
+      {
+        "ack": 6.44763,
+        "end": 6.11377,
+        "enqueued": 6.24886,
+        "issued": 6.30938,
+        "new": 18,
+        "page": 30,
+        "records": 93,
+        "selectors": 18,
+        "start": 0.0,
+        "term": "免费空间"
+      },
+      {
+        "ack": 13.47816,
+        "end": 13.08657,
+        "enqueued": 13.21601,
+        "issued": 13.27207,
+        "new": 18,
+        "page": 51,
+        "records": 93,
+        "selectors": 18,
+        "start": 3.13009,
+        "term": "开发区"
+      },
+      {
+        "ack": 12.98379,
+        "end": 12.67215,
+        "enqueued": 12.80265,
+        "issued": 12.86311,
+        "new": 15,
+        "page": 31,
+        "records": 93,
+        "selectors": 15,
+        "start": 6.35506,
+        "term": "免费空间"
+      },
+      {
+        "ack": 21.16794,
+        "end": 20.78229,
+        "enqueued": 20.91126,
+        "issued": 20.979,
+        "new": 14,
+        "page": 12,
+        "records": 93,
+        "selectors": 22,
+        "start": 9.51459,
+        "term": "同学录"
+      },
+      {
+        "ack": 17.66401,
+        "end": 17.33757,
+        "enqueued": 17.48028,
+        "issued": 17.53899,
+        "new": 0,
+        "page": 19,
+        "records": 93,
+        "selectors": 10,
+        "start": 12.6583,
+        "term": "163"
+      },
+      {
+        "ack": 23.03616,
+        "end": 22.66728,
+        "enqueued": 22.83455,
+        "issued": 22.89821,
+        "new": 12,
+        "page": 32,
+        "records": 93,
+        "selectors": 12,
+        "start": 15.7903,
+        "term": "免费空间"
+      },
+      {
+        "ack": 30.48276,
+        "end": 30.14772,
+        "enqueued": 30.29048,
+        "issued": 30.35161,
+        "new": 20,
+        "page": 52,
+        "records": 93,
+        "selectors": 20,
+        "start": 18.91991,
+        "term": "开发区"
+      },
+      {
+        "ack": 35.40746,
+        "end": 35.04614,
+        "enqueued": 35.19083,
+        "issued": 35.21643,
+        "new": 9,
+        "page": 13,
+        "records": 93,
+        "selectors": 15,
+        "start": 22.08221,
+        "term": "同学录"
+      },
+      {
+        "ack": 34.68307,
+        "end": 34.36245,
+        "enqueued": 34.49647,
+        "issued": 34.55714,
+        "new": 13,
+        "page": 33,
+        "records": 93,
+        "selectors": 13,
+        "start": 25.21552,
+        "term": "免费空间"
+      },
+      {
+        "ack": 50.36329,
+        "end": 50.02598,
+        "enqueued": 50.15419,
+        "issued": 50.19153,
+        "new": 18,
+        "page": 13,
+        "records": 93,
+        "selectors": 23,
+        "start": 28.3497,
+        "term": "中学"
+      }
+    ],
+    "single_after": [
+      {
+        "ack": 7.4249,
+        "end": 7.05851,
+        "enqueued": 7.23188,
+        "issued": 7.30182,
+        "new": 19,
+        "page": 34,
+        "records": 93,
+        "selectors": 19,
+        "start": 0.0,
+        "term": "免费空间"
+      },
+      {
+        "ack": 13.8789,
+        "end": 13.54734,
+        "enqueued": 13.68031,
+        "issued": 13.75192,
+        "new": 16,
+        "page": 35,
+        "records": 93,
+        "selectors": 20,
+        "start": 7.34878,
+        "term": "免费空间"
+      },
+      {
+        "ack": 25.05042,
+        "end": 24.76641,
+        "enqueued": 24.88962,
+        "issued": 24.90364,
+        "new": 8,
+        "page": 14,
+        "records": 93,
+        "selectors": 10,
+        "start": 13.79172,
+        "term": "同学录"
+      }
+    ],
+    "single_before": [
+      {
+        "ack": 7.56999,
+        "end": 7.06166,
+        "enqueued": 7.24582,
+        "issued": 7.33182,
+        "new": 8,
+        "page": 27,
+        "records": 93,
+        "selectors": 10,
+        "start": 0.0,
+        "term": "免费空间"
+      },
+      {
+        "ack": 16.7063,
+        "end": 16.38761,
+        "enqueued": 16.51124,
+        "issued": 16.56844,
+        "new": 10,
+        "page": 28,
+        "records": 93,
+        "selectors": 12,
+        "start": 7.38853,
+        "term": "免费空间"
+      },
+      {
+        "ack": 24.68449,
+        "end": 24.22109,
+        "enqueued": 24.34462,
+        "issued": 24.36907,
+        "new": 17,
+        "page": 29,
+        "records": 93,
+        "selectors": 18,
+        "start": 16.62128,
+        "term": "免费空间"
+      }
+    ]
+  },
+  "retired_before_inbox": 4,
+  "sample_new_host_years": 328,
+  "selectors": 410,
+  "summary": {
+    "initial": {
+      "acked_before_earlier_get_finished": 4,
+      "end_to_queue": {
+        "max_ms": 367.0,
+        "p50_ms": 137.19,
+        "p95_ms": 367.0
+      },
+      "enqueue_to_ack": {
+        "max_ms": 303.65,
+        "p50_ms": 216.33,
+        "p95_ms": 303.65
+      },
+      "first_get_to_last_ack_s": 52.371,
+      "get_p50_s": 8.428,
+      "get_span_s": 51.999,
+      "get_sum_s": 112.801,
+      "get_union_s": 51.719,
+      "last_start_to_last_ack_s": 8.2642,
+      "max_start_gap_s": 9.559,
+      "mean_concurrent_gets": 2.169,
+      "pages": 12,
+      "pages_per_min_during_run": 13.846,
+      "peak_gets": 4,
+      "queue": {
+        "max_ms": 77.55,
+        "p50_ms": 53.28,
+        "p95_ms": 77.55
+      },
+      "sample_new_host_years": 113,
+      "selectors": 155,
+      "start_rate_fraction": 0.77312,
+      "starts_during_other_get": 10,
+      "starts_span_s": 44.1071
+    },
+    "parallel": {
+      "acked_before_earlier_get_finished": 3,
+      "end_to_queue": {
+        "max_ms": 167.27,
+        "p50_ms": 134.55,
+        "p95_ms": 167.27
+      },
+      "enqueue_to_ack": {
+        "max_ms": 262.15,
+        "p50_ms": 200.19,
+        "p95_ms": 262.15
+      },
+      "first_get_to_last_ack_s": 50.363,
+      "get_p50_s": 9.552,
+      "get_span_s": 50.026,
+      "get_sum_s": 100.226,
+      "get_union_s": 50.026,
+      "last_start_to_last_ack_s": 22.0136,
+      "max_start_gap_s": 3.225,
+      "mean_concurrent_gets": 2.003,
+      "pages": 10,
+      "pages_per_min_during_run": 11.994,
+      "peak_gets": 4,
+      "queue": {
+        "max_ms": 67.73,
+        "p50_ms": 60.49,
+        "p95_ms": 67.73
+      },
+      "sample_new_host_years": 137,
+      "selectors": 166,
+      "start_rate_fraction": 0.98414,
+      "starts_during_other_get": 9,
+      "starts_span_s": 28.3497
+    },
+    "single_after": {
+      "acked_before_earlier_get_finished": 0,
+      "end_to_queue": {
+        "max_ms": 173.36,
+        "p50_ms": 132.98,
+        "p95_ms": 173.36
+      },
+      "enqueue_to_ack": {
+        "max_ms": 198.58,
+        "p50_ms": 193.03,
+        "p95_ms": 198.58
+      },
+      "first_get_to_last_ack_s": 25.05,
+      "get_p50_s": 7.059,
+      "get_span_s": 24.766,
+      "get_sum_s": 24.232,
+      "get_union_s": 24.232,
+      "last_start_to_last_ack_s": 11.2587,
+      "max_start_gap_s": 7.3488,
+      "mean_concurrent_gets": 0.978,
+      "pages": 3,
+      "pages_per_min_during_run": 7.268,
+      "peak_gets": 1,
+      "queue": {
+        "max_ms": 71.6,
+        "p50_ms": 69.94,
+        "p95_ms": 71.6
+      },
+      "sample_new_host_years": 43,
+      "selectors": 49,
+      "start_rate_fraction": 0.44955,
+      "starts_during_other_get": 0,
+      "starts_span_s": 13.7917
+    },
+    "single_before": {
+      "acked_before_earlier_get_finished": 0,
+      "end_to_queue": {
+        "max_ms": 184.16,
+        "p50_ms": 123.63,
+        "p95_ms": 184.16
+      },
+      "enqueue_to_ack": {
+        "max_ms": 339.87,
+        "p50_ms": 324.18,
+        "p95_ms": 339.87
+      },
+      "first_get_to_last_ack_s": 24.684,
+      "get_p50_s": 7.6,
+      "get_span_s": 24.221,
+      "get_sum_s": 23.661,
+      "get_union_s": 23.661,
+      "last_start_to_last_ack_s": 8.0632,
+      "max_start_gap_s": 9.2327,
+      "mean_concurrent_gets": 0.977,
+      "pages": 3,
+      "pages_per_min_during_run": 7.432,
+      "peak_gets": 1,
+      "queue": {
+        "max_ms": 86.0,
+        "p50_ms": 57.2,
+        "p95_ms": 86.0
+      },
+      "sample_new_host_years": 35,
+      "selectors": 40,
+      "start_rate_fraction": 0.37302,
+      "starts_during_other_get": 0,
+      "starts_span_s": 16.6213
+    }
+  },
+  "worker_source_requests": 0,
+  "workers": 1
+}
