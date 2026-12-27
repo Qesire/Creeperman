@@ -291,6 +291,18 @@ def claim(db, params, lanes, eligibility, joins):
         columns = "a.strength,a.sent,a.id"
         source = "source_arms a INDEXED BY source_best"
         key, ready, order = "a.id", "AND a.waiting>0", "a.strength DESC,a.sent,a.id"
+    # Avoid filling this worker's slots with a straggling origin. Only
+    # outstanding network grants count, so parsing, receipt delays and
+    # activity on other nodes cannot trip this temporary preference.
+    # Exploration still rotates. If no alternative actually fits, the
+    # slow arm stays eligible at its original score.
+    slow = set()
+    if not explore and len({p for p, _, _, net in lanes if net}) > 1:
+        slow = {r[0] for r in db.execute("""SELECT g.provider FROM attempts a
+            CROSS JOIN origin_grants g ON g.attempt=a.attempt_id
+            CROSS JOIN provider_feedback f ON f.provider=g.provider
+            WHERE a.node_id=:node AND a.reported IS NULL AND a.expires>:now AND g.deadline>:now
+            AND f.duration>0 AND a.issued+2*f.duration<:now""", params)}
     winner = None
     for provider, shape, version, network in lanes:
         params.update(provider=provider, shape=shape, version=version, network=network)
@@ -301,11 +313,13 @@ def claim(db, params, lanes, eligibility, joins):
             WHERE a.provider=:provider AND a.shape=:shape AND a.version=:version
               AND a.network=:network {ready} AND m.due<=:now AND {eligibility}
             ORDER BY {order} LIMIT 1""", params).fetchone()
-        if row and (winner is None or (row[0], -row[1])>(winner[0], -winner[1])):
-            winner = row
+        if row:
+            score = (not network or provider not in slow, row[0], -row[1])
+            if winner is None or score > winner[0]:
+                winner = score, row[2]
     if not winner:
         return []
-    params["arm"] = winner[2]
+    params["arm"] = winner[1]
     pool = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram
         FROM source_slots m INDEXED BY source_order CROSS JOIN tasks t ON t.task_id=m.task {joins}
         WHERE m.arm=:arm AND m.state='READY' AND m.due<=:now AND {eligibility}

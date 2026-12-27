@@ -159,7 +159,9 @@ class Feed:
         parallel = frontier.publisher and provider in frontier.publisher["parallel"]
         cap = min(self.limit, frontier.limits.connections, frontier.limits.window)
         self.width = min(cap, integer(concurrency, 1)) if concurrency != "auto" else cap
+        from .publisher_pipeline import PacedWindow
         self.spacing = seconds(start_interval_s)
+        self.window = PacedWindow(self.spacing)
         self.pipelined = acquire and bool(parallel) and (self.width > 1 or self.spacing > 0)
         require(not acquire or not self.spacing or parallel, "start pacing requires a windowed publisher")
         if acquire:

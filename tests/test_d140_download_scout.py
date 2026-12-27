@@ -80,6 +80,7 @@ def test_new_origin_downloads_while_initial_window_is_full(tmp_path, monkeypatch
     def log(row):
         if row["state"] == "complete":
             assert row["parsers"] == parsers
+            assert row["download_ms"] > 0 and "network" not in row["cost"]
             completed.add(row["task_id"])
             if len(completed) == len(hosts):
                 args.stop_file.touch()
@@ -111,6 +112,14 @@ def test_one_pending_transfer_reuses_only_one_empty_scout(tmp_path, monkeypatch)
     probes = []
     grant = dict(transport="https", grant={"requests_max": 2})
     node.client = lambda cfg: SimpleNamespace(claim_batch=lambda *_: {"tasks": [grant]})
+    # Even after slower jobs, a real long poll pays only its short
+    # retry gap. Its lone scout must not exponentially back off again.
+    pool = channels.pool_capacity
+    prior = pool.Pipeline(16, 1)
+    prior.last = (.05, 20.)
+    quotes = pool.Quotes(4)
+    monkeypatch.setattr(pool, "Pipeline", lambda *a, **kw: prior)
+    monkeypatch.setattr(pool, "Quotes", lambda *a: quotes)
 
     def tick(worker, *, paused):
         assert not paused
@@ -119,6 +128,7 @@ def test_one_pending_transfer_reuses_only_one_empty_scout(tmp_path, monkeypatch)
             worker.on_claim(0)
             assert finished.wait(5)
             return dict(state="complete")
+        worker.frontier.claim_started = channels.time.monotonic()
         return dict(state="waiting", reason="queue_wait", retry_after_s=.1)
 
     def log(row):
@@ -131,6 +141,7 @@ def test_one_pending_transfer_reuses_only_one_empty_scout(tmp_path, monkeypatch)
     monkeypatch.setattr(Worker, "tick", tick)
     channels.run(node, args, log)
     assert probes == [(1, 2)] * 3
+    assert .1 <= quotes.wait < .12
     assert set(slot_roots(node.root)) == {0, 1}
 
 

@@ -98,6 +98,7 @@ class Calls:
         self.generation = object()
         self.released = False
         self.claim_seconds = 0.0
+        self.submit_seconds = 0.0
         self.granted_at = self.submit_at = None
         self.retained_html = False
         self.network_grant = False
@@ -162,7 +163,10 @@ class Calls:
     def submit_batch(self, *a):
         self.submit_at = time.monotonic()
         with self.semaphore:
-            return self.inner.submit_batch(*a)
+            started = time.monotonic()
+            result = self.inner.submit_batch(*a)
+            self.submit_seconds = time.monotonic() - started
+            return result
 
 
 def _open_slot(node, stack, primary, slot):
@@ -182,6 +186,40 @@ def _open_slot(node, stack, primary, slot):
     worker.baseline = primary.baseline
     stack.callback(worker.close)
     return worker
+
+
+class TimedLane:
+    """A per-slot view of the common gate. Never charge waiting or lending."""
+    def __init__(self, gate):
+        self.gate = gate
+        self.reset()
+
+    def reset(self):
+        self.network_sample = dict(requests=0, header_ns=0, body_ns=0)
+        self.arrived = False
+        self.held = 0.
+
+    def acquire(self, blocking=True):
+        self.arrived = True
+        if not self.gate.acquire(blocking):
+            return False
+        self.entered = time.monotonic()
+        return True
+
+    def release(self):
+        self.held += time.monotonic() - self.entered
+        self.gate.release()
+
+    def observe(self, window, rpc, reply):
+        if not rpc.network_grant or reply["state"] not in ("complete", "partial") or reply.get("late"):
+            return
+        cost = reply.get("cost", {})
+        network = cost.get("network", self.network_sample)
+        if cost.get("unknown") or cost.get("retry_after_s") or not network["requests"]:
+            return
+        download = (network["header_ns"] + network["body_ns"]) / 1e9
+        window.sample(download, self.held, rpc.submit_seconds)
+        return round(download*1000, 3)
 
 
 class ParserGate:
@@ -236,6 +274,7 @@ def run(node, args, log):
     with collector_lock(node.root / "worker-pool"), ExitStack() as stack:
         ceiling, parsers, general = layout(node)
         flow = pool_capacity.Pipeline(ceiling, parsers, automatic=node.values.get("concurrency", "auto") == "auto")
+        downloads = pool_capacity.DownloadWindow(node.limits.connections)
         mix = pool_capacity.TransferMix()
         adaptive = flow.automatic and "periodical" in node.values.get("capabilities", ())
         quotes = pool_capacity.Quotes(max(node.limits.window, node.limits.connections))
@@ -282,7 +321,7 @@ def run(node, args, log):
             # finish its old capability set before the next fresh claim.
             if flow.automatic:
                 worker.box.pool_size = lambda: (flow.capacity, min(parsers, flow.capacity))
-            worker.parse_gate = parse_gate
+            worker.parse_gate = TimedLane(parse_gate) if flow.automatic else parse_gate
             worker.frontier = Calls(worker.frontier, calls, worker, batches)
             worker.on_claim = lambda more, slot=n: notify(slot, more, worker.frontier.released)
             worker.box.live_room = lambda box=worker.box: room(box)
@@ -327,6 +366,7 @@ def run(node, args, log):
                     continue
                 probing.discard(won)
                 if not released:
+                    downloads.active = jobs[won].frontier.network_grant
                     if local:
                         local.grant(jobs[won].frontier.retained_html)
                     network.add(won)
@@ -374,7 +414,17 @@ def run(node, args, log):
                     and now >= max(next_probe, quotes.forecast)
                     and any(jobs[k].frontier.network_grant for k in network)):
                 growth = 1
-            if growth and flow.offer(now, len(running), growth) > live[0]:
+            download_limit, slow_count = downloads.limit(flow.capacity, parsers, (
+                now-jobs[k].frontier.granted_at for k in network
+                if jobs[k].frontier.network_grant and not jobs[k].parse_gate.arrived
+                and jobs[k].frontier.submit_at is None))
+            if growth:
+                flow.offer(now, len(running), min(growth, max(0, download_limit-len(running))))
+            if flow.target > download_limit:
+                flow.target = download_limit
+                flow.samples.clear()
+                flow.reference = None
+            if flow.target != live[0]:
                 updated = 0.0
             if now >= updated:
                 # Limit *new* claims by current RAM. Never revoke a running
@@ -454,6 +504,8 @@ def run(node, args, log):
                 probing.add(n)
                 suspended.discard(n)
                 returning.discard(n)
+                if flow.automatic:
+                    jobs[n].parse_gate.reset()
                 jobs[n].frontier.begin_tick(None if n in recovering else group)
                 future = executor.submit(tick, jobs[n], paused or n >= slots or len(running) >= live[0])
                 future.add_done_callback(completed)
@@ -498,10 +550,14 @@ def run(node, args, log):
                                                    random.uniform(.5, 1.5) * 2**(failures[n]-1)))
                 finished = time.monotonic()
                 rpc = jobs[n].frontier
+                download_ms = jobs[n].parse_gate.observe(downloads, rpc, reply) if flow.automatic else None
                 if local and rpc.retained_html and rpc.submit_at and reply["state"] == "complete":
                     local.sample(rpc.submit_at-rpc.granted_at, rpc.claim_seconds+finished-rpc.submit_at)
                 else:
                     flow.sample(finished, finished-start, len(running)+1, reply["state"])
+                    # The legacy estimate includes polling and parser queue
+                    # time. Don't let it reopen a measured cap on every tick.
+                    flow.target = max(flow.floor, min(flow.target, download_limit))
                 if flow.target != live[0]:
                     updated = 0.0
                 log({**reply, "at": time.time(), "slot": n, "elapsed_ms": round((finished-start)*1000),
@@ -509,6 +565,7 @@ def run(node, args, log):
                      "mixed": general, "parsers": parsers, "parser_lent": jobs[n].frontier.yielded,
                      "ocr_only": jobs[n].frontier.narrow,
                      "network_active": len(network), "verified_width": quotes.proven,
+                     "download_ms": download_ms, "download_limit": download_limit, "slow_downloads": slow_count,
                      "claim_ms": round(jobs[n].frontier.claim_seconds*1000),
                      "probes": len(probing), "returns_due": len(returning), "control_bound": control_bound})
                 if n >= slots and reply["state"] == "waiting" and not reply.get("freed_bytes"):
@@ -556,7 +613,9 @@ def run(node, args, log):
                                 delay = cadence
                         # Only one idle slot probes for new work. No per-lane
                         # poll storms when the buffer is empty or cooling.
-                        cycle = flow.last[1] if network and flow.last else 0.
+                        # A real long poll has already waited for fresh
+                        # supply. Don't back it off by a slow sibling's RTT.
+                        cycle = flow.last[1] if network and flow.last and reply["reason"] != "queue_wait" else 0.
                         quotes.empty(jobs[n].frontier.claim_started, finished, len(network), delay, cycle)
                         next_probe = max(finished + delay, quotes.forecast) if network else finished + delay
                     due[n] = finished + delay

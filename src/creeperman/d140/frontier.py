@@ -585,6 +585,10 @@ class Frontier(ProviderBudget):
             measure = bool(profile and (steer or self.elastic.get("observe_paths"))
                            and body.get("telemetry", {}).get("network_timing"))
             blocked = set()
+            # A slow provider's forecast can last an entire Retry-After.
+            # Keep the multi-origin stream watching independent arrivals
+            # even if another slot won the last ready task during a poll.
+            watch_origins = stream is not None and len(self.providers) > 1
             while soft and capacity and len(result["tasks"]) < limit:
                 if self.scoped:
                     denied = sorted(set(denied) | blocked | outlets.holds(db, node, now))
@@ -600,7 +604,7 @@ class Frontier(ProviderBudget):
                                 volume=volume, scratch=scratch, fallback=fallback, memory=memory):
                             result["retry_reason"] = "memory_pressure"
                             break
-                    if not result["tasks"] and self.providers:
+                    if not result["tasks"] and self.providers and not watch_origins:
                         hint = dispatch.wake_hint(db, now, node, capacity, scratch, volume, versions,
                                                   self.idle_seconds, publisher=self.publisher, **fit)
                         if hint is not None:
@@ -683,13 +687,14 @@ class Frontier(ProviderBudget):
                 if row["reuse"]:
                     break
             retired = cleaned or result.get("unlinked")
-            if ((_waited or retired) and not result["tasks"] and not result.get("retry_reason")
+            if ((_waited or retired or watch_origins) and not result["tasks"] and not result.get("retry_reason")
                     and capacity and soft and not acks):
                 # A successful local deletion confirmation skipped the long
                 # poll; let its next fresh request wait for work. Otherwise
                 # the idle cycle includes the completed wait and lasts at
                 # least one second. Older publishers still see a wake hint.
-                result.update(queue_wait=True, retry_after_s=max(.1, 1. - _waited) if _waited else .1)
+                delay = .1 if retired else max(.1, 1. - (_waited or 0))
+                result.update(queue_wait=True, retry_after_s=delay)
                 if self.publisher:
                     result["retry_reason"] = "provider_forecast"
             elif self.publisher and not result["tasks"] and not result.get("retry_reason") and capacity:
@@ -992,7 +997,7 @@ class Frontier(ProviderBudget):
 
         return self._operation(consumer, body, "ack_batch", ack)
 
-    def resume(self, task, reason, *, node_id=None, output_max_bytes=None):
+    def resume(self, task, reason, *, node_id=None, output_max_bytes=None, requests_max=None):
         """Operator repair at the exact blocked cursor. Never reset provider or completed scopes."""
         require(isinstance(reason, str) and 0 < len(reason) <= 256, "repair reason required")
         require(node_id is None or node_id in self.roster(), "unknown worker")
@@ -1001,6 +1006,14 @@ class Frontier(ProviderBudget):
             require(row and row["state"] == "BLOCKED" and native.compatible(decode(row["description"])),
                     "only a blocked task with its original parser can resume")
             maximum = row["output_max"] if output_max_bytes is None else integer(output_max_bytes, 1)
+            requests = row["requests_max"]
+            if requests_max is not None:
+                require(row["reason"] == "request_grant_exhausted" and requests > 0,
+                        "not blocked on a request grant")
+                policy = self.providers[row["provider"]]
+                requests = integer(requests_max, requests+1, pacing.ceiling(policy, "requests"))
+                reason = f"requests_max={requests}: {reason}"
+                require(len(reason) <= 256, "repair reason too long")
             node = node_id or row["node"]
             require(node is None or decode(row["description"])["format"] in registry.roster(self, db, self.clock()).get(node, ()),
                     "no compatible worker for repair")
@@ -1009,8 +1022,9 @@ class Frontier(ProviderBudget):
             db.execute("UPDATE legacy_spans SET reconciled=1 WHERE task_id=?", (task,))
             db.execute("""INSERT INTO resumptions VALUES(?,?,?,?,?,?)""",
                        (task, now, row["reason"], reason, node, maximum))
-            db.execute("""UPDATE tasks SET state='READY',reason='operator_resume',node=?,output_max=?,ready_at=?
-                          WHERE task_id=?""", (node, maximum, max(now, row["not_before"]), task))
+            db.execute("""UPDATE tasks SET state='READY',reason='operator_resume',node=?,output_max=?,
+                          requests_max=?,ready_at=? WHERE task_id=?""",
+                       (node, maximum, requests, max(now, row["not_before"]), task))
             # BLOCKED retirement dropped its ranked slot. Register it in the
             # same transaction, before a continuous supply can outrank it.
             if self.publisher and publication.potential.enabled(db) != "off":

@@ -343,16 +343,34 @@ class Node:
         if cmd == "seal-sources":
             from .supply import seal
             return seal(args.source, self.kind)
-        if cmd == "publisher-feed":
+        if cmd in ("publisher-feed", "directory-feed"):
             from .publisher_feed import Feed
             from .history import inventory_databases, seed_provider_history
             frontier = self.frontier()
-            opts = dict(cfg["publisher_feed"])
+            opts = dict(cfg[cmd.replace("-", "_")])
             history = cfg.get("supply", {}).get("history")
             with inventory_databases(self.path(history) if history else None,
                                      kind=self.kind) as (_, queue, checksum):
                 if cfg.get("isolation") == "old_provider_paused" and frontier.providers and queue is not None:
                     seed_provider_history(frontier, queue, checksum)
+                if cmd == "directory-feed":
+                    from concurrent.futures import ThreadPoolExecutor
+                    from .directory_feed import Feed as Directories
+                    service = Directories(frontier, self.path(opts.pop("root")), history=queue,
+                                          acquire=args.acquire, **opts)
+                    with ThreadPoolExecutor(max_workers=min(frontier.limits.connections,
+                                                           len(service.indexes))) as pool:
+                        def poll():
+                            result = service.tick(pool)
+                            if not args.continuous and service.futures:
+                                from concurrent.futures import wait
+                                wait(service.futures.values())
+                                first = result["created"]
+                                result = service.tick(pool)
+                                for key, count in first.items():
+                                    result["created"][key] = result["created"].get(key, 0) + count
+                            return result
+                        return _run(poll, args)
                 feeder = Feed(frontier, self.path(opts.pop("root")), history=queue,
                               acquire=args.acquire, **opts)
                 job = feeder.tick
@@ -398,7 +416,7 @@ class Node:
                     else self._enqueue(frontier, args.source, None))
         if cmd == "resume":
             return self.frontier().resume(args.task, args.reason, node_id=args.node,
-                                          output_max_bytes=args.output_max_bytes)
+                                          output_max_bytes=args.output_max_bytes, requests_max=args.requests_max)
         if cmd == "lost":
             task = self.frontier().lost(args.batch, args.reason, recover=args.recover)
             return {"lost": args.batch, "recovery_task": task}
@@ -573,6 +591,8 @@ def _wait_publisher(feeder, until, stop_file):
 
 def _delay(command, result, *, idle_turns=0):
     retry = result.get("retry_after_s", 0)
+    if command == "directory-feed" and result["state"] in ("feeding", "exhausted"):
+        return .5 if result["state"] == "feeding" else 30
     if command == "publisher-feed" and "poll_after_s" in result:
         return max(.1, result["poll_after_s"])
     if command == "discover" and "poll_after_s" in result:
@@ -678,12 +698,12 @@ def main(argv=None):
         sources.add_argument("--" + key, required=True)
     sources.add_argument("--output-max-bytes", type=int, required=True)
     commands.add_parser("seal-sources").add_argument("source")
-    for cmd in ("work", "pull", "consume", "supply", "discover", "publisher-feed"):
+    for cmd in ("work", "pull", "consume", "supply", "discover", "publisher-feed", "directory-feed"):
         sub = commands.add_parser(cmd)
         if cmd == "work":
             sub.add_argument("--baseline-index", type=Path, help="directory containing frozen baseline.json and prepared B index")
-        if cmd == "publisher-feed":
-            sub.add_argument("--acquire", action="store_true", help="request witnessed Next pages under Frontier grants")
+        if cmd in ("publisher-feed", "directory-feed"):
+            sub.add_argument("--acquire", action="store_true", help="request source pages under Frontier grants")
         if cmd == "discover":
             sub.add_argument("--lane", choices=("periodical", "catalog", "pages"), required=True)
         sub.add_argument("--continuous", action="store_true")
@@ -762,6 +782,7 @@ def main(argv=None):
     resume.add_argument("--reason", required=True)
     resume.add_argument("--node")
     resume.add_argument("--output-max-bytes", type=int)
+    resume.add_argument("--requests-max", type=int)
     lost = commands.add_parser("lost")
     lost.add_argument("batch")
     lost.add_argument("--reason", required=True)

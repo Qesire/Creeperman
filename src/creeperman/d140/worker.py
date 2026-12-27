@@ -37,6 +37,7 @@ class _Progress:
     def __init__(self, worker, lease, cost=None):
         self.worker, self.lease = worker, lease
         self.http_memory = worker.http_memory
+        self.network_sample = getattr(getattr(worker, "parse_gate", None), "network_sample", None)
         self.observation_clock = getattr(worker, "observation_clock", worker.clock)
         self.cost, self.local_since, self.released = cost, None, False
         self._schedule(lease["lease_until"])

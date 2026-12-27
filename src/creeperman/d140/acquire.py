@@ -7,6 +7,7 @@ import inspect
 import io
 import ipaddress
 import math
+import re
 import select
 import socket
 import ssl
@@ -150,7 +151,9 @@ class Acquisition:
         self.range_copy = None
         self.progress = progress
         self.interval = self.grant["interval_s"]
-        self.network = None
+        # Worker-local timing also works without a negotiated path profile.
+        # Only an explicit grant can add these counters to a durable report.
+        self.network = getattr(progress, "network_sample", None)
         if self.grant.get("network_timing"):
             self.network = self.cost["network"] = {"requests": 0, "header_ns": 0, "body_ns": 0}
         self.pace = ResponseClock(self.grant, cost) if "feedback" in self.grant else None
@@ -374,7 +377,15 @@ class Acquisition:
                                "blocked" if not robots and 300 <= code < 408 else "retry")
                 if validators and "If-Match" in validators and headers.get("etag") != validators["If-Match"]:
                     raise Stop("source_version_changed", "blocked")
-                if (headers.get("content-encoding", "identity").lower() != "identity"
+                # ibiblio serves the gzip member itself with Content-Encoding:
+                # x-gzip. Preserve wire bytes under the exact LSM text contract.
+                # document._verify enforces the decompression bound and CRC.
+                encoding = headers.get("content-encoding", "identity").lower()
+                lsm = (not robots and not byte_range and not passthrough and url == self.url
+                       and self.lease.get("contract") == "directory-lsm-v1"
+                       and self.lease.get("format") == "text" and re.fullmatch(
+                           r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", url))
+                if ((encoding != "identity" and not (lsm and encoding in ("x-gzip", "gzip")))
                         or headers.get("transfer-encoding", "chunked").lower() != "chunked"):
                     raise Stop("unexpected_encoding", "blocked")
                 known = headers.get("content-length")
@@ -389,6 +400,7 @@ class Acquisition:
                     raise Stop("no_budget_for_eof_check", "blocked")
                 limit = min(remaining, maximum + 1)
                 total = 0
+                signature = b""
                 while total < limit:
                     if self.network is not None:
                         read_started = time.perf_counter_ns()
@@ -399,11 +411,15 @@ class Acquisition:
                         break
                     total += len(block)
                     self.cost["bytes"] += len(block)
+                    if lsm and len(signature) < 3:
+                        signature += block[:3-len(signature)]
                     if total > maximum:
                         raise Stop("oversized_response", "blocked")
                     target.write(block)
                     if self.progress and not robots and not passthrough and url == self.url:
                         self.progress("download", (start if byte_range else 0) + total)
+                if lsm and signature != b"\x1f\x8b\x08":
+                    raise Stop("unexpected_encoding", "blocked")
                 if known is None and total == remaining:
                     raise Stop("no_budget_for_eof_check", "blocked")
                 if (known is not None and total != int(known)) or (exact and total != maximum):
@@ -507,6 +523,9 @@ class Acquisition:
                     self.memo.stage(self, headers, target.getvalue())
                 return url, headers
             following = public_url(urljoin(url, headers.get("location", "")))
+            if self.lease.get("contract") == "directory-education-v1" and not re.fullmatch(
+                    r"https://www\.educationworld\.com/awards/past/r0599-\d\d\.shtml", following or ""):
+                raise Stop("redirect_outside_issue", "blocked")
             if (self.grant.get("ia_item_servers") and url == self.url and following
                     and url.startswith("https://archive.org/download/") and not self.item_servers):
                 self._bind_item(url, following)

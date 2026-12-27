@@ -6,15 +6,39 @@ advance only its own journal, as far as a durable REPORT.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from math import isfinite
+from math import ceil, isfinite
+from statistics import median
+from time import monotonic
 from threading import Event
 
 from . import publisher_window as window
 from .acquire import Stop
 from .common import database, save
 from .request_clock import Clock
+
+
+class PacedWindow:
+    """Fit in-flight page GETs to the configured start rate, below the origin grant."""
+    def __init__(self, spacing):
+        self.spacing = spacing
+        self.recent = deque(maxlen=5)
+
+    def observe(self, result):
+        # page_get_ns excludes rules, waiting for the socket and downstream work.
+        elapsed = result.get("page_get_ns")
+        if elapsed and result["state"] == "received":
+            self.recent.append(elapsed / 1e9)
+
+    def target(self, capacity, ages=()):
+        if not self.spacing or not self.recent:
+            return capacity
+        width = min(capacity, max(1, ceil(median(self.recent) / self.spacing)))
+        # A sudden slowdown is initially right-censored. Preserve one
+        # replacement per overdue transfer until completions update the median.
+        overdue = sum(age >= width*self.spacing for age in ages)
+        return min(capacity, width + overdue)
 
 
 class Starts(Clock):
@@ -72,6 +96,7 @@ def run(feed, old, state, tasks, failures, counts, outstanding, retry, capacity,
     latest = base/"latest.json"
     clock = feed.clock
     starts = Starts(feed.spacing)
+    window_size = feed.window
     if feed.spacing and outstanding:
         # An interrupted request could have started immediately before
         # shutdown. Keep the existing deadlines until its custody is known.
@@ -106,7 +131,9 @@ def run(feed, old, state, tasks, failures, counts, outstanding, retry, capacity,
             cold = not _fresh(memory, clock())
             eligible = (free and ready and not pause and not (cold and active)
                         and (limit is None or sent < limit) and clock() >= until)
-            space = eligible and len(active)+feed._depth() < feed.limit
+            now = monotonic()
+            width = window_size.target(capacity, (now-item[2] for item in active.values()))
+            space = eligible and len(active) < width and len(active)+feed._depth() < feed.limit
             dispatch = space and not blocked
             if dispatch and not remaining and not any(f.done() for f in active):
                 turn = window.Dispatch(ready, window._chapters(feed.root, ready), state["plan"]["searches"],
@@ -127,7 +154,7 @@ def run(feed, old, state, tasks, failures, counts, outstanding, retry, capacity,
                             pending_start = starts.count
                     future = pool.submit(window._one, base, task, feed.agent, {}, 0, timeout, feed.opener,
                                          clock, lane, rolling=True, starts=starts)
-                    active[future] = slot, task["url"]
+                    active[future] = slot, task["url"], monotonic()
                     sent += 1
                     peak = max(peak, len(active))
                     continue
@@ -148,11 +175,12 @@ def run(feed, old, state, tasks, failures, counts, outstanding, retry, capacity,
             arrivals = []
             refresh = False
             for future in done:
-                slot, url = active.pop(future)
+                slot, url, _ = active.pop(future)
                 free.append(slot)
                 lane = feed._lane(slot)
                 result, _ = future.result()
                 lane.finish(result)
+                window_size.observe(result)
                 if "rules_saved" in result["cost"]:
                     memory.rules.update(lane.memory.rules)
                 cost = result["cost"]
@@ -180,6 +208,8 @@ def run(feed, old, state, tasks, failures, counts, outstanding, retry, capacity,
                 refresh |= result["state"] == "received"
                 if progress:
                     arrivals.append(dict(state=result["state"], at=clock(), in_flight=len(active), slot=slot,
+                                         download_limit=window_size.target(capacity),
+                                         page_get_ns=result.get("page_get_ns"),
                                          attempt=result["attempt"], pages=pages, received_pages=received,
                                          requests=requests, bytes=total))
                 # A new completion can change the service window and demand.

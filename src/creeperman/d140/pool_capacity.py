@@ -212,6 +212,40 @@ class Pipeline:
             self.target = min(self.capacity, max(self.target, needed))
 
 
+class DownloadWindow:
+    """Price actual HTTP waits against the parser and submission bottleneck.
+
+    Pooling a short median across successful leases tolerates one slow
+    provider. A still-outstanding slow input gets one extra seat temporarily
+    so another origin can supply useful work before the tail completes.
+    This only bounds growth. Offers, cooldowns and physical limits still
+    decide whether a Worker may actually open any of these slots.
+    """
+    def __init__(self, sockets):
+        self.sockets = sockets
+        self.history = deque(maxlen=2*sockets+1)
+        self.service = None
+        self.active = False
+
+    def sample(self, download, parse, submit):
+        if download <= 0 or parse <= 0 or submit < 0:
+            return
+        self.history.append((download, parse, submit))
+        if len(self.history) >= 3:
+            self.service = tuple(map(median, zip(*self.history)))
+
+    def limit(self, capacity, parsers, ages):
+        if not self.active or self.service is None:
+            return capacity, 0
+        download, parse, submit = self.service
+        # Little's law. Queueing for a parser, a controller socket and
+        # idle long polls are not useful service time.
+        interval = max(parse / parsers, submit / self.sockets)
+        needed = max(parsers + 1, math.ceil((download + parse + submit) / interval))
+        slow = sum(age > download + interval for age in ages)
+        return min(capacity, needed + slow), slow
+
+
 class RetainedHTML:
     """Overlap control round trips with the local HTML parser.
 

@@ -174,6 +174,18 @@ def classify(task):
                 elif language in _LANGS:
                     area, subset = language, _part([[], term])
         return Leaf("A4", provider, "directory", "pastinter", cat, area, year, subset)
+    # Separate live inventory families even when deployments rename providers.
+    # Index dates govern discovery, never the target website year.
+    if contract == "directory-lsm-v1" and fmt == "text" and re.fullmatch(
+            r"https://www\.ibiblio\.org/pub/Linux/docs/LSM/LSM\.(?:199[6-9]|200[01])-\d\d-\d\d\.gz", identity):
+        return Leaf("R", provider, "software-index", "lsm", "text", "", year, _part(path))
+    if contract == "directory-impress-v1" and fmt == "html" and re.fullmatch(
+            r"https://internet\.watch\.impress\.co\.jp/www/article/(?:9[6-9]|(?:199[6-9]|200[01])/)"
+            r"\d{4}/[a-zA-Z0-9_-]+\.html?", identity):
+        return Leaf("A5", provider, "directory", "internet-watch", "features", "jp", year, _part("kikaku"))
+    if contract == "directory-education-v1" and fmt == "html" and re.fullmatch(
+            r"https://www\.educationworld\.com/awards/past/r0599-\d\d\.shtml", identity):
+        return Leaf("A5", provider, "directory", "education-world", "reviews", "us", year, _part("r0599"))
     if provider == "ibiblio" and contract == "retained-lsm-v1":
         return Leaf("R", provider, "software-index", "lsm", label(fmt), "", year, _part(path))
     words = _words(family+" "+stem+" "+provider)
