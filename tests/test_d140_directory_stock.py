@@ -158,3 +158,17 @@ def test_terminal_404_depletes_stock_and_live_robots_extends_refill(tmp_path):
         assert paced["interval_s"] == 10 and paced["target"] > first["target"]
         db.execute("UPDATE provider_feedback SET header_rate=20")
         assert stock.measure(db, 100, "education", 80, 2, 12)["interval_s"] == 20
+
+
+def test_measured_parallelism_preserves_runway_when_wave_exceeds_sample():
+    # 24 simultaneous downloads, four seconds of network time. Sixteen
+    # completed jobs alone cannot describe the next 8.5-second index wait.
+    sample = stock.target(20, [(12, 16, 17)] * 16, [8], 0, 2, 48)
+    measured = stock.runway(sample, 27, 24, True)
+    assert measured["wave"] == 24 and measured["low"] == 24 + 51
+    assert measured["target"] == 24 + 102 and measured["limit"] == 24 + measured["target"]
+    assert stock.runway(sample, 12, 24, True)["limit"] < measured["limit"]
+    assert stock.runway(sample, 24, 24, False)["limit"] == 48
+    for stale in (dict(sample, interval_s=3), dict(sample, network_p90_s=0), dict(sample, index_p90_s=0)):
+        assert stock.runway(stale, 24, 24, True) == stale
+    assert stock.runway(sample, 1, 24, True) == sample

@@ -335,3 +335,31 @@ def test_bad_replacement_withdraws_grants_and_recovers_without_restart(tmp_path)
         profile(path, SECOND)
         owner.once(pool)
     assert not owner.profile_error and feed.index_url(hub, key(SECOND)) == SECOND
+
+
+def test_parallel_snapshot_recovery_never_upgrades_a_local_replay_to_a_fetch(tmp_path):
+    from concurrent.futures import Future
+
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    path = tmp_path/"profile.json"
+    profile(path, BASE, SECOND)
+    owner = feed.Feed(hub, tmp_path/"indexes", providers={}, growth=config(path), acquire=True, opener=responses())
+    for index in owner.indexes.values():
+        save(index.snapshot, {})
+    submitted = []
+
+    class Local:
+        def submit(self, read, *, acquire):
+            assert not acquire
+            submitted.append(read.__self__.key)
+            return Future()
+
+    turn = owner.tick(Local())
+    assert set(submitted) == set(owner.indexes) and turn["replaying"]
+    assert cli._delay("directory-feed", turn) < .5
+    assert cli._delay("directory-feed", {"state": "feeding"}) == .5
+    for job in owner.futures.values():
+        job.cancel()
+    with database(hub.path) as db:
+        assert not db.execute("SELECT 1 FROM discovery_attempts").fetchone()

@@ -585,6 +585,8 @@ def _wait_publisher(feeder, until, stop_file):
 def _delay(command, result, *, idle_turns=0):
     retry = result.get("retry_after_s", 0)
     if command == "directory-feed" and result["state"] in ("feeding", "exhausted"):
+        if result.get("replaying"):
+            return .02
         return .5 if result["state"] == "feeding" else 30
     if command == "publisher-feed" and "poll_after_s" in result:
         return max(.1, result["poll_after_s"])

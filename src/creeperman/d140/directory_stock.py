@@ -30,7 +30,33 @@ def target(now, samples, searches, interval, minimum, maximum, *, completed=None
                 index_p90_s=round(lookup, 3), network_p90_s=round(download, 3))
 
 
-def measure(db, now, provider, horizon, minimum, maximum, *, search_horizon=None):
+def runway(reading, width, peak, automatic):
+    """Allow a measured download wave to finish while two indexes arrive.
+
+    A fixed sample of completions undercounts a wave wider than that sample.
+    Use only demonstrated parallelism, clipped to today's congestion window.
+    This affects queued descriptions, never HTTP reservations or disk room.
+    """
+    wave = min(width, peak)
+    network = reading["network_p90_s"]
+    lookup = reading["index_p90_s"]
+    if wave < 2 or not network or not lookup or reading["interval_s"]:
+        return reading
+    # One wave may leave the queue immediately. Use the observed p90 for
+    # subsequent waves and the same half-second tick as target().
+    capacity = wave / max(.5, network)
+    arrivals = ceil(capacity * (lookup + .5))
+    low = wave + arrivals
+    high = low + arrivals
+    ceiling = reading["limit"]
+    if automatic:
+        ceiling = max(ceiling, wave + high)
+    return dict(reading, wave=wave, limit=ceiling,
+                low=min(ceiling, max(low, reading["low"])),
+                target=min(ceiling, max(high, reading["target"])))
+
+
+def measure(db, now, provider, horizon, minimum, maximum, *, search_horizon=None, automatic=False):
     # Bound work even after years of ledger accumulation. Joining before
     # LIMIT would scan the entire attempts table for a new or idle origin.
     # Terminal refusals also consume a queue entry. Retries reuse their entry.
@@ -49,11 +75,12 @@ def measure(db, now, provider, horizon, minimum, maximum, *, search_horizon=None
         ORDER BY issued DESC LIMIT 16""", (provider, now-(search_horizon or horizon), now))]
     # In adaptive mode the configured floor can be zero even on an origin
     # whose robots or response headers mandate a long wait after each GET.
-    interval = db.execute("""SELECT max(p.interval,coalesce(f.header_rate,0),coalesce(f.robots,0))
-        FROM providers p LEFT JOIN provider_feedback f USING(provider) WHERE p.provider=?""",
-        (provider,)).fetchone()[0]
-    return target(now, [row[:3] for row in rows], searches, interval, minimum, maximum,
-                  completed=sum(row[3] == "complete" for row in rows))
+    interval, width, peak = db.execute("""SELECT max(p.interval,coalesce(f.header_rate,0),coalesce(f.robots,0)),
+        coalesce(w.width,1),coalesce(w.peak,0) FROM providers p LEFT JOIN provider_feedback f USING(provider)
+        LEFT JOIN origin_windows w USING(provider) WHERE p.provider=?""", (provider,)).fetchone()
+    reading = target(now, [row[:3] for row in rows], searches, interval, minimum, maximum,
+                     completed=sum(row[3] == "complete" for row in rows))
+    return runway(reading, width, peak, automatic)
 
 
 def obligations(db, provider, limit):
@@ -89,12 +116,14 @@ def protects_download(frontier, db, now, provider, requests, size):
 def demand(frontier, db, now, caps, nodes, rooms, provider, limit, metrics):
     """One shared target across all compatible claimants and same-site calendars."""
     cfg = frontier.discovery
+    automatic = limit is None and cfg["auto_pending"]
     limit = integer(limit if limit is not None else cfg["max_pending"], 1, cfg["max_pending"])
     # A catalog can supply many hours of issues. Do not discard its timing
     # merely because a worker advertisement would have expired.
     period = frontier.providers[provider]["window_seconds"]
     reading = measure(db, now, provider, cfg["online_s"], cfg["low"], limit,
-                      search_horizon=max(cfg["online_s"], period))
+                      search_horizon=max(cfg["online_s"], period), automatic=automatic)
+    limit = reading["limit"]
     slots, shared, _ = dispatch.depth(db, now, list(nodes), reading["target"], nodes, rooms=rooms,
                                       published=(sorted(caps), provider))
     ready = sum(slots.values()) + shared

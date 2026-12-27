@@ -460,6 +460,7 @@ class Feed:
         self.forecasting = bool(acquire and (standby or expand_registered or growth))
         self.root = root
         self.indexes = {k: Index(hub, root, k, p, opener=opener, agent=agent) for k, p in providers.items()}
+        self.auto_pending = max_pending is None and hub.discovery["auto_pending"]
         if max_pending is None:
             # The safety budget covers leases and unacknowledged segments too.
             # A separate 2*high cap can leave zero runway at a wider origin.
@@ -549,7 +550,7 @@ class Feed:
             db.execute("BEGIN")
             request = dict(index._request()["discovery"], provider=index.provider, directory_index=index.key)
             return gate._demand(hub, db, hub.clock(), request, observe_pages=True,
-                                directory_limit=self.limit, inventory=self.inventory)
+                                directory_limit=None if self.auto_pending else self.limit, inventory=self.inventory)
 
     def _fill(self, index, pending, *, bounded=True):
         hub, provider = index.control, index.provider
@@ -597,7 +598,9 @@ class Feed:
             if key not in self.futures:
                 peers = [k for k in self.futures if self.indexes[k].provider == index.provider]
                 cached = any(p.exists() for p in (index.journal, index.snapshot, index.review))
-                if peers and (cached or self.learned_roots.get(key) not in self.page_sizes):
+                replay = (key in self.learned_roots and index.snapshot.is_file()
+                          and not index.journal.exists() and not index.review.exists())
+                if not replay and peers and (cached or self.learned_roots.get(key) not in self.page_sizes):
                     return "reading", 0
                 if self.acquire and not cached:
                     if time.monotonic() < self.cooldowns.get(index.provider, 0):
@@ -610,8 +613,14 @@ class Feed:
                         return reason, 0
                     if not self._page_room(key, demand, peers):
                         return "prefetched", 0
-                self.futures[key] = pool.submit(index.read, acquire=self.acquire)
+                # Verified local snapshots use no network slots. Even if a file
+                # disappears after the stat, this turn cannot spend a grant.
+                if replay:
+                    self._replaying = True
+                self.futures[key] = pool.submit(index.read, acquire=self.acquire and not replay)
             if not self.futures[key].done():
+                if key in self.learned_roots and index.snapshot.is_file():
+                    self._replaying = True
                 return "reading", 0
             body = self.futures.pop(key).result()
             if not body:
@@ -651,6 +660,8 @@ class Feed:
             for follow in [*sorted(next_pages), *neighbors]:
                 self.indexes[follow] = Index(index.control, self.root, follow, index.provider,
                                              agent=index.agent, opener=index.opener)
+                if follow in self.learned_roots and self.indexes[follow].snapshot.is_file():
+                    self._replaying = True
             self.pending[key] = [r for r in reversed(links) if r["url"] not in self.exclude
                                  and (not self.prior_urls or fingerprint(r["url"]) not in self.prior_urls)]
         pending = self.pending[key]
@@ -684,6 +695,7 @@ class Feed:
 
     def tick(self, pool, *, visited=None):
         self._blocked = {}
+        self._replaying = False
         self.inventory = {}
         forecast = {}
         if self.growth is not None and visited is None:
@@ -731,4 +743,5 @@ class Feed:
         for key in self.indexes.keys()-status.keys():
             status[key] = "reading"
         return dict(state="feeding" if any(status.values()) else "exhausted",
-                    pending=status, created=added, inventory=self.inventory, **({"forecast": forecast} if forecast else {}))
+                    pending=status, created=added, inventory=self.inventory,
+                    **({"replaying": True} if self._replaying else {}), **({"forecast": forecast} if forecast else {}))
