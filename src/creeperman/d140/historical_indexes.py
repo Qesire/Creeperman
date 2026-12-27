@@ -10,10 +10,14 @@ import re
 from urllib.parse import urlsplit
 
 from . import arsvi_directory as arsvi, birzeit_directory as birzeit
+from . import period_archive, weekly_archive
 from .common import require
 from .issue_catalogs import DLIB, ISSUES, MONTHS, PAGES, WEBBY, original_pattern
 
 ROOTS = {
+    "ariadne": period_archive.ROOT,
+    "lwn": weekly_archive.ROOT,
+    "adminet": "https://admi.net/new/archive.html",
     "arsvi": arsvi.ROOT,
     "birzeit": birzeit.ROOT,
     "botany": "https://www.ou.edu/cas/botany-micro/bot-linx/index.shtml",
@@ -40,6 +44,10 @@ CONTINUATIONS = {k+"2": k for k in SUBJECTS}
 
 # Path, rank, source-tree group, role, collection, area.
 ROUTES = {
+    "ariadne": period_archive.ROUTE,
+    "lwn": weekly_archive.ROUTE,
+    "adminet": (r"/new/new(9[6-9]|0[01])(0[1-9]|1[0-2])\.html",
+                3, "A5", "directory", "adminet-whats-new", "fr"),
     "arsvi": arsvi.ROUTE,
     "birzeit": birzeit.ROUTE,
     "botany": (r"/cas/botany-micro/bot-linx/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(9[6-9]|0[01])\.shtml",
@@ -90,6 +98,13 @@ def route(key, url):
 
 
 def check_index(key, text):
+    if key == "ariadne":
+        period_archive.check_index(text)
+    if key == "lwn":
+        weekly_archive.check_index(text)
+    if key == "adminet":
+        require(re.search(r"<title>\s*AdmiNet - What's New - Archive\s*</title>", text, re.I),
+                "wrong AdmiNet index")
     if key == "arsvi":
         arsvi.check_index(text)
     if key == "birzeit":
@@ -122,6 +137,13 @@ def years(key, url, label, before, section):
         return ()
     path = urlsplit(url).path
     label = " ".join(label.split())
+    if key == "adminet":
+        year = (1900 if m[1].startswith("9") else 2000) + int(m[1])
+        return (year,) if section == year and label == MONTHS[int(m[2])-1][:3] else ()
+    if key == "ariadne":
+        return period_archive.years(url, label)
+    if key == "lwn":
+        return weekly_archive.years(url, label)
     if key == "arsvi":
         return arsvi.years(url, label, before)
     if key == "birzeit":

@@ -10,11 +10,12 @@ import hashlib
 
 from .. import source_review
 from . import historical_indexes as indexes, labour_directory, ncsa_directory, oxford_directory
-from . import arsvi_directory, birzeit_directory, education_catalog
+from . import adminet_directory, arsvi_directory, birzeit_directory, education_catalog
 from . import botany_directory, dlib_directory, issue_catalogs, scout_subjects, webby_directory, webwatch_directory
 from .common import require
 
 PARSERS = {
+    "adminet": adminet_directory,
     "arsvi": arsvi_directory,
     "education": education_catalog,
     "birzeit": birzeit_directory,
@@ -28,6 +29,7 @@ PARSERS = {
     **{key: scout_subjects for key in indexes.SUBJECTS},
 }
 ROUTES = {
+    adminet_directory.RECIPE: ("A5", "review", "adminet-dated-list-and-named-site"),
     arsvi_directory.RECIPE: ("A5", "review", "arsvi-volume-registration-and-address"),
     education_catalog.RECIPE: ("A5", "review", "monthly-editorial-site-review"),
     birzeit_directory.RECIPE: ("A5", "review", "birzeit-category-and-entry-date"),

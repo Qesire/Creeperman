@@ -1,0 +1,159 @@
+"""Activate independent directory providers before the existing supply runs out.
+
+A forecast is advisory. All searches still require the ordinary discovery grant.
+Unregistered links and lists on the same host do not count as extra capacity.
+"""
+from __future__ import annotations
+
+from math import ceil
+
+from . import directory_stock as stock, dispatch, gate
+from .common import MIB, database
+
+
+def fund(remaining, ready, reservation, mean):
+    """Count starts: each needs a full reservation, completed work costs its actual mean."""
+    if remaining < reservation:
+        return 0
+    return min(ready, 1 + int((remaining - reservation) // max(1, mean or reservation)))
+
+
+def arrivals(ready, duration, interval, width, live, hold, lead):
+    """Starts possible during the replenishment horizon, excluding active downloads."""
+    if ready <= 0 or hold >= lead:
+        return 0
+    duration = max(.001, duration)
+    width = 1 if interval else max(1, width)
+    turns = ceil((lead - hold) / (duration + interval))
+    return min(ready, max(0, width * turns - live))
+
+
+def _timings(db, now, horizon, providers, initial):
+    # Use one common observation clock. Do not add cold per-site rate spikes.
+    rows = [r for r in db.execute("""
+        SELECT t.provider,a.issued,coalesce(n.at,a.reported),a.requests,a.bytes
+        FROM (SELECT attempt_id,task_id,issued,reported,requests,bytes,outcome,late,unknown
+              FROM attempts ORDER BY rowid DESC LIMIT 512) a
+        JOIN tasks t USING(task_id) LEFT JOIN network_finished n USING(attempt_id)
+        WHERE a.issued>=? AND a.reported<=? AND a.outcome='complete' AND a.late=0
+          AND a.requests>0 AND NOT coalesce(a.unknown,0)
+          AND coalesce(n.at,a.reported) BETWEEN a.issued AND a.reported""",
+        (now-horizon, now)) if r[0] in providers]
+    recent = [r for r in db.execute("""
+        SELECT provider,reported-issued FROM discovery_attempts WHERE lane='pages'
+        AND issued>=? AND reported BETWEEN issued AND ? AND reported<expires
+        AND reason='directory_index_received' ORDER BY issued DESC LIMIT 512""",
+        (now-horizon, now)) if r[0] in providers]
+    rate = len(rows)/max(1., now-min(r[1] for r in rows)) if rows else 0.
+    download = stock._p90([r[2]-r[1] for r in rows]) or initial
+    index = stock._p90([r[1] for r in recent]) or initial
+    return rate, index, download
+
+
+def _eligible(hub, db, now, index):
+    request = index._request()["discovery"]
+    return gate.online(hub, db, now, caps=set(request["formats"]), output=request["output"],
+                       scratch=request["scratch"], provider=index.provider)
+
+
+def room(hub, db, now, name):
+    local, size = stock.remaining(hub, db, now, name)
+    hint = db.execute("""SELECT remaining FROM provider_allowance WHERE provider=?
+        AND (reset_at>? OR (reset_at IS NULL AND updated>=?))""",
+        (name, now, now-hub.discovery["online_s"])).fetchone()
+    return (min(local, hint[0]) if hint else local), size
+
+
+def _supply(hub, db, now, index, limit, nodes, rooms, lead, download):
+    name = index.provider
+    slots, shared, _ = dispatch.depth(db, now, list(nodes), limit, nodes, rooms=rooms,
+                                      published=(index.formats, name))
+    ready = shared + sum(slots.values())
+    # A reservation already debited must not consume the remaining quota twice.
+    live = db.execute("""SELECT count(*) FROM tasks WHERE provider=? AND state='LEASED'
+                          AND lease_until>?""", (name, now)).fetchone()[0]
+    if not ready:
+        return live, 0
+    reserve = db.execute("""SELECT max(requests_max),max(bytes_max) FROM tasks
+                            WHERE provider=? AND state='READY' AND not_before<=?""", (name, now)).fetchone()
+    left = room(hub, db, now, name)
+    mean = db.execute("""SELECT avg(requests),avg(bytes),avg(dt) FROM (
+        SELECT a.requests,a.bytes,coalesce(n.at,a.reported)-a.issued AS dt
+        FROM (SELECT attempt_id,task_id,issued,reported,requests,bytes,outcome,late,unknown
+              FROM attempts ORDER BY rowid DESC LIMIT 512) a
+        JOIN tasks t USING(task_id) LEFT JOIN network_finished n USING(attempt_id)
+        WHERE t.provider=? AND a.issued>=? AND a.outcome='complete' AND a.requests>0
+          AND a.late=0 AND NOT coalesce(a.unknown,0) LIMIT 16)""",
+        (name, now-hub.discovery["online_s"])).fetchone()
+    for k in (0, 1):
+        ready = fund(left[k], ready, reserve[k], mean[k])
+    due, busy, floor, width = db.execute("""SELECT p.next_epoch,p.busy_until,
+        max(p.interval,coalesce(f.header_rate,0),coalesce(f.robots,0)),coalesce(w.width,1)
+        FROM providers p LEFT JOIN provider_feedback f USING(provider)
+        LEFT JOIN origin_windows w USING(provider) WHERE provider=?""", (name,)).fetchone()
+    # A live grant's expiry is not the predicted completion time.
+    hold = max(0., due-now, 0. if live else busy-now)
+    return live, arrivals(ready, mean[2] or download, floor, width, live, hold, lead)
+
+
+def select(owner):
+    """Activate whole provider groups, never a second budget for the same host."""
+    from .directory_feed import index_requests, original_requests, _family, issue_catalogs
+
+    hub = next(iter(owner.indexes.values())).control
+    groups = {}
+    for idx in owner.indexes.values():
+        groups.setdefault(idx.provider, []).append(idx)
+    for name in list(owner.standby):
+        if any(any(p.exists() for p in (i.journal, i.snapshot, i.review)) for i in groups[name]):
+            owner.standby.remove(name)  # recovery and paid work never wait behind the forecast
+    with database(hub.path) as db:
+        db.execute("BEGIN")
+        now = hub.clock()
+        active = set(groups).difference(owner.standby)
+        initial = max((2*hub.providers[k].get("adaptive", {}).get("initial_s", 0)
+                       for k in groups), default=0) or .5
+        rate, lookup, download = _timings(db, now, hub.discovery["online_s"], active, initial)
+        lead = lookup + download + .5
+        target = ceil(rate * lead)
+        eligible = {k: _eligible(hub, db, now, v[0]) for k, v in groups.items()}
+        capacity, warming = {}, set()
+        for name in sorted(active):
+            nodes, rooms = eligible[name]
+            if not nodes:
+                continue
+            live, starts = _supply(hub, db, now, groups[name][0], owner.limit, nodes, rooms, lead, download)
+            capacity[name] = live + starts
+            if not live and not starts and any(i.key in owner.futures for i in groups[name]):
+                warming.add(name)
+        # Maintain at least one independent alternative to a stalled provider.
+        # Estimate the number of replacements from observed work per service.
+        viable = sum(n > 0 for n in capacity.values())
+        units = sum(capacity.values())
+        missing = max(0, target - units)
+        typical = max(1, ceil(units / viable)) if viable else hub.discovery["low"]
+        need = max(2 - viable, ceil(missing / typical)) - len(warming)
+        activate = []
+        for name in owner.standby:
+            if len(activate) >= need:
+                break
+            if not eligible[name][0]:
+                continue
+            due, busy = db.execute("SELECT next_epoch,busy_until FROM providers WHERE provider=?",
+                                   (name,)).fetchone()
+            count, size = room(hub, db, now, name)
+            # Account for the annual catalog -> monthly index -> issue chain.
+            lookup_size = hub.discovery["providers"][name]["bytes_max"]
+            if max(due, busy) > now or not any(
+                    count >= index_requests(i.key) + original_requests(_family(i.key))
+                    + (2 if i.key in issue_catalogs.CATALOGS else 0)
+                    and size >= 4*MIB + lookup_size * (1 + int(i.key in issue_catalogs.CATALOGS))
+                    for i in groups[name]):
+                continue
+            activate.append(name)
+    for name in activate:
+        owner.standby.remove(name)
+    return dict(activated=activate, standby=list(owner.standby), completions_s=round(rate, 5),
+                index_p90_s=round(lookup, 3), download_p90_s=round(download, 3),
+                lead_s=round(lead, 3), demand=target, covered=units, cover_by_provider=capacity,
+                warming=sorted(warming))

@@ -41,6 +41,10 @@ def index_requests(key):
     return 3 if key == "botany" else 2
 
 
+def original_requests(key):
+    return 3 if key in ("education", "ariadne") else index_requests(key)
+
+
 def _family(page):
     if page in education_catalog.INDEXES:
         return "education"
@@ -161,9 +165,14 @@ class _Links(HTMLParser):
         self.key = key
         self.items = []
         self.section = self.link = self.toc = None
+        self.year_cell = False
         self.previous = ""
 
     def handle_starttag(self, tag, attrs):
+        if self.key == "adminet" and tag in ("tr", "th", "td"):
+            self.year_cell = tag == "th"
+            if tag != "td":
+                self.section = None
         if tag == "a":
             fields = dict(attrs)
             section = fields.get("name") or ""
@@ -171,13 +180,17 @@ class _Links(HTMLParser):
                 self.toc = re.fullmatch(r"toc([0-9]{1,3})", section)
                 if self.toc:
                     self.section = None
-            elif self.key != "botany" and re.fullmatch(r"\d{4}", section):
+            elif self.key not in ("botany", "adminet") and re.fullmatch(r"\d{4}", section):
                 self.section = int(section)
             self.link = None
             if fields.get("href") and sum(k == "href" for k, _ in attrs) == 1:
                 self.link = [self.getpos(), self.section, self.previous, fields["href"], ""]
 
     def handle_endtag(self, tag):
+        if self.key == "adminet" and tag in ("tr", "th", "table"):
+            self.year_cell = False
+            if tag != "th":
+                self.section = None
         if tag == "a":
             self.toc = None
         if tag == "a" and self.link:
@@ -185,6 +198,8 @@ class _Links(HTMLParser):
             self.link = None
 
     def handle_data(self, text):
+        if self.year_cell and text.strip():
+            self.section = int(text) if re.fullmatch(r"199[6-9]|200[01]", text.strip()) else None
         if self.key == "botany" and not self.link:
             year = re.search(r"\b([12][0-9]{3})\s*:?\s*$", text)
             if year:
@@ -306,12 +321,12 @@ def prepare(hub, key, provider, item, history=None):
     source = dict(source_id=key+"-"+fingerprint(url)[:24], source_url=url,
                   origin_family=key, source_role="original", source_semantics=semantics,
                   format="text" if key == "lsm" else "html")
-    if key in ("lsm", "ncsa"):
+    if key in ("lsm", "ncsa", "adminet", "lwn"):
         source["charset"] = "iso-8859-1"
     elif key == "arsvi":
         source["charset"] = "cp932"
     return hub.prepare(source, provider=provider, transport="https", contract="directory-"+key+"-v1",
-                       priority=item["rank"], requests_max=3 if key == "education" else index_requests(key),
+                       priority=item["rank"], requests_max=original_requests(key),
                        bytes_max=4*MIB, input_max_bytes=3*MIB,
                        output_max_bytes=8*MIB, history_db=history)
 
@@ -320,12 +335,16 @@ class Feed:
     """One lookahead buffer per provider, continuously consumed by the normal claim path."""
 
     def __init__(self, hub, root, *, providers, max_pending=None, history=None, acquire=False,
-                 agent="Creeperman-D140", opener=open_source, exclude=()):
+                 agent="Creeperman-D140", opener=open_source, exclude=(), standby=()):
         require(hub.publisher and providers and set(providers) <= INDEXES.keys()
                 and not set(providers).intersection(historical.CONTINUATIONS.keys() | issue_catalogs.PAGES.keys()),
                 "expected registered directory roots")
         hosts = {urlsplit(INDEXES[key]).hostname for key in providers}
         require(len(hosts) == len(set(providers.values())), "one provider per directory host")
+        require(isinstance(standby, (list, tuple)) and all(isinstance(k, str) for k in standby)
+                and len(standby) == len(set(standby)) and set(standby) <= set(providers.values()),
+                "expected independent standby providers")
+        self.standby = list(standby) if acquire else []
         self.root = root
         self.indexes = {k: Index(hub, root, k, p, opener=opener, agent=agent) for k, p in providers.items()}
         if max_pending is None:
@@ -428,6 +447,10 @@ class Feed:
     def tick(self, pool, *, visited=None):
         self._blocked = {}
         self.inventory = {}
+        forecast = {}
+        if self.standby:
+            from . import directory_forecast
+            forecast = directory_forecast.select(self)
         added, status = {}, dict(visited or {})
         # Rotate registered families after a successful enqueue, even when
         # the provider has only one open place.
@@ -440,6 +463,9 @@ class Feed:
             if key in status:
                 continue
             index = self.indexes[key]
+            if index.provider in self.standby:
+                status[key] = "standby"
+                continue
             try:
                 status[key], count = self._step(key, index, pool, bounded=visited is None)
                 if key in self.pending:
@@ -456,4 +482,4 @@ class Feed:
         for key in self.indexes.keys()-status.keys():
             status[key] = "reading"
         return dict(state="feeding" if any(status.values()) else "exhausted",
-                    pending=status, created=added, inventory=self.inventory)
+                    pending=status, created=added, inventory=self.inventory, **({"forecast": forecast} if forecast else {}))

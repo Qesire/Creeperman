@@ -24,6 +24,13 @@ def subject(key):
 
 
 PAGES = {
+    "ariadne": (b'<title>Articles - Ariadne</title><meta name="citation_issn" content="1361-3200">'
+                b'<h1>Articles</h1><h2>Issue 1</h2><ul class="toc"><li><h2>'
+                b'<a href="/issue/1/elib">eLib Starts to Deliver</a></h2></li></ul>'),
+    "lwn": (b'<title>LWN.net Archives</title><h1>Welcome to the LWN.net Archives!</h1><th>One Big Page</th>'
+            b'<a href="/2001/1220/bigpage.php3">Thursday, December 20, 2001</a>'),
+    "adminet": (b"<TITLE> AdmiNet - What's New - Archive </TITLE></TITLE>"
+                b'<table><tr><th>1999</th><td><a href="new9901.html">Jan</a></td></tr></table>'),
     "arsvi": ('<title>関連ホームページ，等</title><h1>関連ホームページ，等</h1>※1999年登録分（1707）は'
               '<a href="01999.htm">別に掲載</a>').encode("cp932"),
     "birzeit": (b"<title>The Complete Guide to Palestine's Websites</title>"
@@ -55,9 +62,9 @@ PAGES = {
 @pytest.mark.parametrize("key", hi.ROOTS)
 def test_routes_can_be_ranked_without_assigning_year(key):
     data = PAGES[key]
-    row, = feed.candidates(key, data if key in ("arsvi", "birzeit") else data+data)
+    row, = feed.candidates(key, data if key in ("arsvi", "birzeit", "lwn", "ariadne") else data+data)
     url = row["url"]
-    assert row["index"] == feed.INDEXES[key] and row["index_sha256"] == hashlib.sha256(data if key in ("arsvi", "birzeit") else data+data).hexdigest()
+    assert row["index"] == feed.INDEXES[key] and row["index_sha256"] == hashlib.sha256(data if key in ("arsvi", "birzeit", "lwn", "ariadne") else data+data).hexdigest()
     assert not hi.route(key, url+"?a") and not hi.route(key, url.replace("https:", "http:"))
     leaf = source_tree.classify(dict(contract=f"directory-{key}-v1", format="html", source_url=url,
                                     provider="registered", origin_family=key))
@@ -67,6 +74,33 @@ def test_routes_can_be_ranked_without_assigning_year(key):
         assert material_routes.identify(dict(url=row["index"]))[0] == "metadata_only"
     if key == "labour":
         assert row["years"] == [1996, 1997]
+
+
+def test_adminet_requires_same_row_year_month_and_exact_public_route():
+    archive = PAGES["adminet"]
+    row, = feed.candidates("adminet", archive)
+    assert row["years"] == [1999] and row["url"] == "https://admi.net/new/new9901.html"
+    for old, new in [(b"1999", b"1998"), (b"Jan", b"Feb"), (b"9901", b"9913"),
+                     (b"9901", b"9900"), (b"new9901", b"https://elsewhere.invalid/new9901"),
+                     (b"new9901.html", b"new9901.html?x"), (b"</th>", b"</th></tr><tr>"),
+                     (b"<th>1999</th>", b'<a name="1999"></a>')]:
+        assert not feed.candidates("adminet", archive.replace(old, new))
+    for year in (1995, 2002):
+        assert not feed.candidates("adminet", archive.replace(b"1999", str(year).encode())
+                                   .replace(b"9901", f"{year % 100:02d}01".encode()))
+    with pytest.raises(ValueError, match="AdmiNet"):
+        feed.candidates("adminet", archive.replace(b"Archive", b"Home"))
+
+
+def test_adminet_carrier_year_never_dates_unreviewed_address():
+    issue = b'<title>AdmiNet - What\'s New  Archive Jan 1999</title><li><a href="http://test.example.org">Caf\xe9</a>'
+    task = dict(schema=source_execution.SCHEMA, source_url="https://admi.net/new/new9901.html",
+                source_id="adminet-test", origin_family="adminet", format="html", charset="iso-8859-1",
+                input=dict(bytes=len(issue), sha256=hashlib.sha256(issue).hexdigest()))
+    _, raw = source_execution.parse_bytes(task, issue)
+    rows = [v["record"] for v in map(json.loads, raw.splitlines()) if v["record_type"] == "observation"]
+    assert any(row["kind"] == "html_reference" for row in rows)
+    assert all(row["observed_year"] is None and not row["year_evidence_for_target"] for row in rows)
 
 
 def test_calendars_and_scope():

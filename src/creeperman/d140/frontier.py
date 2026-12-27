@@ -122,6 +122,8 @@ class ProviderBudget:
                  "expires_at": expires, "interval_s": interval}
         if window is not None and "adaptive" in policy:
             grant["feedback"] = pacing.terms(db, row["provider"])
+            if getattr(self, "discovery", None) and self.publisher and row["provider"] in self.discovery["providers"]:
+                grant["feedback"]["report_allowance"] = True
             if self.publisher and row["provider"] in self.publisher["parallel"]:
                 grant["windowed"] = True
         if outlet:

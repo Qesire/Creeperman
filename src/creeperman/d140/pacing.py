@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS provider_feedback(
  header_rate REAL NOT NULL DEFAULT 0, robots REAL NOT NULL DEFAULT 0,
  observations INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
  duration REAL, updated REAL);
+CREATE TABLE IF NOT EXISTS provider_allowance(
+ provider TEXT PRIMARY KEY REFERENCES providers, remaining INTEGER NOT NULL,
+ reset_at REAL, updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS network_finished(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts, at REAL NOT NULL, cost BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS contract_turns(
@@ -48,6 +51,7 @@ class ResponseClock:
         # The live controller already varies the number of outstanding
         # requests. RTT is a signal for that loop, not a second quiet period.
         self.windowed = grant.get("windowed") is True
+        self.allowance = state.get("report_allowance") is True
         self.delay = state["delay"]
         self.rate, self.robots = state["rate"], state["robots"]
         self.sample = cost["pace"] = {"count": 0, "seconds": 0.0}
@@ -63,6 +67,24 @@ class ResponseClock:
         self.sample["count"] += 1
         self.sample["complete"] = True
 
+    def allowance_header(self, headers, now):
+        """Remote counters are hints for placement only. The Hub still issues each grant."""
+        if not self.allowance:
+            return
+        for prefix in ("x-ratelimit-", "ratelimit-"):
+            left = headers.get(prefix + "remaining", "").strip()
+            if not (0 < len(left) <= 18 and left.isascii() and left.isdigit()):
+                continue
+            self.sample["remaining"] = int(left)
+            self.sample.pop("reset_at", None)
+            reset = headers.get(prefix + "reset", "").strip()
+            if 0 < len(reset) <= 12 and reset.isascii() and reset.isdigit():
+                # Only compare a known epoch with wall time. No guessed reset for ambiguous X headers.
+                at = int(reset) if prefix.startswith("x-") else now + int(reset)
+                if at > now:
+                    self.sample["reset_at"] = at
+            break
+
     def header(self, rate):
         if rate:
             self.rate = self.sample["rate"] = max(rate, self.sample.get("rate", 0))
@@ -77,13 +99,23 @@ def network_cost(cost):
                                  "metadata_saved", "metadata_from") if k in cost}
 
 
+def _check_allowance(sample, requests):
+    if "remaining" in sample:
+        require(requests > 0, "missing response for provider allowance")
+        integer(sample["remaining"], 0, 10**18-1)
+    if "reset_at" in sample:
+        require("remaining" in sample, "missing provider allowance")
+        seconds(sample["reset_at"])
+
+
 def validate(db, attempt, cost):
     prior = db.execute("SELECT cost FROM network_finished WHERE attempt_id=?", (attempt,)).fetchone()
     if prior:
         require(prior[0] == wire(network_cost(cost)), "network changed after release")
     sample = cost.get("pace", {})
-    require(isinstance(sample, dict) and sample.keys() <= {"count", "seconds", "rate", "robots", "complete"},
+    require(isinstance(sample, dict) and sample.keys() <= {"count", "seconds", "rate", "robots", "complete", "remaining", "reset_at"},
             "invalid transfer feedback")
+    _check_allowance(sample, cost["requests"])
     integer(sample.get("count", 0), 0, cost["requests"])
     for field in ("seconds", "rate", "robots"):
         seconds(sample.get(field, 0))
@@ -97,8 +129,14 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False, wave=
     if not state:
         return False
     sample = cost.get("pace", {})
-    require(isinstance(sample, dict) and sample.keys() <= {"count", "seconds", "rate", "robots", "complete"},
+    require(isinstance(sample, dict) and sample.keys() <= {"count", "seconds", "rate", "robots", "complete", "remaining", "reset_at"},
             "invalid transfer feedback")
+    _check_allowance(sample, cost["requests"])
+    if "remaining" in sample:
+        db.execute("""INSERT INTO provider_allowance VALUES(?,?,?,?)
+            ON CONFLICT(provider) DO UPDATE SET remaining=excluded.remaining, reset_at=excluded.reset_at,
+            updated=excluded.updated WHERE provider_allowance.updated<=excluded.updated""",
+            (provider, sample["remaining"], sample.get("reset_at"), now))
     count = integer(sample.get("count", 0), 0, cost["requests"])
     span = seconds(sample.get("seconds", 0))
     rate = seconds(sample.get("rate", state["header_rate"]))

@@ -226,6 +226,7 @@ class Acquisition:
         now = self.observation_clock()
         interval = _rate_interval(urlsplit(url).hostname, headers) or 0
         if self.pace:
+            self.pace.allowance_header(headers, now)
             self.pace.header(interval)
             self.interval = self.pace.interval()
         else:
@@ -524,6 +525,9 @@ class Acquisition:
                     self.memo.stage(self, headers, target.getvalue())
                 return url, headers
             following = public_url(urljoin(url, headers.get("location", "")))
+            if (self.lease.get("contract") == "directory-ariadne-v1"
+                    and (url != self.url or self.url.endswith("/") or following != self.url + "/")):
+                raise Stop("redirect_outside_issue", "blocked")
             if (self.lease.get("contract") == "directory-education-v1"
                     and not education_catalog.same_issue(self.url, following)):
                 raise Stop("redirect_outside_issue", "blocked")
