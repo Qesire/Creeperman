@@ -91,7 +91,11 @@ def remaining_hops(index, *, forecast=False):
     if index.key.startswith("delorie-"):
         return announcement_calendar.remaining(index.url) or 1
     if index.key.startswith("learned-"):
-        from . import pcwatch_calendar, serial_calendar
+        from . import cpcw_calendar, pcwatch_calendar, serial_calendar
+        if index.url.startswith("https://"+cpcw_calendar.HOST+cpcw_calendar.BASE):
+            match = re.fullmatch(cpcw_calendar.PATH, urlsplit(index.url).path)
+            if match:
+                return 1 if match[2] else 2 if match[1] else 3
         if index.url == pcwatch_calendar.ROOT:
             return 2
         if index.url in serial_calendar.ROOTS:
@@ -649,6 +653,7 @@ class Feed:
         self.problems = {}
         self._readers = set()
         self._turns = {}
+        self._untried_since = {}
         # A fast consumer may empty a provider between two forecasts.
         self.productive = set()
         self._sequence = 0
@@ -978,12 +983,13 @@ class Feed:
             # A rollback must leave the in-memory cursor on the same item.
             width = min(1 if first else hub.limits.connections, demand - added,
                         budget - scanned, len(pending))
-            batch = []
+            batch, items = [], []
             for item in reversed(pending[-width:]):
                 if self.prior_urls and fingerprint(item["url"]) in self.prior_urls:
                     continue
                 route = item.get("origin_family", _family(index.key))
                 batch.append(prepare(hub, route, provider, item, self.history))
+                items.append(item)
             if batch:
                 with database(hub.path, write=True) as db:
                     # A second process can approve a raise after preparation
@@ -991,6 +997,9 @@ class Feed:
                     if hub.directory_registry and provider not in hub.directory_registry.base:
                         hub.directory_registry.sync(db, hub)
                     results = [hub.register(db, work) for work in batch]
+                    if self.strategies and index.key in self.learned_roots:
+                        from .directory_attribution import record
+                        record(db, provider, index, self.witnesses, zip(items, results))
                 added += sum(bool(r["created"]) and r["state"] == "READY" for r in results)
             del pending[-width:]
             scanned += width
@@ -1140,7 +1149,7 @@ class Feed:
                     self.cooldowns[index.provider] = self.next_check[key]
                 return reason, 0
             child_index = self._index_links(index, body)
-            next_pages, neighbors = set(), []
+            next_pages, neighbors, follow_urls = set(), [], ()
             if key == _BOTANY_KEY:
                 links = candidates(key, body)
                 for link in links:
@@ -1154,7 +1163,6 @@ class Feed:
                 from . import pcwatch_calendar, publication_calendar, review_calendar, serial_calendar
                 origin = self.learned_roots[key]
                 root = self.witnesses[origin]["url"]
-                follow_urls = ()
                 # A registered publication's calendar wins over an ambiguous
                 # path such as /archives/2001/ shared by many list servers.
                 if index.url in serial_calendar.ROOTS:
@@ -1201,7 +1209,9 @@ class Feed:
                 links = candidates(key, body, next_pages=next_pages, include_collections=self.include_collections)
             # An intermediate page may only point to an admitted catalog.
             # Its own inventory is empty. Never synthesize an original for it.
-            require(links or neighbors or (child_index and _family(key) == "datedarchive")
+            # A calendar can be valid even when every witnessed continuation
+            # was already registered or excluded by the prior-run ledger.
+            require(links or neighbors or follow_urls or (child_index and _family(key) == "datedarchive")
                     or _family(key) in _GUIDES or (next_pages and key in CATALOGS)
                     or key in self.journal_pages or key in w3_news.ROOTS or key in w3_news.PAGES,
                     "index contains no recognized entries")
@@ -1266,6 +1276,10 @@ class Feed:
                                 if self.indexes[k].provider not in self._turns and k not in self.problems
                                 and k not in self.pending and self.indexes[k].provider not in self.standby)
             ranks = {n: i for i, n in enumerate(explore(new, self.strategies, self.feedback))}
+            # A never-served origin needs a clock too. A fixed first-turn
+            # bonus shrinks as its peers leave the queue. Restoring a large
+            # archive can then keep a newly approved site waiting indefinitely.
+            self._untried_since = {n: self._untried_since.get(n, self._sequence) for n in new}
 
         def order(key):
             if key in self.futures:
@@ -1285,7 +1299,10 @@ class Feed:
                 # A stream of newly enrolled services must not starve
                 # established providers. Bound their initial turn bonus.
                 if provider in ranks:
-                    return (2, inflight[provider], -2 * (len(ranks) + 1), ranks[provider])
+                    # Never reset an unserved origin's wait on each sort.
+                    # Tie-break simultaneous arrivals by discovery strategy.
+                    waited = self._sequence - self._untried_since[provider]
+                    return (2, inflight[provider], -2 * (len(ranks) + 1 + waited), ranks[provider])
                 age = self._sequence + 1 - self._turns.get(provider, 0)
                 estimate = self.feedback.get(self.strategies.get(provider), {}).get("score", .5)
                 return (2, inflight[provider], -age * (1 + estimate), 0)

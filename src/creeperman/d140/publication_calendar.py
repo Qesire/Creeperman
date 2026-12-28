@@ -8,12 +8,18 @@ from hashlib import sha256
 import re
 from urllib.parse import urlsplit
 
-from . import comet_archive, edition_calendar, education_newsletters, software_archives, technology_archives
+from . import comet_archive, cpcw_calendar, edition_calendar, education_newsletters
+from . import software_archives, technology_archives, volunteer_calendar
 from .directory_growth import public
 
 
 # Match publication paths, independently of operator-chosen budget names.
 _READERS = {
+    cpcw_calendar.HOST: ("cpcw", cpcw_calendar.PATH, cpcw_calendar),
+    "followmehere.com": ("fmhere", r"/(?:199[6-9]|200[01])/(?:0[1-9]|1[012])/(?:page/[1-9][0-9]*/)?", volunteer_calendar),
+    "www.steevithak.com": ("steev", r"/(?:199[6-9]|200[01])/(?:0[1-9]|1[012])/(?:page/[1-9][0-9]*/)?", volunteer_calendar),
+    "www.perl.com": ("perlweekly", r"/authors/(?:mark-jason-dominus|simon-cozens)/(?:page/[1-9][0-9]*/)?", volunteer_calendar),
+    "se1direct.co.uk": ("se1direct", r"/issues/years/200[01]", volunteer_calendar),
     "www.computerbase.de": ("computerbase", r"/(?:archiv|\d{4}-\d\d)/", technology_archives),
     "atmarkit.itmedia.co.jp": ("atmarkit", r"/news/backnumber/\d{4}/\d\d[.]html", technology_archives),
     "www.vector.co.jp": ("vectorjp", r"/magazine/softnews/backnum/(?:past_year/\d{4}/)?(?:win|mac)_[a-z]+[.]html", software_archives),

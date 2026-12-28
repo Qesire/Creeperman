@@ -14,7 +14,7 @@ import hashlib
 from pathlib import Path
 import re
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from .. import source_pages, source_review
 from . import directory_yield, evidence, issue_growth, material_routes, native, proposal_overlap, resource_archives
@@ -39,7 +39,7 @@ _LABEL = re.compile(r"\b(?:annuaire|sites? (?:of the (?:day|week|month|year)|du 
                     r"www-tipp der woche|surftipps|mediarubrieken|links van de week|"
                     r"la crónica de internet|web de la semana|web ?site reviews?)\b|"
                     r"バックナンバー|注目サイト|サイト大賞|网站评选|好站票選|網站評介|網站推薦|分類目錄", re.I)
-_PATH = re.compile(r"https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._~/-]*)?")
+_PATH = re.compile(r"https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._~/%-]*)?")
 _UNSAFE = re.compile(r"(?i)token|password|logout|login|sign[-_]?in|credential|private|[a-z0-9]{40,}|"
                      r"\.(?:zip|gz|exe|jpg|gif|pdf|png|mp[34]|doc|iso)$")
 # Printed titles categorize an index only. These signals never qualify an external site.
@@ -56,6 +56,18 @@ def public(value):
     if not (isinstance(value, str) and len(value) <= 512 and _PATH.fullmatch(value)
             and not _UNSAFE.search(value)):
         return None
+    if "%" in value:
+        # Some archived publications have a UTF-8 title in the path.
+        # Keep the exact wire spelling. Encoded ASCII, delimiters, controls,
+        # noncanonical escapes and alternate spellings remain out of scope.
+        path = value.split("/", 3)[-1]
+        try:
+            label = unquote(path, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if (quote(label) != path or any(not c.isascii() and not "\u3400" <= c <= "\u9fff"
+                                       for c in label)):
+            return None
     url = source_pages.page_url(value)
     if not url:
         return None

@@ -2905,6 +2905,431 @@
       "provider": "ysutltr",
       "strategy": "review",
       "url": "https://sasanders.people.ysu.edu/tltr/PriorIssues/11_2000/index.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/01.html"
+    },
+    {
+      "provider": "osnews",
+      "strategy": "serial",
+      "url": "https://www.osnews.com/story/date/2001/09/"
+    },
+    {
+      "provider": "wright",
+      "strategy": "serial",
+      "url": "https://www.wrightslaw.com/advoc/nwltr/1998/newsletters_1998.htm"
+    },
+    {
+      "provider": "wright",
+      "strategy": "serial",
+      "url": "https://www.wrightslaw.com/advoc/nwltr/1999/newsletters_1999.htm"
+    },
+    {
+      "provider": "wright",
+      "strategy": "serial",
+      "url": "https://www.wrightslaw.com/advoc/nwltr/2001/newsletter_2001.htm"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-06/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-12/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-01/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/archiv/"
+    },
+    {
+      "provider": "vectorjp",
+      "strategy": "review",
+      "url": "https://www.vector.co.jp/magazine/softnews/backnum/past_year/2001/win_util.html"
+    },
+    {
+      "provider": "vectorjp",
+      "strategy": "review",
+      "url": "https://www.vector.co.jp/magazine/softnews/backnum/past_year/2001/win_game.html"
+    },
+    {
+      "provider": "macrumors",
+      "strategy": "serial",
+      "url": "https://www.macrumors.com/archive/2001/12/"
+    },
+    {
+      "provider": "pgnews",
+      "strategy": "serial",
+      "url": "https://www.gutenbergnews.org/tags/newsletters/"
+    },
+    {
+      "provider": "cometedu",
+      "strategy": "serial",
+      "url": "https://cmpso.org/category/comet/2000/"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/12.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2000/12.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/11.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/10.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/09.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/08.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/07.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/06.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/05.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/04.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/03.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2001/02.html"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-07/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-05/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-11/"
+    },
+    {
+      "provider": "wright",
+      "strategy": "serial",
+      "url": "https://www.wrightslaw.com/advoc/nwltr/2000/newsletter_2000.htm"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-02/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-12/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-11/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-10/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-09/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-08/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-04/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2001-03/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-10/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-09/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-08/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-07/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-06/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-05/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-04/"
+    },
+    {
+      "provider": "computerbase",
+      "strategy": "serial",
+      "url": "https://www.computerbase.de/2000-03/"
+    },
+    {
+      "provider": "osnews",
+      "strategy": "serial",
+      "url": "https://www.osnews.com/story/date/2001/12/"
+    },
+    {
+      "provider": "osnews",
+      "strategy": "serial",
+      "url": "https://www.osnews.com/story/date/2001/11/"
+    },
+    {
+      "provider": "osnews",
+      "strategy": "serial",
+      "url": "https://www.osnews.com/story/date/2001/10/"
+    },
+    {
+      "provider": "osnews",
+      "strategy": "serial",
+      "url": "https://www.osnews.com/story/date/2001/08/"
+    },
+    {
+      "provider": "vectorjp",
+      "strategy": "review",
+      "url": "https://www.vector.co.jp/magazine/softnews/backnum/win_util.html"
+    },
+    {
+      "provider": "vectorjp",
+      "strategy": "review",
+      "url": "https://www.vector.co.jp/magazine/softnews/backnum/mac_net.html"
+    },
+    {
+      "provider": "vectorjp",
+      "strategy": "review",
+      "url": "https://www.vector.co.jp/magazine/softnews/backnum/win_net.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2000/11.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2000/10.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2000/09.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2000/08.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2000/07.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2000/06.html"
+    },
+    {
+      "provider": "atmarkit",
+      "strategy": "serial",
+      "url": "https://atmarkit.itmedia.co.jp/news/backnumber/2000/05.html"
+    },
+    {
+      "provider": "perlweekly",
+      "strategy": "serial",
+      "url": "https://www.perl.com/authors/mark-jason-dominus/page/2/"
+    },
+    {
+      "provider": "se1direct",
+      "strategy": "serial",
+      "url": "https://se1direct.co.uk/issues/years/2000"
+    },
+    {
+      "provider": "se1direct",
+      "strategy": "serial",
+      "url": "https://se1direct.co.uk/issues/years/2001"
+    },
+    {
+      "document": {
+        "locator": "CSUN copy of the CDC NCEH subject guide. Compiler and update date printed in the footer.",
+        "published": "1998-06-27",
+        "title": "Environmental Health WWW Resources"
+      },
+      "provider": "csuncdc",
+      "strategy": "directory",
+      "url": "https://www.csun.edu/~vchsc006/356b/Ehlinks.html"
+    },
+    {
+      "document": {
+        "locator": "Edition date in footer. Retain the dates printed on individual overseas and Japanese entries, many in 1996.",
+        "published": "1998-02-26",
+        "title": "Nagoya University English department resource additions"
+      },
+      "provider": "nagoyaeng",
+      "strategy": "directory",
+      "url": "https://www.lang.nagoya-u.ac.jp/bunai/dep/eigog/new.html"
+    },
+    {
+      "document": {
+        "locator": "ETSU subject guide to instructional design with publisher, description and URL. Date in Last Update footer.",
+        "published": "2001-02-20",
+        "title": "Developing an Online College Course, an annotated webliography"
+      },
+      "provider": "etsuweb",
+      "strategy": "directory",
+      "url": "https://faculty.etsu.edu/stephen/disted/"
+    },
+    {
+      "document": {
+        "locator": "Librarian's annotated resource categories. Update statement preceding Favorite Search Engine.",
+        "published": "1999-06-05",
+        "title": "OLA Internet Top Ten for Special Libraries"
+      },
+      "provider": "tbchad",
+      "strategy": "directory",
+      "url": "https://www.tbchad.com/olasla.html"
+    },
+    {
+      "document": {
+        "locator": "Article heading dated 8 December with the November 1000Stars rankings and individual URLs. Exclude later promotions.",
+        "published": "1999-12-08",
+        "title": "CNews, STARS.RU monthly ranking for November 1999"
+      },
+      "provider": "cnewsru",
+      "strategy": "directory",
+      "url": "https://www.cnews.ru/news/line/opredeleny_10_samyh_populyarnyh_rossijskih"
+    },
+    {
+      "document": {
+        "locator": "Issue date below the heading. Directory updated 30 September 1999. Check transcription against print.",
+        "published": "1999-10-31",
+        "title": "Funeral 1.5, ZX-Review"
+      },
+      "provider": "zxpress",
+      "strategy": "review",
+      "url": "https://www.zxpress.ru/ru/ezines/funeral/1-5/obzor-saytov-zx-spectrum-1999-goda-katalog-russkoyazychnyh-i-mezhdunarodnyh-resursov-arhivov"
+    },
+    {
+      "document": {
+        "locator": "Publication date below the heading. Russian site reviews with URLs, descriptions and editorial commentary.",
+        "published": "1999-03-09",
+        "title": "Z80 issue 05, Sites Review"
+      },
+      "provider": "zxpress",
+      "strategy": "review",
+      "url": "https://www.zxpress.ru/ru/ezines/z80/05/obzor-spektrumovskih-saytov-virtual-tr-dos-world-of-spectrum-i-drugih-onlayn-resursov-dlya"
+    },
+    {
+      "document": {
+        "locator": "Dated article on page 4 and results by category. Keep the 1999 awards year separate from publication in 2000.",
+        "published": "2000-02-26",
+        "title": "Sport Express issue 44, Russian Online TOP++ site awards"
+      },
+      "provider": "sportexpress",
+      "strategy": "review",
+      "url": "https://www.sport-express.net/newspaper/2000-02-26/4_4/"
+    },
+    {
+      "provider": "steev",
+      "strategy": "review",
+      "url": "https://www.steevithak.com/1999/12/"
+    },
+    {
+      "provider": "fmhere",
+      "strategy": "review",
+      "url": "https://followmehere.com/2000/03/"
+    },
+    {
+      "provider": "fmhere",
+      "strategy": "review",
+      "url": "https://followmehere.com/2001/03/"
+    },
+    {
+      "provider": "fmhere",
+      "strategy": "review",
+      "url": "https://followmehere.com/2001/05/"
+    },
+    {
+      "provider": "fmhere",
+      "strategy": "review",
+      "url": "https://followmehere.com/2001/08/"
+    },
+    {
+      "provider": "cpcw",
+      "strategy": "serial",
+      "url": "https://software-archive.tifan.la/%E7%94%B5%E8%84%91%E6%8A%A5/index.html"
     }
   ]
 }

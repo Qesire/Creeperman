@@ -126,3 +126,20 @@ def test_printed_archive_requires_one_literal_visible_node():
     for changes in (dict(reference_value="other"), dict(original_url=url+"?key"), dict(reference_role="asset"),
                     dict(position=[2, 23]), dict(rewrite="guessed"), dict(kind="source_link")):
         assert growth.lead({**row, **changes}, parent) is None
+
+
+@pytest.mark.parametrize("suffix", [
+    "%E7%94%B5/index.html", "%E7%94%B5%E8%84%91%E6%8A%A5/2001/04/index.html",
+])
+def test_canonical_chinese_publication_title_is_kept_verbatim(suffix):
+    url = "https://example.org/"+suffix
+    assert growth.public(url) == url
+
+
+@pytest.mark.parametrize("suffix", [
+    "%C0%AF", "%EE%82", "%E7%94%b5", "%EF%BC%8F", "%E2%80%AE", "%00",
+    "%2F", "%74oken", "%E7%94%B5/%2e%2e/secret", "%E7%94%B5/../test",
+    "%E7%94%B5%252F", "%E7%94%B5//x", "%E7%94%B5.pdf", "%E7%94%B5?x=1",
+])
+def test_escaped_path_must_be_a_canonical_title_without_encoded_ascii(suffix):
+    assert growth.public("https://example.org/"+suffix) is None

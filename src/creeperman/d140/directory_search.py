@@ -4,6 +4,7 @@ The search adapter owns its query log. It can submit URLs for local review
 but has no authority to grant a host, a budget or a historical website year.
 """
 from collections import Counter
+from math import ceil, sqrt
 from pathlib import Path
 
 from .common import decode, require, save, seconds
@@ -105,10 +106,46 @@ _COLLECTIONS = {
 }
 
 
+# Prefer paths to many dated originals rather than an isolated mention.
+# A hit still needs operator scope, review and a physical delivery.
+_SERIES = {
+    "directory": (
+        'site:edu "WWW Resources" "Last updated" annotated subject directory sites links',
+        'site:edu department "Web Sites" selected internet resources subject librarian guides',
+        'site:gov "internet sites" "last updated" directory of organizations links',
+        'site:ac.jp "リンク集" "最終更新" 研究室 ホームページ 一覧 分野別',
+        'site:ac.uk "subject guide" "web sites" academic resources links',
+        'site:edu.au online schools "web sites" directory curriculum resources',
+        'site:uni-heidelberg.de "Links" Internetquellen Fachinformation Stand',
+        'site:fr "dernière mise à jour" répertoire sites web universitaires',
+    ),
+    "review": (
+        '"web sites" "web site reviews" archives best sites monthly picks library internet',
+        '"site reviews" "Web Watch" columns Internet news magazine previous issues',
+        '"internetting corner" web sites reviews libraries',
+        '"обзор сайтов" лучшие сайты архив журнал интернет',
+        'site:jp おすすめ ホームページ 紹介 過去ログ 今週のサイト',
+        'site:it "siti web" recensioni rete archivio segnalazioni',
+        'Internet aktuell Linktipps Rezensionen "Sites" Magazin ältere Ausgaben Archiv',
+        'revue "sites web" sélection archives sites du mois signets',
+    ),
+    "serial": (
+        'ニュース 月別一覧 バックナンバー インターネット サイト 新サービス',
+        '"news archive" internet technology startups web services January December archive',
+        '"weekly" "newsletters" "back issues" internet web links digest previous issues archive',
+        '"Issue" local newsletter "archive" web links weekly news internet community',
+        'Archiv Meldungen Nachrichten Internet Websites Monat November Computer Magazin',
+        'web publications "weekly news" archives web links news digest previous years',
+        'revista informática hemeroteca boletín enlaces noticias internet archivo mensual',
+        'site:ac.jp 月刊 ニュース バックナンバー ホームページ 情報源',
+    ),
+}
+
+
 def queries():
     """Generate search text only. No URL or historical record is synthesized."""
     return {tag: [f'"{_YEARS[(i+shift) % len(_YEARS)]}" {text}'
-                  for group in (_TERMS, _COLLECTIONS) for shift in range(len(_YEARS))
+                  for group in (_TERMS, _COLLECTIONS, _SERIES) for shift in range(len(_YEARS))
                   for i, text in enumerate(group[tag])]
             for tag in _TERMS}
 
@@ -132,9 +169,13 @@ def choose(forecast, history):
         if entry.get("delivery_s") is not None:
             deliveries.append(seconds(entry["delivery_s"]))
     from .directory_stock import _p90
+    from .directory_attribution import summarize
+    measured = summarize(history)
+    replacements = [seconds(item["delivery_s"]) for row in history
+                    for item in row.get("attribution", {}).get("providers", {}).values() if item["objects"]]
     # Many fast queries that deliver nothing cannot shrink the measured
     # time it takes to obtain a verified replacement.
-    latency = max(_p90(delays), _p90(deliveries))
+    latency = max(_p90(delays), _p90(deliveries), _p90(replacements))
     # The directory forecast already accounts for paid lookups, quota,
     # outstanding work and worker demand. An external search must start
     # earlier if even the loss of a single provider would outrun its latency.
@@ -147,11 +188,25 @@ def choose(forecast, history):
     if not available:
         return dict(state="queries_exhausted", completed=len(seen))
     groups = forecast.get("strategy", {})
-    # A neutral pseudo-service keeps every lane searchable after early failures.
-    tag = min(available, key=lambda key: (spent[key]+1) / (.5 + groups.get(key, {}).get("score", .5)))
+    # Keep the old cold-start order for journals without attribution.
+    weights = {k: .5 + groups.get(k, {}).get("score", .5) for k in available}
+    evidence = {}
+    if any(row["mature"] for row in measured.values()):
+        # Independent supply per *search*, not the whole inventory of each
+        # arm. Over a short trailing allocation horizon a recently improved
+        # arm can win turns without first paying off its entire old history.
+        horizon = ceil(sqrt(len(history)))
+        spent = Counter(r["strategy"] for r in history[-horizon:])
+        for key in available:
+            sample = measured.get(key, {})
+            score = sample["score"] if sample.get("mature") else groups.get(key, {}).get("score", .5)
+            weights[key] = 1/horizon + score
+        evidence = dict(attribution=measured, recent=dict(spent), weights=weights,
+                        replacement_p90_s=_p90(replacements))
+    tag = min(available, key=lambda key: (spent[key]+1) / weights[key])
     return dict(state="requested", strategy=tag, query=available[tag], completed=len(seen),
                 reason="independent_shortfall" if demand else "search_latency",
-                search_p90_s=_p90(delays), delivery_p90_s=_p90(deliveries))
+                search_p90_s=_p90(delays), delivery_p90_s=_p90(deliveries), **evidence)
 
 
 class Planner:
@@ -174,7 +229,7 @@ class Planner:
                 self.rows = decode(self.history.read_bytes())["searches"] if revision else []
                 self.revision = revision
             plan = choose(forecast, self.rows) or dict(state="covered")
-        except (OSError, KeyError, ValueError, TypeError, OverflowError):
+        except (OSError, KeyError, ValueError, TypeError, OverflowError, AttributeError):
             plan = dict(state="invalid_history")
             self.revision, self.rows = None, []
         if plan != self.last:

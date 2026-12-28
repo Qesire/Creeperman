@@ -359,3 +359,22 @@ def test_refill_rollback_keeps_entire_uncommitted_wave(tmp_path, monkeypatch):
     assert service.pending["education"] == rows
     monkeypatch.setattr(hub, "register", register)
     assert service.tick(None)["created"]["education"] == 2
+
+
+def test_first_turn_accumulates_age_while_old_calendars_replay(tmp_path):
+    owner = _owner(tmp_path)
+    owner.strategies = {"education": "serial", "lsm": "directory"}
+    owner.feedback = {"serial": {"score": .8}, "directory": {"score": .2}}
+    owner._turns["education"] = 90
+    owner._sequence = 100
+    # A just-arrived origin does not preempt every existing waiting reader.
+    assert owner._order(owner.indexes)[0] == "education"
+    # Many intervening submissions. The first-turn bonus alone would be
+    # too small to displace a rotation of publishers waiting ten turns.
+    owner._sequence = 120
+    owner._turns["education"] = 110
+    assert owner._order(owner.indexes)[0] == "lsm"
+    owner._turns["lsm"] = 121
+    owner._sequence = 121
+    assert owner._order(owner.indexes)[0] == "education"
+    assert "lsm" not in owner._untried_since

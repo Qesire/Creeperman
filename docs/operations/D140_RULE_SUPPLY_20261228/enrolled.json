@@ -77,6 +77,25 @@
         "window_seconds": 3600
       }
     },
+    "atmarkit": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "atmarkit.itmedia.co.jp"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "benton": {
       "grant": {
         "bytes_max": 3145728,
@@ -210,6 +229,25 @@
         "window_seconds": 3600
       }
     },
+    "cnewsru": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.cnews.ru"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "columbia": {
       "grant": {
         "bytes_max": 3145728,
@@ -223,6 +261,44 @@
         "bytes": null,
         "hosts": [
           "www.columbia.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "cometedu": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "cmpso.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "computerbase": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.computerbase.de"
         ],
         "interval_s": 0,
         "requests": null,
@@ -248,6 +324,25 @@
         "window_seconds": 3600
       }
     },
+    "cpcw": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "software-archive.tifan.la"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "crui": {
       "grant": {
         "bytes_max": 3145728,
@@ -261,6 +356,25 @@
         "bytes": null,
         "hosts": [
           "www2.crui.it"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "csuncdc": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.csun.edu"
         ],
         "interval_s": 0,
         "requests": null,
@@ -400,6 +514,25 @@
         "window_seconds": 3600
       }
     },
+    "etsuweb": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "faculty.etsu.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "evolt": {
       "grant": {
         "bytes_max": 3145728,
@@ -489,6 +622,25 @@
         "bytes": null,
         "hosts": [
           "www.fark.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "fmhere": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "followmehere.com"
         ],
         "interval_s": 0,
         "requests": null,
@@ -1028,6 +1180,25 @@
         "window_seconds": 3600
       }
     },
+    "macrumors": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.macrumors.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "mindjack": {
       "grant": {
         "bytes_max": 3145728,
@@ -1079,6 +1250,25 @@
         "bytes": null,
         "hosts": [
           "mappa.mundi.net"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "nagoyaeng": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.lang.nagoya-u.ac.jp"
         ],
         "interval_s": 0,
         "requests": null,
@@ -1275,6 +1465,25 @@
         "window_seconds": 3600
       }
     },
+    "osnews": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.osnews.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "padrak": {
       "grant": {
         "bytes_max": 3145728,
@@ -1307,6 +1516,44 @@
         "bytes": null,
         "hosts": [
           "www.techsupportalert.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "perlweekly": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.perl.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "pgnews": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.gutenbergnews.org"
         ],
         "interval_s": 0,
         "requests": null,
@@ -1465,6 +1712,25 @@
         "window_seconds": 3600
       }
     },
+    "se1direct": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "se1direct.co.uk"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "segamania": {
       "grant": {
         "bytes_max": 3145728,
@@ -1560,6 +1826,25 @@
         "window_seconds": 3600
       }
     },
+    "sportexpress": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.sport-express.net"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "sportsci": {
       "grant": {
         "bytes_max": 3145728,
@@ -1579,6 +1864,25 @@
         "window_seconds": 3600
       }
     },
+    "steev": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.steevithak.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "surftipp": {
       "grant": {
         "bytes_max": 3145728,
@@ -1592,6 +1896,25 @@
         "bytes": null,
         "hosts": [
           "www.schnitzler-aachen.de"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "tbchad": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.tbchad.com"
         ],
         "interval_s": 0,
         "requests": null,
@@ -1751,6 +2074,25 @@
         "window_seconds": 3600
       }
     },
+    "vectorjp": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.vector.co.jp"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "washpost": {
       "grant": {
         "bytes_max": 3145728,
@@ -1789,6 +2131,25 @@
         "window_seconds": 3600
       }
     },
+    "wright": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.wrightslaw.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "ysutltr": {
       "grant": {
         "bytes_max": 3145728,
@@ -1802,6 +2163,25 @@
         "bytes": null,
         "hosts": [
           "sasanders.people.ysu.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "zxpress": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.zxpress.ru"
         ],
         "interval_s": 0,
         "requests": null,
