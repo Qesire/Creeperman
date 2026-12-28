@@ -164,6 +164,7 @@ class Acquisition:
         self.policy = None
         self._session = None
         self.robots = {}
+        self.rules_expiry = None
         self.item_servers, self.item_suffix = (), None
         self.item_alternates = set()
         self.range_copy = None
@@ -393,6 +394,12 @@ class Acquisition:
                 code = response.status
                 pairs = list(response.getheaders())
                 headers = robots_http.normalized(dict(pairs))
+                if robots:
+                    # Mapping duplicate fields to a dict could drop a no-store
+                    # or an untracked Vary dimension. Use once in this grant.
+                    keys = [k.lower() for k, _ in pairs]
+                    if any(keys.count(k) > 1 for k in ("cache-control", "vary", "date", "expires", "age")):
+                        headers["cache-control"] = "no-store"
                 self.cost["last_status"] = code
                 for name in ("content-length", "transfer-encoding", "content-encoding", "etag", "location", "content-range",
                              "x-cdx-num-pages"):
@@ -520,7 +527,9 @@ class Acquisition:
             if saved is not None:
                 self.robots[origin] = saved
         if origin not in self.robots:
-            robots, seen = origin, set()
+            robots = self.memo.rules_url(self, origin) if self.memo else origin
+            redirected = robots != origin
+            seen, chain = ({origin} if redirected else set()), []
             started = self.clock()
             while True:
                 if robots in seen or len(seen) > 5:
@@ -529,6 +538,7 @@ class Acquisition:
                 raw = io.BytesIO()
                 code, headers = self.get(robots, raw, ROBOTS_BYTES, robots=True)
                 if code in (301, 302, 303, 307, 308):
+                    chain.append((code, headers))
                     robots = public_url(urljoin(robots, headers.get("location", "")))
                     if not robots or urlsplit(robots).netloc != urlsplit(origin).netloc:
                         raise Stop("invalid_robots_redirect", "blocked")
@@ -541,8 +551,12 @@ class Acquisition:
                     raise Stop("robots_unavailable")
                 parsed = Protego.parse(body.decode("utf-8-sig", "replace"))
             self.robots[origin] = parsed, headers
-            if self.memo and robots == origin:
-                self.memo.remember(self, origin, parsed, headers, code, raw.getvalue(), started)
+            # A reused redirect cannot renew its own expiry or the document
+            # beyond it. Re-read and apply the path-specific rules every time.
+            if self.memo and not redirected:
+                if chain and code == 200:
+                    self.memo.redirected(self, origin, robots, chain, started)
+                self.memo.remember(self, origin, parsed, headers, code, raw.getvalue(), started, chain=chain)
         parsed, headers = self.robots[origin]
         if parsed is not None:
             policy = robots_http.decision(parsed, url, self.agent, 0 if self.pace else self.interval)
@@ -553,6 +567,8 @@ class Acquisition:
             self.interval = self.cost["interval_s"] = self.pace.interval() if self.pace else policy["delay"]
             if not policy["allowed"]:
                 expiry = robots_http.cache_policy(headers, self.clock())["expires"]
+                if self.rules_expiry is not None and origin == urljoin(self.url, "/robots.txt"):
+                    expiry = min(expiry, self.rules_expiry)
                 self.cost["retry_after_s"] = max(30, expiry - self.clock())
                 raise Stop("robots_denied")
             self.policy = policy

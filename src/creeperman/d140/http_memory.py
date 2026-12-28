@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import OrderedDict
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from .. import robots_http
 from .common import MIB, decode, digest, fingerprint, identifier, integer, require, seconds
@@ -23,10 +24,11 @@ def _freshness(transfer, headers, charged, start=None):
 
 
 class Memory:
-    """No redirects, credentials, OCR bodies or previous permission decisions are cached."""
+    """Reuse fresh robots resources, never a past permission decision."""
 
     def __init__(self):
         self.rules = OrderedDict()
+        self.redirects = OrderedDict()
         self.metadata = OrderedDict()
         self.pending = {}
 
@@ -41,20 +43,62 @@ class Memory:
             if spec["at"] <= now < spec["until"]:
                 self.rules[key] = saved
                 transfer.cost["rules_from"] = attempt
+                transfer.rules_expiry = spec["until"]
                 return parsed, headers
 
-    def remember(self, transfer, url, parsed, headers, status, body, start):
+    def rules_url(self, transfer, origin):
+        key = origin, transfer.agent
+        saved = self.redirects.pop(key, None)
+        if saved:
+            _, at, until, target = saved
+            if at <= transfer.clock() < until:
+                self.redirects[key] = saved
+                return target
+        return origin
+
+    def redirected(self, transfer, origin, target, chain, start):
+        # Even when the final response varies by cookie or encoding, a
+        # public permanent redirect may have its own independent lifetime.
+        # Retain only a literal same-origin robots path, never response data.
+        site = urlsplit(origin)
+        path = urlsplit(target).path
+        if (len(chain) != 1 or origin != urljoin(transfer.url, "/robots.txt")
+                or target != "https://" + site.netloc + path
+                or not re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)+robots[.]txt", path)):
+            return
+        code, headers = chain[0]
+        now = transfer.clock()
+        if (not start <= now < transfer.grant["expires_at"] or code not in (301, 308)
+                or "set-cookie" in headers or not robots_http.same_variant(
+                    {"headers": headers, "user_agent": transfer.agent}, transfer.agent)):
+            return
+        at, until = _freshness(transfer, headers, now, start)
+        if until > at and transfer.grant.get("attempt_id"):
+            self.pending["redirect"] = ((origin, transfer.agent), transfer.grant["attempt_id"], at, until, target)
+
+    def remember(self, transfer, url, parsed, headers, status, body, start, *, chain=()):
         now = transfer.clock()
         if (url != urljoin(transfer.url, "/robots.txt") or status not in (200, 404, 410)
                 or not start <= now < transfer.grant["expires_at"] or "set-cookie" in headers or len(body) > MAX_METADATA
                 or not robots_http.same_variant({"headers": headers, "user_agent": transfer.agent}, transfer.agent)):
             return
-        now, expiry = _freshness(transfer, headers, now, start)
+        # Acquisition has already checked every hop against the same HTTPS
+        # origin. Reuse only a positive rules document reached by permanent
+        # redirects. Charge the entire chain delay against each lifetime.
+        charged = now
+        now, expiry = _freshness(transfer, headers, charged, start)
+        for code, hop in chain:
+            if (status != 200 or code not in (301, 308) or "set-cookie" in hop
+                    or not robots_http.same_variant({"headers": hop, "user_agent": transfer.agent}, transfer.agent)):
+                return
+            until = robots_http.cache_policy(hop, charged, requested_at=start)["expires"]
+            expiry = min(expiry, now + (until - charged))
         if expiry <= now:
             return
         spec = dict(origin=fingerprint(url), at=now, until=expiry, status=status,
                     sha256=hashlib.sha256(body).hexdigest())
         transfer.cost["rules_saved"] = spec
+        transfer.rules_expiry = expiry
         self.pending["rules"] = ((url, transfer.agent), spec, parsed, headers)
 
     def retry(self, transfer):
@@ -87,6 +131,12 @@ class Memory:
         if reply["late"] or report["cost"]["unknown"]:
             return
         attempt = report["attempt_id"]
+        if "redirect" in pending:
+            key, source, at, until, target = pending["redirect"]
+            if source == attempt and report["cost"]["requests"] >= 2:
+                self.redirects[key] = source, at, until, target
+                while len(self.redirects) > 8:
+                    self.redirects.popitem(last=False)
         if "rules" in pending:
             key, spec, parsed, headers = pending["rules"]
             if spec == report["cost"].get("rules_saved"):
