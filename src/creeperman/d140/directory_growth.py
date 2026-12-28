@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from datetime import date
 import gzip
 import hashlib
 from pathlib import Path
@@ -34,8 +35,10 @@ _LIST = re.compile(r"(?:^|/)(?:backissues|backno|archives?|issues|newsletters?|b
                    r"magazines?|directories|journals?|webguide|reviews?)(?:/|\.html?|/index\.html?)?$", re.I)
 _LABEL = re.compile(r"\b(?:annuaire|sites? (?:of the (?:day|week|month|year)|du jour)|"
                     r"(?:cool|great|best|top|hot) (?:web ?)?sites?|web (?:awards?|directory)|"
-                    r"internet (?:resources|guides?)|newsletter|issue archive|ntknow|ntk)\b|"
-                    r"バックナンバー|注目サイト|サイト大賞|网站评选", re.I)
+                    r"internet (?:resources|guides?)|newsletter|issue archive|ntknow|ntk|"
+                    r"www-tipp der woche|surftipps|mediarubrieken|links van de week|"
+                    r"la crónica de internet|web de la semana|web ?site reviews?)\b|"
+                    r"バックナンバー|注目サイト|サイト大賞|网站评选|好站票選|網站評介|網站推薦|分類目錄", re.I)
 _PATH = re.compile(r"https?://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._~/-]*)?")
 _UNSAFE = re.compile(r"(?i)token|password|logout|login|sign[-_]?in|credential|private|[a-z0-9]{40,}|"
                      r"\.(?:zip|gz|exe|jpg|gif|pdf|png|mp[34]|doc|iso)$")
@@ -290,9 +293,9 @@ def _lead_order(item, specialists):
 
 
 def _specialists():
-    from . import directory_feed, linuxfr_archive
+    from . import directory_feed, linuxfr_archive, netcontrol, review_calendar, serial_calendar
     return {url for k, url in directory_feed.INDEXES.items() if k not in directory_feed.PAGES
-            and k not in directory_feed.historical.CONTINUATIONS} | {linuxfr_archive.ROOT}
+            and k not in directory_feed.historical.CONTINUATIONS} | {linuxfr_archive.ROOT, netcontrol.ROOT} | review_calendar.ROOTS | serial_calendar.ROOTS
 
 
 def _registered(frontier, path, previous):
@@ -428,20 +431,48 @@ def main(argv=None):
             time.sleep(args.interval)
 
 
-def catalogs(path, hub, allowed, seen):
+def _document(row):
+    """A locally reviewed link to an original. The date is a scheduling hint."""
+    info = row["document"]
+    require(isinstance(info, dict) and set(info) == {"published", "title", "locator"}
+            and all(isinstance(v, str) and v.strip() and len(v) <= 512 for v in info.values())
+            and row.get("strategy") in ("directory", "review", "serial"),
+            "invalid reviewed document")
+    stamp = info["published"]
+    require(re.fullmatch(r"(?:199[6-9]|200[01])(?:-[0-9]{2}(?:-[0-9]{2})?)?", stamp),
+            "invalid publication period")
+    year = date.fromisoformat(stamp+"-01"*(2-stamp.count("-"))).year
+    return dict(url=row["url"], index=row["url"], year=year, rank=2,
+                origin_family="datedarchive", **info)
+
+
+def catalogs(path, hub, allowed, seen, *, strategies=None):
     """Local search handoff. Entries grant neither a new host nor any budget."""
     data = decode(path.read_bytes())
     require(hub.kind == "recorded" and isinstance(data, dict) and set(data) == {"schema", "sources"}
             and data["schema"] == "d140.directory-catalogs.v1" and isinstance(data["sources"], list),
             "invalid search catalogs")
-    found = {}
+    found, tags = {}, {}
     for row in data["sources"]:
-        require(isinstance(row, dict) and set(row) == {"provider", "url"}, "invalid search entry")
+        require(isinstance(row, dict) and set(row) - {"strategy", "document"} == {"provider", "url"}, "invalid search entry")
         url, name = row["url"], row["provider"]
         require(isinstance(name, str) and name in allowed and isinstance(url, str) and public(url) == url
                 and urlsplit(url).hostname in hub.providers[name]["hosts"], "search URL outside provider scope")
+        if "strategy" in row:
+            tag = row["strategy"]
+            require(tag in ("directory", "review", "serial", "reference") and tags.setdefault(name, tag) == tag,
+                    "one discovery strategy per independent provider")
+        if "document" in row:
+            item = _document(row)
+            route = name, dict(url=url, activation="approved_document", document=item)
+            key = "document-"+fingerprint(item)
+        else:
+            route = name, dict(url=url, activation="approved_search")
+            key = "learned-"+fingerprint(url)
         if fingerprint(url) not in seen:
-            found["learned-"+fingerprint(url)] = name, dict(url=url, activation="approved_search")
+            found[key] = route
+    if strategies is not None:
+        strategies.update(tags)
     return found
 
 

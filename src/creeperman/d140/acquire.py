@@ -259,7 +259,7 @@ class Acquisition:
                 raise Stop("grant_expired")
         self._before_send()
 
-    def _feedback(self, url, status, headers):
+    def _feedback(self, url, status, headers, *, robots=False):
         # Absolute Retry-After dates must not lose time spent in a claim.
         now = self.observation_clock()
         interval = _rate_interval(urlsplit(url).hostname, headers) or 0
@@ -278,6 +278,8 @@ class Acquisition:
                 delay = max(delay or 0, reset-now if reset is not None else 30)
         if self.group_clock:
             self.group_clock.observe(rate=interval)
+        if robots and status == 202 and delay == 0:
+            delay = None
         if self.start_clock is not None and interval and url == self.url:
             self.start_clock.stop()
         self.retry_indicated = delay is not None
@@ -406,7 +408,11 @@ class Acquisition:
                     if sum(k.lower() == name for k, v in pairs) > 1:
                         raise Stop("ambiguous_http_metadata", "blocked")
                 try:
-                    self._feedback(url, code, headers)
+                    self._feedback(url, code, headers, robots=robots)
+                    if robots and code == 202:
+                        # Accepted but not yet available. Every sibling needs
+                        # this policy, so share the retry across the service.
+                        self._backoff(code, None)
                 except Stop:
                     if not passthrough:
                         raise

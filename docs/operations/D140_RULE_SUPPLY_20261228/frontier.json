@@ -1,0 +1,114 @@
+{
+  "data_kind": "recorded",
+  "directory_feed": {
+    "growth": {
+      "catalogs": "growth/catalogs.json",
+      "profile": "growth/profile.json",
+      "providers": [
+        "mulberry",
+        "archiveteam",
+        "rt"
+      ]
+    },
+    "providers": {},
+    "root": "directory-indexes"
+  },
+  "frontier": {
+    "consumer_id": "pc",
+    "directory_registry": "enrolled.json",
+    "discovery": {
+      "high": 6,
+      "low": 2,
+      "node": "d",
+      "online_s": 180,
+      "providers": {
+        "archiveteam": {
+          "bytes_max": 3145728,
+          "requests_max": 2
+        },
+        "mulberry": {
+          "bytes_max": 3145728,
+          "requests_max": 2
+        },
+        "rt": {
+          "bytes_max": 3145728,
+          "requests_max": 2
+        }
+      }
+    },
+    "providers": {
+      "archiveteam": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "wiki.archiveteam.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      },
+      "mulberry": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.mulberrytech.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      },
+      "rt": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "lists.bestpractical.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "publisher": {
+      "claimants": [
+        "a",
+        "b",
+        "c"
+      ],
+      "parallel": [
+        "mulberry",
+        "archiveteam",
+        "rt"
+      ],
+      "reserve_bytes": 0
+    },
+    "workers": {
+      "a": [
+        "html",
+        "text"
+      ],
+      "b": [
+        "html",
+        "text"
+      ],
+      "c": [
+        "html",
+        "text"
+      ],
+      "d": [
+        "discovery"
+      ]
+    }
+  },
+  "isolation": "separate_quota",
+  "limits": {
+    "connections": 5
+  },
+  "role": "frontier",
+  "state": "hub"
+}

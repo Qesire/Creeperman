@@ -1,0 +1,2910 @@
+{
+  "schema": "d140.directory-catalogs.v1",
+  "sources": [
+    {
+      "provider": "botanical",
+      "strategy": "review",
+      "url": "https://www.ou.edu/cas/botany-micro/bot-linx/"
+    },
+    {
+      "provider": "libjuice",
+      "strategy": "directory",
+      "url": "https://libr.org/juice/tocvol1.html"
+    },
+    {
+      "provider": "rbatfttr",
+      "strategy": "directory",
+      "url": "https://www.rba.co.uk/tfttr/archives/archives.html"
+    },
+    {
+      "provider": "goldsheet",
+      "strategy": "directory",
+      "url": "https://goldsheetlinks.com/gsn2026.htm"
+    },
+    {
+      "provider": "surftipp",
+      "strategy": "review",
+      "url": "https://www.schnitzler-aachen.de/Surftipps/Inhalt.htm"
+    },
+    {
+      "provider": "scoug",
+      "strategy": "review",
+      "url": "https://www.scoug.com/rg/scougttW.html"
+    },
+    {
+      "provider": "psacot",
+      "strategy": "review",
+      "url": "https://www.schindler.org/psacot/archive.htm"
+    },
+    {
+      "provider": "schneier",
+      "strategy": "serial",
+      "url": "https://www.schneier.com/crypto-gram/1998/"
+    },
+    {
+      "provider": "nrao",
+      "strategy": "serial",
+      "url": "https://www.nrao.edu/news/newsletters/archive.shtml"
+    },
+    {
+      "provider": "risks",
+      "strategy": "serial",
+      "url": "https://catless.ncl.ac.uk/risks/17/index"
+    },
+    {
+      "provider": "ombfair",
+      "strategy": "directory",
+      "url": "https://clintonwhitehouse5.archives.gov/textonly/OMB/procurement/fair-index.html"
+    },
+    {
+      "provider": "trinitybook",
+      "strategy": "directory",
+      "url": "https://faculty.trinity.edu/rjensen/bookurl.htm"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199904"
+    },
+    {
+      "provider": "latnep",
+      "strategy": "review",
+      "url": "https://latindex.com/nep/"
+    },
+    {
+      "provider": "kottke",
+      "strategy": "serial",
+      "url": "https://kottke.org/everfresh"
+    },
+    {
+      "provider": "bostondiary",
+      "strategy": "serial",
+      "url": "https://boston.conman.org/archive/"
+    },
+    {
+      "provider": "ncku",
+      "strategy": "serial",
+      "url": "https://sprite.phys.ncku.edu.tw/astrolab/mirrors/apod/archivepixFull.html"
+    },
+    {
+      "provider": "irt",
+      "strategy": "serial",
+      "url": "https://www.irt.org/articles/"
+    },
+    {
+      "provider": "mundi",
+      "strategy": "serial",
+      "url": "https://mappa.mundi.net/map/ss_index_issue.html"
+    },
+    {
+      "provider": "plotkin",
+      "strategy": "serial",
+      "url": "https://plotkin.com/sfgatearticle-archives/"
+    },
+    {
+      "provider": "netcontrol",
+      "strategy": "review",
+      "url": "https://netcontrol.net/spsi/"
+    },
+    {
+      "provider": "netcontrol",
+      "strategy": "review",
+      "url": "https://netcontrol.net/english/"
+    },
+    {
+      "provider": "conserline",
+      "strategy": "serial",
+      "url": "https://www.loc.gov/aba/pcc/conser/conserline/"
+    },
+    {
+      "provider": "mindjack",
+      "strategy": "review",
+      "url": "https://www.mindjack.com/lastpage/archive.html"
+    },
+    {
+      "provider": "faqpages",
+      "strategy": "directory",
+      "url": "https://www.faqs.org/faqs/econ-resources-faq/"
+    },
+    {
+      "provider": "cmc",
+      "strategy": "serial",
+      "url": "https://johndecember.com/cmc/mag/archive/date.html"
+    },
+    {
+      "provider": "netcontrol",
+      "strategy": "review",
+      "url": "https://netcontrol.net/"
+    },
+    {
+      "provider": "llrxlaw",
+      "strategy": "directory",
+      "url": "https://www.llrx.com/2001/"
+    },
+    {
+      "provider": "uplink",
+      "strategy": "directory",
+      "url": "https://thescoop.org/uplink/topics/technology.html"
+    },
+    {
+      "provider": "iteslj",
+      "strategy": "directory",
+      "url": "https://iteslj.org/indexPrev00.html"
+    },
+    {
+      "provider": "lvcron",
+      "strategy": "serial",
+      "url": "https://blogs.lavanguardia.com/cronica/"
+    },
+    {
+      "provider": "sourcesca",
+      "strategy": "review",
+      "url": "https://sources.com/SSR/Docs/DeansDigital.htm"
+    },
+    {
+      "provider": "nrcretro",
+      "strategy": "review",
+      "url": "https://retro.nrc.nl/W2/Lab/Mediarubrieken/internetarchief.html"
+    },
+    {
+      "provider": "segamania",
+      "strategy": "serial",
+      "url": "https://segamania.net/back/index.html"
+    },
+    {
+      "provider": "sportsci",
+      "strategy": "serial",
+      "url": "https://www.sportsci.org/jour/contentsissue.html"
+    },
+    {
+      "provider": "uwbulletin",
+      "strategy": "serial",
+      "url": "https://bulletin.uwaterloo.ca/1999/1999.html"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/199904/"
+    },
+    {
+      "provider": "lowendmac",
+      "strategy": "serial",
+      "url": "https://lowendmac.com/article-index-1999/"
+    },
+    {
+      "provider": "ucsc",
+      "strategy": "serial",
+      "url": "https://www1.ucsc.edu/oncampus/currents/archives/98-99.html"
+    },
+    {
+      "provider": "bump",
+      "strategy": "serial",
+      "url": "https://bump.net/archives/2001/"
+    },
+    {
+      "provider": "evolt",
+      "strategy": "serial",
+      "url": "https://evolt.org/archive.html"
+    },
+    {
+      "provider": "artsjournal",
+      "strategy": "serial",
+      "url": "https://www.artsjournal.com/visualarts/visualarts1299.shtml"
+    },
+    {
+      "document": {
+        "locator": "North Orange County Computer Club 第三类 Automotive 内 CrashTest.com 条目逐字标明 Tue Feb 9 03:04:52 EST 1999；仅此条目日期，聚合页 2020 结构更新，其他链接按各自时间戳另审。",
+        "published": "1999-02-09",
+        "title": "NOCCC Links, Automotive — CrashTest.com"
+      },
+      "provider": "noccc",
+      "strategy": "directory",
+      "url": "https://www.noccc.org/links.html"
+    },
+    {
+      "document": {
+        "locator": "台湾《天下杂志》教育特刊编辑组经试用评比选出 200 个网站。逐条列网址、对象、评语，需识别省略协议的域名。",
+        "published": "2000-11-18",
+        "title": "二〇〇教育好站"
+      },
+      "provider": "cwmag",
+      "strategy": "review",
+      "url": "https://www.cw.com.tw/article/5116353"
+    },
+    {
+      "provider": "nsschools",
+      "strategy": "directory",
+      "url": "https://nshdpi.ca/IS/wwwschools/nschools.html"
+    },
+    {
+      "provider": "txori",
+      "strategy": "serial",
+      "url": "https://www.txoriherri.com/news99.htm"
+    },
+    {
+      "provider": "modemjunk",
+      "strategy": "review",
+      "url": "https://www.lgrossman.com/mjnk/"
+    },
+    {
+      "provider": "fsureview",
+      "strategy": "review",
+      "url": "https://micro.magnet.fsu.edu/reviews/reviews1999.html"
+    },
+    {
+      "provider": "uplink",
+      "strategy": "directory",
+      "url": "https://thescoop.org/uplink/"
+    },
+    {
+      "document": {
+        "locator": "意大利图书馆协会 AIB，Riccardo Ridi 主编，首页明示归档版本，末尾标创建 1997-02-09、更新 1999-04-01。分全国、地区、省市和馆级编排，按 HTTP 项核验。",
+        "published": "1999-04-01",
+        "title": "OPAC italiani, Italian Internet library catalogues directory"
+      },
+      "provider": "aib",
+      "strategy": "directory",
+      "url": "https://www.aib.it/aib/lis/opac1-v02.htm"
+    },
+    {
+      "document": {
+        "locator": "意大利图书馆协会 AIB，Elena Boretti。网页评价方法及选编参考资源，末尾注明 2000-05-25 核验链接、2000-05-26 更新。",
+        "published": "2000-05-26",
+        "title": "Valutare Internet, La valutazione di fonti di documentazione web"
+      },
+      "provider": "aib",
+      "strategy": "directory",
+      "url": "https://www.aib.it/aib/contr/boretti1.htm"
+    },
+    {
+      "document": {
+        "locator": "意大利图书馆协会 AIB，Paolo Gardois。网络信息质量评价专题参考书目，页尾署 2000-10-04 更新。",
+        "published": "2000-10-04",
+        "title": "Valutare la qualità dell'informazione biomedica su Internet"
+      },
+      "provider": "aib",
+      "strategy": "directory",
+      "url": "https://www.aib.it/aib/contr/gardois1.htm"
+    },
+    {
+      "document": {
+        "locator": "意大利图书馆协会 AIB，Riccardo Ridi 主编。归档初版，在署名处明确创建 1997-02-09、更新 1997-03-03。与 1999 版分立，外链按地址与时点核对。",
+        "published": "1997-03-03",
+        "title": "Repertorio dei cataloghi (OPAC) di biblioteche italiane disponibili via Internet"
+      },
+      "provider": "aib",
+      "strategy": "directory",
+      "url": "https://www.aib.it/aib/lis/opac1-v01.htm"
+    },
+    {
+      "document": {
+        "locator": "芝加哥大学 D’Angelo 法律图书馆 Lyonette Louis-Jacques，1998 年讲义，页首及末尾均署 Updated 27 June 2001，列各国条约在线检索目录。",
+        "published": "2001-06-27",
+        "title": "Fundamentals of Treaty Research, U.S. and Non-U.S. (Electronic Resources)"
+      },
+      "provider": "uchicago",
+      "strategy": "directory",
+      "url": "https://www2.lib.uchicago.edu/~llou/treaties.html"
+    },
+    {
+      "document": {
+        "locator": "芝加哥大学 D’Angelo 法律图书馆 Lyonette Louis-Jacques，1999 年培训资料，页尾明确 2000 年 2 月 5 日更新。法律服务、政府法规及专业搜索引擎清单。",
+        "published": "2000-02-05",
+        "title": "How Not To Waste Time On The Internet, Efficient Use Of The Internet For Legal Research"
+      },
+      "provider": "uchicago",
+      "strategy": "directory",
+      "url": "https://www2.lib.uchicago.edu/~llou/wastenot.html"
+    },
+    {
+      "document": {
+        "locator": "芝加哥大学 D’Angelo 法律图书馆 Lyonette Louis-Jacques，页首注明 2000 年 2 月 4 日成稿、2001 年 5 月 8 日更新。国际知识产权检索专业资源清单。",
+        "published": "2001-05-08",
+        "title": "Researching International Intellectual Property Law, Internet Resources"
+      },
+      "provider": "uchicago",
+      "strategy": "directory",
+      "url": "https://www2.lib.uchicago.edu/~llou/intlip.html"
+    },
+    {
+      "document": {
+        "locator": "科罗拉多大学 Rhonda Lemke Sanford 撰，Early Modern Literary Studies 4(2) 专刊，1998 年 9 月。收录各地区地图馆、档案机构和查询工具。",
+        "published": "1998-09",
+        "title": "Early Modern Cartographic Resources on the World Wide Web"
+      },
+      "provider": "emls",
+      "strategy": "directory",
+      "url": "https://extra.shu.ac.uk/emls/04-2/sanfinte.htm"
+    },
+    {
+      "provider": "bump",
+      "strategy": "serial",
+      "url": "https://bump.net/archives/2000/"
+    },
+    {
+      "provider": "artsjournal",
+      "strategy": "serial",
+      "url": "https://www.artsjournal.com/publishing/publishing1299.shtml"
+    },
+    {
+      "provider": "artsjournal",
+      "strategy": "serial",
+      "url": "https://www.artsjournal.com/music/music1299.shtml"
+    },
+    {
+      "provider": "nrcretro",
+      "strategy": "review",
+      "url": "https://retro.nrc.nl/W2/Columns/Draad/archief.html"
+    },
+    {
+      "provider": "libjuice",
+      "strategy": "directory",
+      "url": "https://libr.org/juice/tocvol3.html"
+    },
+    {
+      "document": {
+        "locator": "Mappa.Mundi Magazine, dated issue by David Strom.",
+        "published": "1999-10-18",
+        "title": "Web Informant #172, Preserving online archives"
+      },
+      "provider": "mundi",
+      "strategy": "serial",
+      "url": "https://mappa.mundi.net/inform/archive/inform_0172.html"
+    },
+    {
+      "document": {
+        "locator": "Göttingen library archive. Explicit issue header October 1999 and librarian-selected resources.",
+        "published": "1999-10",
+        "title": "D-Lib Magazine, Clips and Pointers"
+      },
+      "provider": "gwdg",
+      "strategy": "serial",
+      "url": "https://webdoc.sub.gwdg.de/edoc/aw/d-lib/dlib/october99/10clips.html"
+    },
+    {
+      "document": {
+        "locator": "Public newsletter, 19th April to 2nd May 1999. Internet resources and product reviews.",
+        "published": "1999-04-19",
+        "title": "PC Alert Issue 13"
+      },
+      "provider": "pcalert",
+      "strategy": "serial",
+      "url": "https://www.techsupportalert.com/members/Issues/issue13.html"
+    },
+    {
+      "document": {
+        "locator": "Publisher issue header, March 1999. Internet trends and electronic texts.",
+        "published": "1999-03",
+        "title": "Internet-on-a-Disk #28"
+      },
+      "provider": "seltzer",
+      "strategy": "serial",
+      "url": "https://www.seltzerbooks.com/news28.html"
+    },
+    {
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/supplementaryChecklist/archivedIssues.html"
+    },
+    {
+      "provider": "lookaround",
+      "strategy": "directory",
+      "url": "https://www.lookaround123.com/labkmrks.htm"
+    },
+    {
+      "provider": "fark",
+      "strategy": "serial",
+      "url": "https://www.fark.com/archives/"
+    },
+    {
+      "provider": "faisallog",
+      "strategy": "serial",
+      "url": "https://www.faisal.com/a/"
+    },
+    {
+      "provider": "familynews",
+      "strategy": "serial",
+      "url": "https://www.netfamilynews.org/letterindex3.html"
+    },
+    {
+      "provider": "einfo",
+      "strategy": "serial",
+      "url": "https://e-info.org.tw/2001/index.htm"
+    },
+    {
+      "provider": "linuxfocus",
+      "strategy": "serial",
+      "url": "https://new.linuxfocus.org/Deutsch/map.html"
+    },
+    {
+      "provider": "impress",
+      "strategy": "serial",
+      "url": "https://pc.watch.impress.co.jp/docs/article/backno/98index.htm"
+    },
+    {
+      "provider": "impress",
+      "strategy": "serial",
+      "url": "https://pc.watch.impress.co.jp/docs/article/backno/9712.htm"
+    },
+    {
+      "provider": "impress",
+      "strategy": "serial",
+      "url": "https://pc.watch.impress.co.jp/docs/article/backno/9809.htm"
+    },
+    {
+      "provider": "impress",
+      "strategy": "serial",
+      "url": "https://pc.watch.impress.co.jp/docs/article/backno/9905.htm"
+    },
+    {
+      "provider": "impress",
+      "strategy": "serial",
+      "url": "https://pc.watch.impress.co.jp/docs/article/backno/200005.htm"
+    },
+    {
+      "provider": "impress",
+      "strategy": "serial",
+      "url": "https://pc.watch.impress.co.jp/docs/article/backno/200101.htm"
+    },
+    {
+      "provider": "impress",
+      "strategy": "serial",
+      "url": "https://pc.watch.impress.co.jp/docs/article/backno/9606.htm"
+    },
+    {
+      "document": {
+        "locator": "The Guardian, Technology online supplement, Site of the Week.",
+        "published": "2001-05-10",
+        "title": "Web watch"
+      },
+      "provider": "guardian",
+      "strategy": "review",
+      "url": "https://www.theguardian.com/technology/2001/may/10/internetnews.onlinesupplement1"
+    },
+    {
+      "document": {
+        "locator": "Earlham's dated mailing by Peter Suber. New on the Web links.",
+        "published": "2001-11-26",
+        "title": "Free Online Scholarship Newsletter"
+      },
+      "provider": "fosnewsletter",
+      "strategy": "serial",
+      "url": "https://legacy.earlham.edu/~peters/fos/newsletter/11-26-01.htm"
+    },
+    {
+      "document": {
+        "locator": "BBF, bulletin des bibliothèques de France, 2001 issue 1. Annotated web selections, review references only.",
+        "published": "2001",
+        "title": "Sélectionner des sites Internet"
+      },
+      "provider": "enssib",
+      "strategy": "directory",
+      "url": "https://bbf.enssib.fr/consulter/bbf-2001-01-0096-001"
+    },
+    {
+      "provider": "einfo",
+      "strategy": "serial",
+      "url": "https://e-info.org.tw/2000/index.htm"
+    },
+    {
+      "provider": "scoug",
+      "strategy": "review",
+      "url": "https://www.scoug.com/rg/scougtc9.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-51 期发布 December 21, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-12-21",
+        "title": "Weekly Checklist of Canadian Government Publications 01-51"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-51-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-50 期发布 December 14, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-12-14",
+        "title": "Weekly Checklist of Canadian Government Publications 01-50"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-50-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-47 期发布 November 23, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-11-23",
+        "title": "Weekly Checklist of Canadian Government Publications 01-47"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-47-full.html"
+    },
+    {
+      "provider": "libjuice",
+      "strategy": "directory",
+      "url": "https://libr.org/juice/tocvol2.html"
+    },
+    {
+      "provider": "libjuice",
+      "strategy": "directory",
+      "url": "https://libr.org/juice/tocvol4.html"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199903"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199902"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199901"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199812"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199811"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199810"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199809"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199808"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199807"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199806"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199805"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199804"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199803"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199802"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199801"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199712"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199710"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199709"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199708"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199707"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199706"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199705"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199704"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199702"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199701"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200110"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200109"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200108"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200107"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200106"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200105"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200104"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200103"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200102"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200101"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200012"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200011"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200010"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200009"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200008"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200007"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200006"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200005"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200004"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200003"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200002"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200001"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199912"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199911"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199910"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199909"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199908"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199907"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199906"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/199905"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200112"
+    },
+    {
+      "provider": "benton",
+      "strategy": "directory",
+      "url": "https://www.benton.org/archive/200111"
+    },
+    {
+      "provider": "llrxlaw",
+      "strategy": "directory",
+      "url": "https://www.llrx.com/2000/"
+    },
+    {
+      "provider": "llrxlaw",
+      "strategy": "directory",
+      "url": "https://www.llrx.com/2000/page/2/"
+    },
+    {
+      "provider": "llrxlaw",
+      "strategy": "directory",
+      "url": "https://www.llrx.com/1999/"
+    },
+    {
+      "provider": "llrxlaw",
+      "strategy": "directory",
+      "url": "https://www.llrx.com/category/legal-research/page/170/"
+    },
+    {
+      "provider": "iteslj",
+      "strategy": "directory",
+      "url": "https://iteslj.org/indexPrev01.html"
+    },
+    {
+      "provider": "schneier",
+      "strategy": "serial",
+      "url": "https://www.schneier.com/crypto-gram/1999/"
+    },
+    {
+      "provider": "schneier",
+      "strategy": "serial",
+      "url": "https://www.schneier.com/crypto-gram/2000/"
+    },
+    {
+      "provider": "schneier",
+      "strategy": "serial",
+      "url": "https://www.schneier.com/crypto-gram/2001/"
+    },
+    {
+      "provider": "risks",
+      "strategy": "serial",
+      "url": "https://catless.ncl.ac.uk/risks/18/index"
+    },
+    {
+      "provider": "risks",
+      "strategy": "serial",
+      "url": "https://catless.ncl.ac.uk/risks/19/index"
+    },
+    {
+      "provider": "risks",
+      "strategy": "serial",
+      "url": "https://catless.ncl.ac.uk/risks/20/index"
+    },
+    {
+      "provider": "risks",
+      "strategy": "serial",
+      "url": "https://catless.ncl.ac.uk/risks/21/index"
+    },
+    {
+      "provider": "uwbulletin",
+      "strategy": "serial",
+      "url": "https://bulletin.uwaterloo.ca/2000/2000.html"
+    },
+    {
+      "provider": "uwbulletin",
+      "strategy": "serial",
+      "url": "https://bulletin.uwaterloo.ca/2001/2001.html"
+    },
+    {
+      "provider": "uwbulletin",
+      "strategy": "serial",
+      "url": "https://bulletin.uwaterloo.ca/1996/1996.html"
+    },
+    {
+      "provider": "uwbulletin",
+      "strategy": "serial",
+      "url": "https://bulletin.uwaterloo.ca/1997/1997.html"
+    },
+    {
+      "provider": "uwbulletin",
+      "strategy": "serial",
+      "url": "https://bulletin.uwaterloo.ca/1998/1998.html"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/199908/"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/199802/"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/199806/"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/199811/"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/200001/"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/200101/"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/200108/"
+    },
+    {
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/archive/top/200112/"
+    },
+    {
+      "provider": "lowendmac",
+      "strategy": "serial",
+      "url": "https://lowendmac.com/article-index-1998/"
+    },
+    {
+      "provider": "lowendmac",
+      "strategy": "serial",
+      "url": "https://lowendmac.com/article-index-1997/"
+    },
+    {
+      "provider": "lowendmac",
+      "strategy": "serial",
+      "url": "https://lowendmac.com/article-index-2000/"
+    },
+    {
+      "provider": "lowendmac",
+      "strategy": "serial",
+      "url": "https://lowendmac.com/article-index-2001/"
+    },
+    {
+      "provider": "ucsc",
+      "strategy": "serial",
+      "url": "https://www1.ucsc.edu/currents/archives/99-00.html"
+    },
+    {
+      "provider": "ucsc",
+      "strategy": "serial",
+      "url": "https://www1.ucsc.edu/currents/archives/00-01.html"
+    },
+    {
+      "provider": "ucsc",
+      "strategy": "serial",
+      "url": "https://www1.ucsc.edu/currents/archives/01-02.html"
+    },
+    {
+      "provider": "ucsc",
+      "strategy": "serial",
+      "url": "https://www1.ucsc.edu/oncampus/currents/archives/97-98.html"
+    },
+    {
+      "provider": "bump",
+      "strategy": "serial",
+      "url": "https://bump.net/archives/1999/"
+    },
+    {
+      "provider": "bump",
+      "strategy": "serial",
+      "url": "https://bump.net/archives/1998/"
+    },
+    {
+      "provider": "bump",
+      "strategy": "serial",
+      "url": "https://bump.net/archives/1997/"
+    },
+    {
+      "provider": "surftipp",
+      "strategy": "review",
+      "url": "https://www.schnitzler-aachen.de/Surftipps/Inhalt02.htm"
+    },
+    {
+      "provider": "surftipp",
+      "strategy": "review",
+      "url": "https://www.schnitzler-aachen.de/Surftipps/Inhalt03.htm"
+    },
+    {
+      "provider": "scoug",
+      "strategy": "review",
+      "url": "https://www.scoug.com/rg/scougtc7.html"
+    },
+    {
+      "provider": "scoug",
+      "strategy": "review",
+      "url": "https://www.scoug.com/rg/scougtc8.html"
+    },
+    {
+      "provider": "scoug",
+      "strategy": "review",
+      "url": "https://www.scoug.com/rg/scougtc3.html"
+    },
+    {
+      "provider": "txori",
+      "strategy": "serial",
+      "url": "https://www.txoriherri.com/news2000.htm"
+    },
+    {
+      "provider": "txori",
+      "strategy": "serial",
+      "url": "https://www.txoriherri.com/news2001.htm"
+    },
+    {
+      "provider": "txori",
+      "strategy": "serial",
+      "url": "https://www.txoriherri.com/news98.htm"
+    },
+    {
+      "provider": "txori",
+      "strategy": "serial",
+      "url": "https://www.txoriherri.com/news97.htm"
+    },
+    {
+      "provider": "fsureview",
+      "strategy": "review",
+      "url": "https://micro.magnet.fsu.edu/reviews/index.html"
+    },
+    {
+      "provider": "familynews",
+      "strategy": "serial",
+      "url": "https://www.netfamilynews.org/letterindex2.html"
+    },
+    {
+      "provider": "familynews",
+      "strategy": "serial",
+      "url": "https://www.netfamilynews.org/letterindex01.html"
+    },
+    {
+      "document": {
+        "locator": "Bob Jensen，Trinity University，页首注明 1999 年第四季度，按周编排书签。小写 q 的原始链接来自另一次独立检索，可直接开页，非改写目录所得。",
+        "published": "1999",
+        "title": "October 1-December 31 Additions to Bob Jensen’s Bookmarks File"
+      },
+      "provider": "trinitybook",
+      "strategy": "directory",
+      "url": "https://cs.trinity.edu/rjensen/Webjen/book99q4.htm"
+    },
+    {
+      "document": {
+        "locator": "Longwood College 人类学高年级研讨班 1999 年春编，页尾最后更新 April 26, 1999。按职业、研究生项目和专业学会等分组，逐项复核更新范围。",
+        "published": "1999-04-26",
+        "title": "Internet Resources about Careers for Undergraduate Anthropology Majors"
+      },
+      "provider": "longwood",
+      "strategy": "directory",
+      "url": "https://www.longwood.edu/staff/daltondm/AnthroMajorJobResources.htm"
+    },
+    {
+      "document": {
+        "locator": "Hanover College 历史系存档，按网页制作环节分类的公开资源目录。页面末尾自署 Last Updated May 21, 1999。",
+        "published": "1999-05-21",
+        "title": "Getting Started with HTML"
+      },
+      "provider": "hanover",
+      "strategy": "directory",
+      "url": "https://history.hanover.edu/dept-archive/tutor.html"
+    },
+    {
+      "document": {
+        "locator": "Pat Anderson，University of Michigan Dentistry Library。5 月 6 日讲座网站索引，按人群、检索和评价等分组，末尾明确更新于 May 5, 1999。",
+        "published": "1999-05-05",
+        "title": "Medical and Health Resources on the Internet"
+      },
+      "provider": "umich",
+      "strategy": "directory",
+      "url": "https://websites.umich.edu/pfa/pro/consult/fl.html"
+    },
+    {
+      "document": {
+        "locator": "Nicola Burt 与 Natsuko Takaoka，Columbia University 馆藏课程网页，页首署 December, 2000。日本研究网络资源，条目分列网址、设站者、更新时间。",
+        "published": "2000-12",
+        "title": "Electronic Resources, English and Japanese Language Japan-related Sites"
+      },
+      "provider": "columbia",
+      "strategy": "directory",
+      "url": "https://www.columbia.edu/~hds2/BIB95/00internet_burt-takaoka.htm"
+    },
+    {
+      "document": {
+        "locator": "駒澤大学 ~/hagi 教师个人页，首部明确标为 2000.03.31 更新。按图书馆与资料馆、检索、出版和日语文学等类目编排，有逐条说明。",
+        "published": "2000-03-31",
+        "title": "リンク集"
+      },
+      "provider": "komazawa",
+      "strategy": "directory",
+      "url": "https://www.komazawa-u.ac.jp/m/~hagi/rink.htm"
+    },
+    {
+      "document": {
+        "locator": "大阪学院大学 中川徹，页尾 最終更新日 1998.11.15。按日本与海外、TRIZ 和相关课题分四栏，列网址及评述。",
+        "published": "1998-11-15",
+        "title": "TRIZ リンク集"
+      },
+      "provider": "osakagu",
+      "strategy": "directory",
+      "url": "https://www.osaka-gu.ac.jp/php/nakagawa/TRIZ990127/TRIZlinks.html"
+    },
+    {
+      "document": {
+        "locator": "Whistleblowers Australia Inc. 1999 年 12 月刊。Elizabeth Naumczyk 的澳洲与国外法律检索站点指南注明转引 1996 年 8 月，按载刊日期登记，不外推。",
+        "published": "1999-12",
+        "title": "The Whistle, Finding the law on the Internet"
+      },
+      "provider": "whistle",
+      "strategy": "directory",
+      "url": "https://www.bmartin.cc/dissent/contacts/au_wba/whistle199912.html"
+    },
+    {
+      "document": {
+        "locator": "意大利大学校长会议 CRUI 大学图书馆论坛网页。页面自署 20 novembre 2001，列图书馆协会、大学协作组织及专业服务的网址。",
+        "published": "2001-11-20",
+        "title": "Forum per le Biblioteche di Ateneo, Link utili"
+      },
+      "provider": "crui",
+      "strategy": "directory",
+      "url": "https://www2.crui.it/crui/CRUI/forum-bibl/link_utili.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 39 和日期 2001-01-12。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "2001-01-12",
+        "title": "EPI.Net, Numéro 39 (seconde partie)"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet39b.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 21 和日期 1999-11-15。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "1999-11-15",
+        "title": "EPI.Net, Numéro 21 (seconde partie)"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet21b.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 9 和日期 1999-03-01。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "1999-03-01",
+        "title": "EPI.Net, Numéro 9"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet09.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 32 和日期 2000-06-15。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "2000-06-15",
+        "title": "EPI.Net, Numéro 32 (seconde partie)"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet32b.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 27 和日期 2000-03-15。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "2000-03-15",
+        "title": "EPI.Net, Numéro 27 (seconde partie)"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet27b.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 42 和日期 2001-06。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "2001-06",
+        "title": "EPI.Net, Numéro 42"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet42.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 21 和日期 1999-11-15。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "1999-11-15",
+        "title": "EPI.Net, Numéro 21"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet21.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 32 和日期 2000-06-15。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "2000-06-15",
+        "title": "EPI.Net, Numéro 32"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet32.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 26 和日期 2000-03-01。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "2000-03-01",
+        "title": "EPI.Net, Numéro 26"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet26.htm"
+    },
+    {
+      "document": {
+        "locator": "法国 Enseignement Public et Informatique 教育网站选编，页首给出期号 1 和日期 1998-10-15。www.epi.asso.fr 与 epi.socinfo.fr 属同一 EPI 出版方。",
+        "published": "1998-10-15",
+        "title": "EPI.Net, Numéro 1"
+      },
+      "provider": "epinet",
+      "strategy": "directory",
+      "url": "https://www.epi.asso.fr/epinet/epinet01.htm"
+    },
+    {
+      "document": {
+        "locator": "HTML Writers Guild 专业网站分类指南。条目逐个给出 Last checked 1999 年 3 月或 4 月，页脚结构更新 2005；仅记录各条核查时点，不能外推至全页及站点首年。",
+        "published": "1999",
+        "title": "HTML Writers Guild, References"
+      },
+      "provider": "hwg",
+      "strategy": "directory",
+      "url": "https://www.hwg.org/resources/cid27"
+    },
+    {
+      "document": {
+        "locator": "HTML Writers Guild 专业网站分类指南。条目逐个给出 Last checked 1999 年 3 月或 4 月，页脚结构更新 2005；仅记录各条核查时点，不能外推至全页及站点首年。",
+        "published": "1999",
+        "title": "HTML Writers Guild, Introductions"
+      },
+      "provider": "hwg",
+      "strategy": "directory",
+      "url": "https://www.hwg.org/resources/cid26"
+    },
+    {
+      "document": {
+        "locator": "HTML Writers Guild 专业网站分类指南。条目逐个给出 Last checked 1999 年 3 月或 4 月，页脚结构更新 2005；仅记录各条核查时点，不能外推至全页及站点首年。",
+        "published": "1999",
+        "title": "HTML Writers Guild, Graphics Libraries"
+      },
+      "provider": "hwg",
+      "strategy": "directory",
+      "url": "https://www.hwg.org/resources/cid25"
+    },
+    {
+      "document": {
+        "locator": "HTML Writers Guild 专业网站分类指南。条目逐个给出 Last checked 1999 年 3 月或 4 月，页脚结构更新 2005；仅记录各条核查时点，不能外推至全页及站点首年。",
+        "published": "1999",
+        "title": "HTML Writers Guild, Other Good Indexes"
+      },
+      "provider": "hwg",
+      "strategy": "directory",
+      "url": "https://www.hwg.org/resources/cid32"
+    },
+    {
+      "document": {
+        "locator": "HTML Writers Guild 专业网站分类指南。条目逐个给出 Last checked 1999 年 3 月或 4 月，页脚结构更新 2005；仅记录各条核查时点，不能外推至全页及站点首年。",
+        "published": "1999",
+        "title": "HTML Writers Guild, JavaScript"
+      },
+      "provider": "hwg",
+      "strategy": "directory",
+      "url": "https://www.hwg.org/resources/cid35"
+    },
+    {
+      "document": {
+        "locator": "Keith Instone 的 Usable Web 主题与作者分类目录。首条收录或修订时间 2001-09-01，其余逐项依 Added/Updated 核对，汇编后来维护过，不能推断整页或站点首年。",
+        "published": "2001-09-01",
+        "title": "CHI (Topic at Usable Web) — Practicing Information Architecture"
+      },
+      "provider": "usableweb",
+      "strategy": "directory",
+      "url": "https://usableweb.com/topics/000207-0-0.html"
+    },
+    {
+      "document": {
+        "locator": "Keith Instone 的 Usable Web 主题与作者分类目录。首条收录或修订时间 2001-10-03，其余逐项依 Added/Updated 核对，汇编后来维护过，不能推断整页或站点首年。",
+        "published": "2001-10-03",
+        "title": "Link Collections (Topic at Usable Web) — Business 2.0 Guide to Web Usability"
+      },
+      "provider": "usableweb",
+      "strategy": "directory",
+      "url": "https://usableweb.com/topics/000600-0-0.html"
+    },
+    {
+      "document": {
+        "locator": "Keith Instone 的 Usable Web 主题与作者分类目录。首条收录或修订时间 2001-06-28，其余逐项依 Added/Updated 核对，汇编后来维护过，不能推断整页或站点首年。",
+        "published": "2001-06-28",
+        "title": "Design Tips (Topic at Usable Web) — Color Design for the Web"
+      },
+      "provider": "usableweb",
+      "strategy": "directory",
+      "url": "https://usableweb.com/topics/000445-0-0.html"
+    },
+    {
+      "document": {
+        "locator": "Keith Instone 的 Usable Web 主题与作者分类目录。首条收录或修订时间 2001-06-26，其余逐项依 Added/Updated 核对，汇编后来维护过，不能推断整页或站点首年。",
+        "published": "2001-06-26",
+        "title": "Ecommerce (Topic at Usable Web) — Stickiness in an Etailing Environment"
+      },
+      "provider": "usableweb",
+      "strategy": "directory",
+      "url": "https://usableweb.com/topics/000481-0-0.html"
+    },
+    {
+      "document": {
+        "locator": "Keith Instone 的 Usable Web 主题与作者分类目录。首条收录或修订时间 2001-01-12，其余逐项依 Added/Updated 核对，汇编后来维护过，不能推断整页或站点首年。",
+        "published": "2001-01-12",
+        "title": "Methods (Topic at Usable Web) — Measuring User Experience"
+      },
+      "provider": "usableweb",
+      "strategy": "directory",
+      "url": "https://usableweb.com/topics/000862-0-0.html"
+    },
+    {
+      "document": {
+        "locator": "Keith Instone 的 Usable Web 主题与作者分类目录。首条收录或修订时间 2001-04-26，其余逐项依 Added/Updated 核对，汇编后来维护过，不能推断整页或站点首年。",
+        "published": "2001-04-26",
+        "title": "News (Topic at Usable Web) — Scents and sensibility"
+      },
+      "provider": "usableweb",
+      "strategy": "directory",
+      "url": "https://usableweb.com/topics/000695-0-0.html"
+    },
+    {
+      "document": {
+        "locator": "Keith Instone 的 Usable Web 主题与作者分类目录。首条收录或修订时间 2001-09-16，其余逐项依 Added/Updated 核对，汇编后来维护过，不能推断整页或站点首年。",
+        "published": "2001-09-16",
+        "title": "Research (Topic at Usable Web) — Exploring Users' Experiences of the Web"
+      },
+      "provider": "usableweb",
+      "strategy": "directory",
+      "url": "https://usableweb.com/topics/000505-0-0.html"
+    },
+    {
+      "document": {
+        "locator": "Keith Instone 的 Usable Web 主题与作者分类目录。首条收录或修订时间 2001-07-07，其余逐项依 Added/Updated 核对，汇编后来维护过，不能推断整页或站点首年。",
+        "published": "2001-07-07",
+        "title": "Nielsen, Jakob (Author at Usable Web) — Design for Process, Not Products"
+      },
+      "provider": "usableweb",
+      "strategy": "directory",
+      "url": "https://usableweb.com/authors/nielsenjakob.html"
+    },
+    {
+      "document": {
+        "locator": "英国历史研究所 Institute of Historical Research，页尾注明 Created Autumn 2001。含四十余处历史学网站或网络资料链接及逐项介绍。",
+        "published": "2001",
+        "title": "History in Focus, Issue 2, What is History? Websites"
+      },
+      "provider": "historyuk",
+      "strategy": "directory",
+      "url": "https://archives.history.ac.uk/history-in-focus/Whatishistory/www.html"
+    },
+    {
+      "document": {
+        "locator": "英国历史研究所 Institute of Historical Research，页尾注明 Created Spring 2001。维多利亚时期专题研究站点目录和评价。",
+        "published": "2001",
+        "title": "History in Focus, Issue 1, Websites on the Victorian Era"
+      },
+      "provider": "historyuk",
+      "strategy": "directory",
+      "url": "https://archives.history.ac.uk/history-in-focus/Victorians/www.html"
+    },
+    {
+      "document": {
+        "locator": "英国历史研究所 Institute of Historical Research，页尾注明 Created Spring 2001。谱牒、馆藏、档案与记录办公室等网站分项指引。",
+        "published": "2001",
+        "title": "History in Focus, Issue 1, Family History"
+      },
+      "provider": "historyuk",
+      "strategy": "directory",
+      "url": "https://archives.history.ac.uk/history-in-focus/Victorians/family.html"
+    },
+    {
+      "document": {
+        "locator": "希腊文化基金会 Foundation of the Hellenic World 年刊 IMEros，Athanasios Sideris 署 Issue 1 / 2001。数十个古典学分类目录，明确附原网址及访问日期。",
+        "published": "2001",
+        "title": "Mission Impossible. Mapping the Classical Web, A Meta-Guide Through the Classical Link Collections"
+      },
+      "provider": "imeros",
+      "strategy": "directory",
+      "url": "https://www.fhw.gr/publications/print/imeros/en/links/1-2.html"
+    },
+    {
+      "document": {
+        "locator": "希腊文化基金会 Foundation of the Hellenic World 年刊 IMEros，Mitsos Bilalis 署 Issue 1 / 2001。分组列出历史研究及数字史学网站，并提供原网址。",
+        "published": "2001",
+        "title": "Net-pointers on New Technologies and History"
+      },
+      "provider": "imeros",
+      "strategy": "directory",
+      "url": "https://www.fhw.gr/publications/print/imeros/en/links/1-1.html"
+    },
+    {
+      "document": {
+        "locator": "丹麦 Nørresundby 棋社的逐月站点评价，2001 年 10 月栏目有明确链接和简评。汇编还含 1997–2001 各月及 2002 年的记录，应按各期标题核对，仅选窗口内的条目。",
+        "published": "2001-10",
+        "title": "Nørresundby Chess Club, Previous Links of the Month, October 2001"
+      },
+      "provider": "norchess",
+      "strategy": "review",
+      "url": "https://www.enpassant.dk/chess/xlinkeng.htm"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-46 期发布 November 16, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-11-16",
+        "title": "Weekly Checklist of Canadian Government Publications 01-46"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-46-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-44 期发布 November 2, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-11-02",
+        "title": "Weekly Checklist of Canadian Government Publications 01-44"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-44-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-40 期发布 October 5, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-10-05",
+        "title": "Weekly Checklist of Canadian Government Publications 01-40"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-40-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-39 期发布 September 28, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-09-28",
+        "title": "Weekly Checklist of Canadian Government Publications 01-39"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-39-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-38 期发布 September 21, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-09-21",
+        "title": "Weekly Checklist of Canadian Government Publications 01-38"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-38-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-35 期发布 August 31, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-08-31",
+        "title": "Weekly Checklist of Canadian Government Publications 01-35"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-35-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-34 期发布 August 24, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-08-24",
+        "title": "Weekly Checklist of Canadian Government Publications 01-34"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-34-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-32 期发布 August 10, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-08-10",
+        "title": "Weekly Checklist of Canadian Government Publications 01-32"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-32-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-30 期发布 July 27, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-07-27",
+        "title": "Weekly Checklist of Canadian Government Publications 01-30"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-30-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-28 期发布 July 13, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-07-13",
+        "title": "Weekly Checklist of Canadian Government Publications 01-28"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-28-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-27 期发布 July 6, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-07-06",
+        "title": "Weekly Checklist of Canadian Government Publications 01-27"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-27-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-26 期发布 June 29, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-06-29",
+        "title": "Weekly Checklist of Canadian Government Publications 01-26"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-26-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-25 期发布 June 22, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-06-22",
+        "title": "Weekly Checklist of Canadian Government Publications 01-25"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-25-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-24 期发布 June 15, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-06-15",
+        "title": "Weekly Checklist of Canadian Government Publications 01-24"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-24-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-23 期发布 June 8, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-06-08",
+        "title": "Weekly Checklist of Canadian Government Publications 01-23"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-23-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-14 期发布 April 6, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-04-06",
+        "title": "Weekly Checklist of Canadian Government Publications 01-14"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-14-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-13 期发布 March 30, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-03-30",
+        "title": "Weekly Checklist of Canadian Government Publications 01-13"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-13-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-11 期发布 March 16, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-03-16",
+        "title": "Weekly Checklist of Canadian Government Publications 01-11"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-11-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-10 期发布 March 9, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-03-09",
+        "title": "Weekly Checklist of Canadian Government Publications 01-10"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-10-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-04 期发布 January 26, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-01-26",
+        "title": "Weekly Checklist of Canadian Government Publications 01-04"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-04-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 01-01 期发布 January 5, 2001，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2001-01-05",
+        "title": "Weekly Checklist of Canadian Government Publications 01-01"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2001/01-01-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-51 期发布 December 15, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-12-15",
+        "title": "Weekly Checklist of Canadian Government Publications 00-51"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-51-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-50 期发布 December 8, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-12-08",
+        "title": "Weekly Checklist of Canadian Government Publications 00-50"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-50-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-47 期发布 November 17, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-11-17",
+        "title": "Weekly Checklist of Canadian Government Publications 00-47"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-47-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-45 期发布 November 3, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-11-03",
+        "title": "Weekly Checklist of Canadian Government Publications 00-45"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-45-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-38 期发布 September 15, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-09-15",
+        "title": "Weekly Checklist of Canadian Government Publications 00-38"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-38-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-36 期发布 September 1, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-09-01",
+        "title": "Weekly Checklist of Canadian Government Publications 00-36"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-36-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-34 期发布 August 18, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-08-18",
+        "title": "Weekly Checklist of Canadian Government Publications 00-34"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-34-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-33 期发布 August 11, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-08-11",
+        "title": "Weekly Checklist of Canadian Government Publications 00-33"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-33-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-31 期发布 July 28, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-07-28",
+        "title": "Weekly Checklist of Canadian Government Publications 00-31"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-31-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-29 期发布 July 14, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-07-14",
+        "title": "Weekly Checklist of Canadian Government Publications 00-29"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-29-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-28 期发布 July 7, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-07-07",
+        "title": "Weekly Checklist of Canadian Government Publications 00-28"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-28-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-26 期发布 June 23, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-06-23",
+        "title": "Weekly Checklist of Canadian Government Publications 00-26"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-26-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-22 期发布 May 26, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-05-26",
+        "title": "Weekly Checklist of Canadian Government Publications 00-22"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-22-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-21 期发布 May 19, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-05-19",
+        "title": "Weekly Checklist of Canadian Government Publications 00-21"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-21-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-20 期发布 May 12, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-05-12",
+        "title": "Weekly Checklist of Canadian Government Publications 00-20"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-20-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-13 期发布 March 24, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-03-24",
+        "title": "Weekly Checklist of Canadian Government Publications 00-13"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-13-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-12 期发布 March 17, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-03-17",
+        "title": "Weekly Checklist of Canadian Government Publications 00-12"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-12-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-11 期发布 March 10, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-03-10",
+        "title": "Weekly Checklist of Canadian Government Publications 00-11"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-11-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-09 期发布 February 25, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-02-25",
+        "title": "Weekly Checklist of Canadian Government Publications 00-09"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-09-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-04 期发布 January 21, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-01-21",
+        "title": "Weekly Checklist of Canadian Government Publications 00-04"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-04-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-03 期发布 January 14, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-01-14",
+        "title": "Weekly Checklist of Canadian Government Publications 00-03"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-03-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 00-02 期发布 January 7, 2000，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "2000-01-07",
+        "title": "Weekly Checklist of Canadian Government Publications 00-02"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/2000/00-02-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-45 期发布 November 5, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-11-05",
+        "title": "Weekly Checklist of Canadian Government Publications 99-45"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-45-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-40 期发布 October 1, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-10-01",
+        "title": "Weekly Checklist of Canadian Government Publications 99-40"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-40-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-37 期发布 September 10, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-09-10",
+        "title": "Weekly Checklist of Canadian Government Publications 99-37"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-37-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-36 期发布 September 3, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-09-03",
+        "title": "Weekly Checklist of Canadian Government Publications 99-36"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-36-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-32 期发布 August 6, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-08-06",
+        "title": "Weekly Checklist of Canadian Government Publications 99-32"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-32-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-30 期发布 July 23, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-07-23",
+        "title": "Weekly Checklist of Canadian Government Publications 99-30"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-30-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-29 期发布 July 16, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-07-16",
+        "title": "Weekly Checklist of Canadian Government Publications 99-29"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-29-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-24 期发布 June 11, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-06-11",
+        "title": "Weekly Checklist of Canadian Government Publications 99-24"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-24-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-22 期发布 May 28, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-05-28",
+        "title": "Weekly Checklist of Canadian Government Publications 99-22"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-22-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-21 期发布 May 21, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-05-21",
+        "title": "Weekly Checklist of Canadian Government Publications 99-21"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-21-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-20 期发布 May 14, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-05-14",
+        "title": "Weekly Checklist of Canadian Government Publications 99-20"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-20-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-15 期发布 April 9, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-04-09",
+        "title": "Weekly Checklist of Canadian Government Publications 99-15"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-15-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-13 期发布 March 26, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-03-26",
+        "title": "Weekly Checklist of Canadian Government Publications 99-13"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-13-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-12 期发布 March 19, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-03-19",
+        "title": "Weekly Checklist of Canadian Government Publications 99-12"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-12-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-09 期发布 February 26, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-02-26",
+        "title": "Weekly Checklist of Canadian Government Publications 99-09"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-09-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 99-05 期发布 January 29, 1999，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1999-01-29",
+        "title": "Weekly Checklist of Canadian Government Publications 99-05"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1999/99-05-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-51 期发布 December 18, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-12-18",
+        "title": "Weekly Checklist of Canadian Government Publications 98-51"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-51-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-50 期发布 December 11, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-12-11",
+        "title": "Weekly Checklist of Canadian Government Publications 98-50"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-50-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-49 期发布 December 4, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-12-04",
+        "title": "Weekly Checklist of Canadian Government Publications 98-49"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-49-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-48 期发布 November 27, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-11-27",
+        "title": "Weekly Checklist of Canadian Government Publications 98-48"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-48-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-47 期发布 November 20, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-11-20",
+        "title": "Weekly Checklist of Canadian Government Publications 98-47"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-47-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-45 期发布 November 6, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-11-06",
+        "title": "Weekly Checklist of Canadian Government Publications 98-45"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-45-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-34 期发布 August 21, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-08-21",
+        "title": "Weekly Checklist of Canadian Government Publications 98-34"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-34-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-33 期发布 August 14, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-08-14",
+        "title": "Weekly Checklist of Canadian Government Publications 98-33"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-33-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-32 期发布 August 7, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-08-07",
+        "title": "Weekly Checklist of Canadian Government Publications 98-32"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-32-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-27 期发布 July 3, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-07-03",
+        "title": "Weekly Checklist of Canadian Government Publications 98-27"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-27-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-25 期发布 June 19, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-06-19",
+        "title": "Weekly Checklist of Canadian Government Publications 98-25"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-25-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-24 期发布 June 12, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-06-12",
+        "title": "Weekly Checklist of Canadian Government Publications 98-24"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-24-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-21 期发布 May 22, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-05-22",
+        "title": "Weekly Checklist of Canadian Government Publications 98-21"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-21-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-16 期发布 April 17, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-04-17",
+        "title": "Weekly Checklist of Canadian Government Publications 98-16"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-16-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-10 期发布 March 6, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-03-06",
+        "title": "Weekly Checklist of Canadian Government Publications 98-10"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-10-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 98-02 期发布 January 9, 1998，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1998-01-09",
+        "title": "Weekly Checklist of Canadian Government Publications 98-02"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1998/98-02-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-51 期发布 December 19, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-12-19",
+        "title": "Weekly Checklist of Canadian Government Publications 97-51"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-51-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-50 期发布 December 12, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-12-12",
+        "title": "Weekly Checklist of Canadian Government Publications 97-50"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-50-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-49 期发布 December 5, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-12-05",
+        "title": "Weekly Checklist of Canadian Government Publications 97-49"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-49-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-46 期发布 November 14, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-11-14",
+        "title": "Weekly Checklist of Canadian Government Publications 97-46"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-46-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-45 期发布 November 7, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-11-07",
+        "title": "Weekly Checklist of Canadian Government Publications 97-45"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-45-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-44 期发布 October 31, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-10-31",
+        "title": "Weekly Checklist of Canadian Government Publications 97-44"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-44-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-42 期发布 October 17, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-10-17",
+        "title": "Weekly Checklist of Canadian Government Publications 97-42"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-42-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-40 期发布 October 3, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-10-03",
+        "title": "Weekly Checklist of Canadian Government Publications 97-40"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-40-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-39 期发布 September 26, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-09-26",
+        "title": "Weekly Checklist of Canadian Government Publications 97-39"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-39-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-38 期发布 September 19, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-09-19",
+        "title": "Weekly Checklist of Canadian Government Publications 97-38"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-38-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-37 期发布 September 12, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-09-12",
+        "title": "Weekly Checklist of Canadian Government Publications 97-37"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-37-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-36 期发布 September 5, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-09-05",
+        "title": "Weekly Checklist of Canadian Government Publications 97-36"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-36-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-34 期发布 August 22, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-08-22",
+        "title": "Weekly Checklist of Canadian Government Publications 97-34"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-34-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-33 期发布 August 15, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-08-15",
+        "title": "Weekly Checklist of Canadian Government Publications 97-33"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-33-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-31 期发布 August 1, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-08-01",
+        "title": "Weekly Checklist of Canadian Government Publications 97-31"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-31-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-29 期发布 July 18, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-07-18",
+        "title": "Weekly Checklist of Canadian Government Publications 97-29"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-29-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-27 期发布 July 4, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-07-04",
+        "title": "Weekly Checklist of Canadian Government Publications 97-27"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-27-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-26 期发布 June 27, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-06-27",
+        "title": "Weekly Checklist of Canadian Government Publications 97-26"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-26-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-22 期发布 May 30, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-05-30",
+        "title": "Weekly Checklist of Canadian Government Publications 97-22"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-22-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-20 期发布 May 16, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-05-16",
+        "title": "Weekly Checklist of Canadian Government Publications 97-20"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-20-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-18 期发布 May 2, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-05-02",
+        "title": "Weekly Checklist of Canadian Government Publications 97-18"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-18-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-16 期发布 April 18, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-04-18",
+        "title": "Weekly Checklist of Canadian Government Publications 97-16"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-16-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-09 期发布 February 28, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-02-28",
+        "title": "Weekly Checklist of Canadian Government Publications 97-09"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-09-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 97-06 期发布 February 7, 1997，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1997-02-07",
+        "title": "Weekly Checklist of Canadian Government Publications 97-06"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1997/97-06-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-49 期发布 December 6, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-12-06",
+        "title": "Weekly Checklist of Canadian Government Publications 96-49"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-49-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-46 期发布 November 15, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-11-15",
+        "title": "Weekly Checklist of Canadian Government Publications 96-46"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-46-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-44 期发布 November 1, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-11-01",
+        "title": "Weekly Checklist of Canadian Government Publications 96-44"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-44-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-41 期发布 October 11, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-10-11",
+        "title": "Weekly Checklist of Canadian Government Publications 96-41"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-41-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-38 期发布 September 20, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-09-20",
+        "title": "Weekly Checklist of Canadian Government Publications 96-38"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-38-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-34 期发布 August 23, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-08-23",
+        "title": "Weekly Checklist of Canadian Government Publications 96-34"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-34-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-32 期发布 August 9, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-08-09",
+        "title": "Weekly Checklist of Canadian Government Publications 96-32"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-32-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-28 期发布 July 12, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-07-12",
+        "title": "Weekly Checklist of Canadian Government Publications 96-28"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-28-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-26 期发布 June 28, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-06-28",
+        "title": "Weekly Checklist of Canadian Government Publications 96-26"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-26-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-25 期发布 June 21, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-06-21",
+        "title": "Weekly Checklist of Canadian Government Publications 96-25"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-25-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-23 期发布 June 7, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-06-07",
+        "title": "Weekly Checklist of Canadian Government Publications 96-23"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-23-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-17 期发布 April 26, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-04-26",
+        "title": "Weekly Checklist of Canadian Government Publications 96-17"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-17-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-13 期发布 March 29, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-03-29",
+        "title": "Weekly Checklist of Canadian Government Publications 96-13"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-13-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-11 期发布 March 15, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-03-15",
+        "title": "Weekly Checklist of Canadian Government Publications 96-11"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-11-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-05 期发布 February 2, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-02-02",
+        "title": "Weekly Checklist of Canadian Government Publications 96-05"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-05-full.html"
+    },
+    {
+      "document": {
+        "locator": "加拿大政府联邦出版物周目录。官方按年存档第 96-02 期发布 January 12, 1996，与公开检索返回的期号、英文标题、无查询参数的完整 HTML 原件 URL 交叉核验。具体 URL 有效期须以原件文字为准。",
+        "published": "1996-01-12",
+        "title": "Weekly Checklist of Canadian Government Publications 96-02"
+      },
+      "provider": "canadagov",
+      "strategy": "directory",
+      "url": "https://publications.gc.ca/site/eng/weeklyChecklist/issues/1996/96-02-full.html"
+    },
+    {
+      "document": {
+        "locator": "台湾中央大学数学系课程教师说明作业时间约为 1998 年 10 月，选录并公开不同主题的五站评介。Big5，时间为近似作业期，年度资格待审。",
+        "published": "1998-10",
+        "title": "Math87B 計概一作業成果展 （一）五個網站評介"
+      },
+      "provider": "ncutw",
+      "strategy": "review",
+      "url": "https://shann.math.ncu.edu.tw/Teach/BCC/87f_hw4.html"
+    },
+    {
+      "document": {
+        "locator": "日本 ASCII 报道七个获奖网站，列奖项、作品名称、作者与网址。",
+        "published": "2000-03-08",
+        "title": "ニフティ、“@nifty ホームページグランプリ”受賞作品を発表"
+      },
+      "provider": "asciijp",
+      "strategy": "serial",
+      "url": "https://ascii.jp/elem/000/000/308/308262/"
+    },
+    {
+      "document": {
+        "locator": "INTERNET Watch 读书网站专题，逐个列网址及点评。同属既有 impress 服务，合并计量。",
+        "published": "1999-08-30",
+        "title": "インターネットを「読書」に役立てよう！"
+      },
+      "provider": "impress",
+      "strategy": "serial",
+      "url": "https://internet.watch.impress.co.jp/www/article/1999/0830/book.htm"
+    },
+    {
+      "document": {
+        "locator": "RasterWeb 逐日选链及评论月合订，栏目日期与各日链接可对读。个人作者，作为发现线索待审。",
+        "published": "1999-12",
+        "title": "RasterWeb: December 1999"
+      },
+      "provider": "rasterlog",
+      "strategy": "serial",
+      "url": "https://rasterweb.net/raster/199912.html"
+    },
+    {
+      "document": {
+        "locator": "RasterWeb 逐日选链及评论月合订，栏目日期与各日链接可对读。个人作者，作为发现线索待审。",
+        "published": "2000-02",
+        "title": "RasterWeb: February 2000"
+      },
+      "provider": "rasterlog",
+      "strategy": "serial",
+      "url": "https://rasterweb.net/raster/200002.html"
+    },
+    {
+      "document": {
+        "locator": "RasterWeb 逐日选链及评论月合订，栏目日期与各日链接可对读。个人作者，作为发现线索待审。",
+        "published": "2000-09",
+        "title": "RasterWeb: September 2000"
+      },
+      "provider": "rasterlog",
+      "strategy": "serial",
+      "url": "https://rasterweb.net/raster/200009.html"
+    },
+    {
+      "document": {
+        "locator": "RasterWeb 逐日选链及评论月合订，栏目日期与各日链接可对读。个人作者，作为发现线索待审。",
+        "published": "2000-10",
+        "title": "RasterWeb: October 2000"
+      },
+      "provider": "rasterlog",
+      "strategy": "serial",
+      "url": "https://rasterweb.net/raster/200010.html"
+    },
+    {
+      "document": {
+        "locator": "RasterWeb 逐日选链及评论月合订，栏目日期与各日链接可对读。个人作者，作为发现线索待审。",
+        "published": "2001-01",
+        "title": "RasterWeb: January 2001"
+      },
+      "provider": "rasterlog",
+      "strategy": "serial",
+      "url": "https://rasterweb.net/raster/200101.html"
+    },
+    {
+      "document": {
+        "locator": "新浪科技刊载 CNNIC 1998-07、1999-01、1999-07、2000-01 四榜，列站名、主机名、别名和票数。各行所属年份须与文章出版日分离，域名是无协议文本。",
+        "published": "2000-06-19",
+        "title": "历次CNNIC优秀网站排行榜中文站点前10名"
+      },
+      "provider": "sina",
+      "strategy": "review",
+      "url": "https://tech.sina.com.cn/internet/china/2000-06-19/28533.shtml"
+    },
+    {
+      "document": {
+        "locator": "iThome 刊载苏芸文章，PC home 评选 100 个中文网站。旧站链接用弯引号，须核验原始 href 值，避免当成发行站相对链接。",
+        "published": "1997-09-05",
+        "title": "我的一票選好站"
+      },
+      "provider": "ithometw",
+      "strategy": "review",
+      "url": "https://www.ithome.com.tw/news/8198"
+    },
+    {
+      "document": {
+        "locator": "德语 TINA 与 Antares Real-Estate 编辑页按编号列至 1301 条，含服务地址、站点评论和部分评测日。页首写 10.1.2001，末行有 12.7.2001，故仅记年份，须逐条核验。",
+        "published": "2001",
+        "title": "TINA's Liste für kostenlose Emailadressen und Homepages"
+      },
+      "provider": "ariplex",
+      "strategy": "review",
+      "url": "https://www.ariplex.com/tina/twebspac.htm"
+    },
+    {
+      "document": {
+        "locator": "Internet News 刊 Scott Clark 报道 Project Cool 年度最佳网站，列部分站点域名与奖项，注意奖年 1999 与报道年 2000 分开。",
+        "published": "2000-01-04",
+        "title": "Project Cool Announces Top Sites for 1999"
+      },
+      "provider": "intnews",
+      "strategy": "review",
+      "url": "https://www.internetnews.com/developer/project-cool-announces-top-sites-for-1999/"
+    },
+    {
+      "document": {
+        "locator": "Christianity Today 年度选站及提名，多处给出外部 URL。正文混入后期网页内容，只审核明确列在年度选站小标题下的链接。",
+        "published": "2000-01-01",
+        "title": "The Best Internet Sites of 1999"
+      },
+      "provider": "ctoday",
+      "strategy": "review",
+      "url": "https://www.christianitytoday.com/2000/01/best-internet-sites-of-1999/"
+    },
+    {
+      "document": {
+        "locator": "The Journal Record 年终网站十佳，原文列出网址和评价。",
+        "published": "1998-12-21",
+        "title": "Top 10 list shows 1998 a good year for Web sites"
+      },
+      "provider": "jrweb",
+      "strategy": "review",
+      "url": "https://journalrecord.com/1998/12/21/top-10-list-shows-1998-a-good-year-for-web-sites/"
+    },
+    {
+      "document": {
+        "locator": "ClickZ 列 Media Metrix 家庭与工作场景双榜，采用域名文本。榜期 1998 年 12 月。",
+        "published": "1999-01-20",
+        "title": "Top 25 Web Sites of December 1998"
+      },
+      "provider": "clickz",
+      "strategy": "review",
+      "url": "https://clickz.com/top-25-web-sites-of-december-1998/64254/"
+    },
+    {
+      "document": {
+        "locator": "ClickZ 列 Media Metrix 排名、域名及访问人数。榜期 1999 年 12 月。",
+        "published": "2000-01-14",
+        "title": "Top 50 Sites of December 1999"
+      },
+      "provider": "clickz",
+      "strategy": "review",
+      "url": "https://clickz.com/top-50-sites-of-december-1999/65812/"
+    },
+    {
+      "document": {
+        "locator": "荷兰 Emerce 报道逐项刊登若干企业、媒体、娱乐站点的原始链接与编辑点评，标明专栏编者及日期。",
+        "published": "1999-09-17",
+        "title": "reviews & ratings"
+      },
+      "provider": "emerce",
+      "strategy": "review",
+      "url": "https://www.emerce.nl/nieuws/reviews-ratings-5"
+    },
+    {
+      "document": {
+        "locator": "新浪科技转载 CNNIC 2000 年 7 月调查报告，正文包含按类别分组的网址、票数和调查方法。按网页标注的 8 月 22 日记载，7 月 27 日为报告发布日。",
+        "published": "2000-08-22",
+        "title": "CNNIC公布最新《中国互联网络网站影响力调查报告》"
+      },
+      "provider": "sina",
+      "strategy": "review",
+      "url": "https://tech.sina.com.cn/internet/china/2000-07-27/31889.shtml"
+    },
+    {
+      "document": {
+        "locator": "Independent Living Institute 保留 Barbara T. Mates 2000 年网络无障碍资源指南，附各机构和产品网址，版本标注清楚。2017 年页首提示及其链接不属于原书。",
+        "published": "2000",
+        "title": "Adaptive Technology for the Internet: Making Electronic Resources Accessible to All - The Online Version"
+      },
+      "provider": "iliguide",
+      "strategy": "review",
+      "url": "https://www.independentliving.org/docs6/mates2000.html"
+    },
+    {
+      "document": {
+        "locator": "Information World en Español 第 6 卷第 9 期，Lluís Codina 编选新闻与文献网站。三列名称、简介、网址，页末同时注明出处和页码；编辑截止为 3 月，出版为 9 月。",
+        "published": "1997-09",
+        "title": "Directorio selectivo de sedes web para profesionales de la información"
+      },
+      "provider": "sciem",
+      "strategy": "review",
+      "url": "https://www.scimagoepi.com/directorio-selectivo-de-sedes-web-para-profesionales-de-la-informacion/"
+    },
+    {
+      "document": {
+        "locator": "法国《世界报》每周七站栏目，题名、栏目原始发布日期、逐站短评齐全，网址有旧排版空格，须核验原始文本。",
+        "published": "1996-04-14",
+        "title": "LES 7 SITES DE LA SEMAINE"
+      },
+      "provider": "lemonde",
+      "strategy": "review",
+      "url": "https://www.lemonde.fr/archives/article/1996/04/14/les-7-sites-de-la-semaine_3732987_1819218.html"
+    },
+    {
+      "document": {
+        "locator": "SFGate 刊登 C/NET Online 旅行网站专栏，短评及原始域名与日期可见。",
+        "published": "1996-03-19",
+        "title": "HIT PICKS / Surf the Web To Plan that Next Vacation"
+      },
+      "provider": "sfgate",
+      "strategy": "review",
+      "url": "https://www.sfgate.com/business/article/HIT-PICKS-Surf-the-Web-To-Plan-that-Next-2989415.php"
+    },
+    {
+      "document": {
+        "locator": "Information World en Español 第 6 卷第 5 期，搜索服务评测列出各工具网址，页末附期、页码。",
+        "published": "1997-05",
+        "title": "Cómo funcionan los servicios de búsqueda en Internet (Parte I)"
+      },
+      "provider": "sciem",
+      "strategy": "review",
+      "url": "https://www.scimagoepi.com/como-funcionan-los-servicios-de-busqueda-en-internet-parte-i/"
+    },
+    {
+      "document": {
+        "locator": "Information World en Español 第 48 期网络档案馆专题，页末标注期号和页码。",
+        "published": "1996-10",
+        "title": "Archivos en Internet"
+      },
+      "provider": "sciem",
+      "strategy": "review",
+      "url": "https://www.scimagoepi.com/archivos-en-internet/"
+    },
+    {
+      "document": {
+        "locator": "Information Today 第 17 卷第 1 期，Péter Jacsó 网络服务年度评测及站点网址。出版与评奖年份不同。",
+        "published": "2000-01",
+        "title": "Jacsó’s Cheers and Jeers for 1999"
+      },
+      "provider": "infotoday",
+      "strategy": "review",
+      "url": "https://www.infotoday.com/IT/jan00/jacso.htm"
+    },
+    {
+      "document": {
+        "locator": "信息检索期刊 ONLINE 2000 年 5 月刊，David King 专业搜索引擎评测，逐站网址及服务说明。同属 Information Today。",
+        "published": "2000-05",
+        "title": "Specialized Search Engines: Alternatives to the Big Guys"
+      },
+      "provider": "infotoday",
+      "strategy": "review",
+      "url": "https://www.infotoday.com/ONLINE/OL2000/king5.html"
+    },
+    {
+      "document": {
+        "locator": "《华盛顿邮报》介绍网站评测电子刊和新站目录，文末集中列多项域名。原排版混入空格，对受影响的主机名须另核对。",
+        "published": "1998-10-19",
+        "title": "Riding the Waves to the Newest Sites on the Web"
+      },
+      "provider": "washpost",
+      "strategy": "review",
+      "url": "https://www.washingtonpost.com/archive/business/1998/10/19/riding-the-waves-to-the-newest-sites-on-the-web/5ed2d7ce-ae45-4f54-887b-37f7bc3663c7/"
+    },
+    {
+      "document": {
+        "locator": "保留 Computer Currents Links of the Week 的 HTML 副本，注明原网址、出版单位与 1996-11-18 复制日，此日期仅代表存档，原版出版日待核实。",
+        "published": "1996-11-18",
+        "title": "Links Of The Week: 11/18/96 Copy HTML"
+      },
+      "provider": "padrak",
+      "strategy": "review",
+      "url": "https://padrak.com/ine/LINKWEEK_111896.html"
+    },
+    {
+      "document": {
+        "locator": "Youngstown State University 的 Teaching, Learning and Technology Roundtable 创刊号，按月点评书签工具及教育资源。",
+        "published": "2000-07",
+        "title": "TLTR Newsletter, July 2000, Issue 1"
+      },
+      "provider": "ysutltr",
+      "strategy": "review",
+      "url": "https://sasanders.people.ysu.edu/tltr/PriorIssues/7_2000/index.htm"
+    },
+    {
+      "document": {
+        "locator": "同一高校 TLTR 电子刊第二期，场景化推荐网络教学工具和学习资源，附原始链接。",
+        "published": "2000-11",
+        "title": "Y Tech, November 2000, Issue 2"
+      },
+      "provider": "ysutltr",
+      "strategy": "review",
+      "url": "https://sasanders.people.ysu.edu/tltr/PriorIssues/11_2000/index.html"
+    }
+  ]
+}

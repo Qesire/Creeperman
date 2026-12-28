@@ -35,7 +35,7 @@ class Metered(Acquisition):
                 self.hop["status"] = self.cost.get("last_status")
                 self.hops.append(self.hop)
 
-    def _feedback(self, url, status, headers):
+    def _feedback(self, url, status, headers, *, robots=False):
         now = self.clock()
         hop = self.hop
         hop["headers_ms"] = max(0, round((now-self.previous)*1000))
@@ -54,7 +54,7 @@ class Metered(Acquisition):
                 if math.isfinite(reset):
                     hop["reset_s"] = max(0, reset)
         try:
-            super()._feedback(url, status, headers)
+            super()._feedback(url, status, headers, robots=robots)
         except Stop:
             if (hop["endpoint"] == "cdx" and status == 503 and "retry_after_s" not in hop
                     and not hop.get("exhausted") and self.pace and self.pace.windowed):

@@ -407,6 +407,8 @@ class Worker:
             # consider small measured jobs even below the default uncompressed window.
             floor = 1 if self.release else self.limits.uncompressed
             pressure = memory is not None and memory < self.memory_reserve + floor
+            if self.http_memory:
+                self.http_memory.before_claim(replay=phase is not None)
             if phase is None:
                 body = self.box.prepare_claim(self.limits, paused or pressure, capabilities=self.capabilities,
                                               memory=memory, memory_reserve=self.memory_reserve,

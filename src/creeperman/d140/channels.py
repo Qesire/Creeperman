@@ -181,8 +181,11 @@ def _open_slot(node, stack, primary, slot):
     cfg = node.values
     worker = Worker(box, node.client(cfg["control"]), inputs=primary.inputs, limits=primary.limits, opener=primary.opener,
                     memory_reserve=primary.memory_reserve, agent=primary.agent, capabilities=primary.capabilities,
-                    release=primary.release, push=True, reuse_http=bool(primary.http_memory),
+                    release=primary.release, push=True,
                     ocr_labels=node.path(cfg["ocr_labels"]) if cfg.get("ocr_labels") else None)
+    if primary.http_memory:
+        from .http_memory import Memory
+        worker.http_memory = Memory(shared=primary.http_memory)
     worker.baseline = primary.baseline
     stack.callback(worker.close)
     return worker

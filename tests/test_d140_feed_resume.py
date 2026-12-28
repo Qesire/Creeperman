@@ -104,7 +104,13 @@ def test_duplicate_skip_and_later_failure_leave_exact_staged_inventory(tmp_path,
     owner.tick(pool)
     assert len(calls) == 2 and "education" in owner.problems
     assert owner._staged["calendar"] == len(owner.pending["education"]) == 2
-    assert pool.calls == [("education", True), ("lsm", True), ("eduearly", True)]
+    assert owner._unusable["calendar"] == 2
+    assert owner._page_room("education", 1, [])
+    owner._staged = None
+    assert owner._page_room("education", 1, [])
+    # Both next calendars can now search while the failed tail is retained.
+    assert pool.calls == [("education", True), ("lsm", True), ("eduearly", True),
+                          ("edu00", True), ("edu01", True)]
 
 
 def test_duplicate_only_calendars_cannot_delay_other_providers_first_publication(tmp_path, monkeypatch):

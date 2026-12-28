@@ -1,0 +1,1812 @@
+{
+  "schema": "d140.directory-registry.v1",
+  "services": {
+    "aib": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.aib.it"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "ariplex": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.ariplex.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "artsjournal": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.artsjournal.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "asciijp": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "ascii.jp"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "benton": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.benton.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "bostondiary": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "boston.conman.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "botanical": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.ou.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "bump": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "bump.net"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "canadagov": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "publications.gc.ca"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "clickz": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "clickz.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "cmc": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "johndecember.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "columbia": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.columbia.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "conserline": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.loc.gov"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "crui": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www2.crui.it"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "ctoday": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.christianitytoday.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "cwmag": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.cw.com.tw"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "einfo": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "e-info.org.tw"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "emerce": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.emerce.nl"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "emls": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "extra.shu.ac.uk"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "enssib": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "bbf.enssib.fr"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "epinet": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.epi.asso.fr"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "evolt": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "evolt.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "faisallog": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.faisal.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "familynews": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.netfamilynews.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "faqpages": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.faqs.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "fark": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.fark.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "fosnewsletter": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "legacy.earlham.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "fsureview": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "micro.magnet.fsu.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "goldsheet": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "goldsheetlinks.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "guardian": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.theguardian.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "gwdg": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "webdoc.sub.gwdg.de"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "hanover": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "history.hanover.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "historyuk": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "archives.history.ac.uk"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "hwg": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.hwg.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "iliguide": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.independentliving.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "imeros": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.fhw.gr"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "impress": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "pc.watch.impress.co.jp",
+          "internet.watch.impress.co.jp"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "infotoday": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.infotoday.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "intnews": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.internetnews.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "irt": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.irt.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "iteslj": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "iteslj.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "ithometw": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.ithome.com.tw"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "jrweb": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "journalrecord.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "komazawa": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.komazawa-u.ac.jp"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "kottke": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "kottke.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "latnep": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "latindex.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "lemonde": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.lemonde.fr"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "libjuice": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "libr.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "linuxfocus": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "new.linuxfocus.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "llrxlaw": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.llrx.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "longwood": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.longwood.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "lookaround": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.lookaround123.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "lowendmac": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "lowendmac.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "lvcron": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "blogs.lavanguardia.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "mindjack": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.mindjack.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "modemjunk": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.lgrossman.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "mundi": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "mappa.mundi.net"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "ncku": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "sprite.phys.ncku.edu.tw"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "ncutw": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "shann.math.ncu.edu.tw"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "netcontrol": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "netcontrol.net"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "noccc": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.noccc.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "norchess": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.enpassant.dk"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "nrao": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.nrao.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "nrcretro": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "retro.nrc.nl"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "nsschools": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "nshdpi.ca"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "ombfair": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "clintonwhitehouse5.archives.gov"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "osakagu": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.osaka-gu.ac.jp"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "padrak": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "padrak.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "pcalert": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.techsupportalert.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "plotkin": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "plotkin.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "psacot": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.schindler.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "rasterlog": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "rasterweb.net"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "rbatfttr": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.rba.co.uk"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "risks": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "catless.ncl.ac.uk"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "schneier": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.schneier.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "sciem": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.scimagoepi.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "scoug": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.scoug.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "segamania": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "segamania.net"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "seltzer": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.seltzerbooks.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "sfgate": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.sfgate.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "sina": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "tech.sina.com.cn"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "sourcesca": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "sources.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "sportsci": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.sportsci.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "surftipp": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.schnitzler-aachen.de"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "trinitybook": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "faculty.trinity.edu",
+          "cs.trinity.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "txori": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.txoriherri.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "uchicago": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www2.lib.uchicago.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "ucsc": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www1.ucsc.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "umich": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "websites.umich.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "uplink": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "thescoop.org"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "usableweb": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "usableweb.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "uwbulletin": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "bulletin.uwaterloo.ca"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "washpost": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.washingtonpost.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "whistle": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.bmartin.cc"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "ysutltr": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "sasanders.people.ysu.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    }
+  }
+}

@@ -54,6 +54,23 @@ def refuse(tx):
     return stopped.value.reason
 
 
+@pytest.mark.parametrize("headers, delay", [
+    ({}, 30), ({"Retry-After": "0"}, 30), ({"Retry-After": "2"}, 2),
+    ({"Retry-After": "2", "RateLimit-Remaining": "0", "RateLimit-Reset": "90"}, 90),
+])
+def test_accepted_but_unavailable_rules_pause_only_the_affected_provider(mono, headers, delay):
+    source = lane(responses((202, headers, b"")))
+    assert refuse(source) == "service_backoff_202"
+    assert source.cost["requests"] == 1 and source.cost["retry_after_s"] == delay
+    peer = lane(responses())
+    with pytest.raises(Stop, match="^peer_backoff_"):
+        peer.authorize(peer.url)
+    assert peer.cost["requests"] == 0
+    assert get(lane(responses((200, {}, b"x")), provider="other")) == 200
+    mono[0] += source.cost["retry_after_s"]
+    assert get(lane(responses((200, {}, b"x")))) == 200
+
+
 @pytest.mark.parametrize("status,headers,delay", [
     (429, {"Retry-After": "300"}, 300), (503, {}, 30), (403, {}, 3600),
     (429, {"RateLimit-Remaining": "0", "RateLimit-Reset": "120", "Retry-After": "40"}, 120),
@@ -386,3 +403,12 @@ def test_simultaneous_index_and_download_share_one_window_cut(tmp_path, mono, fi
         assert p["requests"] == 4
         assert p["next_epoch"] == hub.clock() + (60 if last_status == 503 else 11)
         assert not db.execute("SELECT 1 FROM origin_grants").fetchone()
+
+
+def test_redirected_pending_robots_zero_retry_does_not_spin(mono):
+    source = lane(responses((301, {"Location": "/foo/robots.txt"}, b""),
+                            (202, {"Retry-After": "0"}, b"")))
+    assert refuse(source) == "service_backoff_202"
+    assert source.cost["requests"] == 2 and source.cost["retry_after_s"] == 30
+    with pytest.raises(Stop, match="^source_http_202$"):
+        get(lane(responses((202, {}, b"")), provider="other"))

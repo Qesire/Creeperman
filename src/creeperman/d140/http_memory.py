@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import OrderedDict
+from threading import Lock
 from urllib.parse import urljoin, urlsplit
+from weakref import WeakSet
 
 from .. import robots_http
 from .common import MIB, decode, digest, fingerprint, identifier, integer, require, seconds
@@ -23,28 +25,105 @@ def _freshness(transfer, headers, charged, start=None):
     return observed, observed + (expires - charged)
 
 
+class _Rules:
+    """Same-node slots share paid rules. Nothing is published before ACK."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.entries = OrderedDict()
+        self.owners = WeakSet()
+        self.version = 0
+        self.published = {}
+        self.observed = OrderedDict()
+        self.retired = -1
+
+    def publish(self, key, saved, *, revoked_at=None):
+        with self.lock:
+            # A slow ACK must not resurrect old permission after expiry,
+            # eviction or merging two byte-identical newer responses.
+            at = saved[1]["at"] if saved else revoked_at
+            latest = self.observed.get(key, self.retired)
+            if saved and at <= latest:
+                current = self.entries.get(key)
+                if (current and at == latest and
+                        any(current[1].get(k) != saved[1].get(k) for k in ("sha256", "status", "until"))):
+                    # A tied clock cannot disambiguate conflicting updates.
+                    del self.entries[key]
+                    self.published.pop(key, None)
+                return
+            self.observed[key] = max(at, latest)
+            self.observed.move_to_end(key)
+            while len(self.observed) > 8 * len(self.owners):
+                old, last = self.observed.popitem(last=False)
+                self.retired = max(last, self.retired)
+                self.entries.pop(old, None)
+                self.published.pop(old, None)
+            prior = self.entries.get(key)
+            if not saved:
+                if prior and prior[1]["at"] <= at:
+                    del self.entries[key]
+                    self.published.pop(key, None)
+                return
+            if (prior and "sha256" in prior[1] and prior[1]["sha256"] == saved[1].get("sha256")
+                    and prior[1]["status"] == saved[1]["status"]
+                    and saved[1]["at"] < prior[1]["until"] <= saved[1]["until"]):
+                # A parallel cold miss got identical rules. Keep the earlier
+                # paid receipt and its original expiry, so claims already
+                # issued after it can still use their acknowledged version.
+                return
+            self.version += 1
+            self.published[key] = self.version
+            self.entries[key] = saved
+            self.entries.move_to_end(key)
+            # The pool consumes at most the previous per-slot allowance.
+            while len(self.entries) > 8 * len(self.owners):
+                old, _ = self.entries.popitem(last=False)
+                self.published.pop(old, None)
+
+
 class Memory:
     """Reuse fresh robots resources, never a past permission decision."""
 
-    def __init__(self):
-        self.rules = OrderedDict()
+    def __init__(self, *, shared=None):
+        self._store = shared._store if shared else _Rules()
+        with self._store.lock:
+            self._store.owners.add(self)
+        self.rules = self._store.entries
+        # Sequential publisher and annual clients use their own snapshots.
+        # Workers always take a boundary before each claim.
+        self._cutoff = 0 if shared else None
         self.redirects = OrderedDict()
         self.metadata = OrderedDict()
         self.pending = {}
+
+    def before_claim(self, *, replay):
+        # Hub validation requires the paid report to predate this lease.
+        # Even a valid ACK arriving during a grouped long poll is too late.
+        # A recovered request may have been issued before this process ran.
+        with self._store.lock:
+            self._cutoff = 0 if replay else self._store.version
 
     def rule(self, transfer, url):
         if url != urljoin(transfer.url, "/robots.txt"):
             return
         key = (url, transfer.agent)
-        saved = self.rules.pop(key, None)
-        if saved:
+        now = transfer.clock()
+        with self._store.lock:
+            saved = self.rules.get(key)
+            if not saved or (self._cutoff is not None
+                             and self._store.published.get(key, 0) > self._cutoff):
+                return
             attempt, spec, parsed, headers = saved
-            now = transfer.clock()
             if spec["at"] <= now < spec["until"]:
-                self.rules[key] = saved
+                self.rules.move_to_end(key)
+                if key in self._store.observed:
+                    self._store.observed.move_to_end(key)
                 transfer.cost["rules_from"] = attempt
                 transfer.rules_expiry = spec["until"]
                 return parsed, headers
+            if now >= spec["until"]:
+                del self.rules[key]
+                self._store.published.pop(key, None)
 
     def rules_url(self, transfer, origin):
         key = origin, transfer.agent
@@ -77,8 +156,21 @@ class Memory:
             self.pending["redirect"] = ((origin, transfer.agent), transfer.grant["attempt_id"], at, until, target)
 
     def remember(self, transfer, url, parsed, headers, status, body, start, *, chain=()):
+        if url != urljoin(transfer.url, "/robots.txt"):
+            return
+        self._remember(transfer, url, parsed, headers, status, body, start, chain)
+        if "rules_saved" not in transfer.cost:
+            # A later no-store or variant-specific reply cancels an older
+            # permission. Retain only its observation time, never its body.
+            key = (url, transfer.agent)
+            if self._cutoff is None:
+                self.rules.pop(key, None)
+            else:
+                self._store.publish(key, None, revoked_at=min(transfer.clock(), transfer.observation_clock()))
+
+    def _remember(self, transfer, url, parsed, headers, status, body, start, chain):
         now = transfer.clock()
-        if (url != urljoin(transfer.url, "/robots.txt") or status not in (200, 404, 410)
+        if (status not in (200, 404, 410)
                 or not start <= now < transfer.grant["expires_at"] or "set-cookie" in headers or len(body) > MAX_METADATA
                 or not robots_http.same_variant({"headers": headers, "user_agent": transfer.agent}, transfer.agent)):
             return
@@ -140,9 +232,12 @@ class Memory:
         if "rules" in pending:
             key, spec, parsed, headers = pending["rules"]
             if spec == report["cost"].get("rules_saved"):
-                self.rules[key] = attempt, spec, parsed, headers
-                while len(self.rules) > 8:
-                    self.rules.popitem(last=False)
+                if self._cutoff is None:
+                    self.rules[key] = attempt, spec, parsed, headers
+                    while len(self.rules) > 8:
+                        self.rules.popitem(last=False)
+                else:
+                    self._store.publish(key, (attempt, spec, parsed, headers))
         if (report["outcome"] == "retry" and report["reason"] == "source_http_500"
                 and "metadata" in pending and report["cost"].get("last_status") == 500):
             key, spec, raw = pending["metadata"]

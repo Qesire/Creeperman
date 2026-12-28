@@ -184,15 +184,20 @@ def _fundable(hub, db, now, name, indexes, *, reading=False):
     lookup_size = hub.discovery["providers"][name]["bytes_max"]
     best = 0
     for index in indexes:
-        later = remaining_hops(index) - 1
+        hops = remaining_hops(index)
+        later = max(0, hops - 1)
         requests = request_reservation(hub, name, 2) * later
         volume = lookup_size * later
-        if not reading:
+        if hops and not reading:
             requests += request_reservation(hub, name, index_requests(index.key))
             volume += lookup_size
         per_original = request_reservation(hub, name, original_requests(_family(index.key)))
         best = max(best, min((count - requests) // per_original,
                              (size - volume) // (4*MIB)))
+    # A direct link cannot generate multiple originals, even on a service
+    # with no explicit spending ceiling.
+    if all(i.key.startswith("document-") for i in indexes):
+        return min(len(indexes), best)
     return best
 
 
