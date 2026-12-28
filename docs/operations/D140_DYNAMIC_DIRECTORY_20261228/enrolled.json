@@ -1,0 +1,62 @@
+{
+  "schema": "d140.directory-registry.v1",
+  "services": {
+    "biglist": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 2
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.biglist.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "botanical": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.ou.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "yale": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 2
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "mailman.yale.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "d140.directory-catalogs.v1",
+  "sources": [
+    {
+      "provider": "archiveteam",
+      "url": "https://wiki.archiveteam.org/index.php/Entomology"
+    },
+    {
+      "provider": "rt",
+      "url": "https://lists.bestpractical.com/pipermail/rt-users/"
+    },
+    {
+      "provider": "mulberry",
+      "url": "https://www.mulberrytech.com/xsl/xsl-list/"
+    },
+    {
+      "provider": "botanical",
+      "url": "https://www.ou.edu/cas/botany-micro/bot-linx/"
+    }
+  ]
+}
