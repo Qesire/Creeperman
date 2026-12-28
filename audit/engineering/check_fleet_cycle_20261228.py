@@ -604,50 +604,129 @@ def cut(start, end, run, tasks, attempts, events, calls):
                 flagged_claims=Counter(c["wait_reason"] or "unknown" for c in claims if not c["granted"]))
 
 
-def replenishment(events, run, tasks, attempts, start, stop):
-    """Compare activation observations with first supply before the cutoff.
+def replenishment(events, run, tasks, attempts, start, stop, *, legacy=False):
+    """Follow tasks admitted strictly after each service's first observed activation.
 
-    The logger runs at the end of a feed tick. Some events within that
-    tick can predate the observation and have a negative offset.
+    Feed ticks are logged after admission. Enqueues since the preceding
+    forecast through the activation timestamp have ambiguous ordering.
+    Keep them separate, even if the worker reports after activation.
+    A retry of a qualifying task can deliver it but cannot add another task.
+    Legacy mode reproduces the published whole-run series for sealed audits.
     """
-    first = defaultdict(dict)
+    from bisect import bisect_left
 
-    def observe(site, phase, t):
-        if start <= t < stop:
-            first[site][phase] = min(t, first[site].get(phase, math.inf))
+    first_activation = {}
+    for e in sorted(events["activated"], key=lambda row: row["t"]):
+        if e["t"] < stop:
+            for site in e["activated"]:
+                first_activation.setdefault(site, e)
+    forecasts = events["forecast"]
+    if not legacy:
+        first_activation = {p: e for p, e in first_activation.items() if e["t"] >= start}
+        forecasts = [f for f in forecasts if start <= f["t"] < stop]
+    # Use the previous *recorded* tick, never a guessed polling interval.
+    # Include warm-up ticks to distinguish pre-window backlog from an
+    # admission straddling the window boundary.
+    ticks = sorted({f["t"] for f in events["forecast"]})
+    opening = min((e["t"] for e in events.get("start_run", ())), default=start)
+    previous = {}
+    for site, e in first_activation.items():
+        i = bisect_left(ticks, e["t"])
+        previous[site] = ticks[i-1] if i else -math.inf
+
+    first = defaultdict(dict)
+    counts = defaultdict(Counter)
+    historical = defaultdict(Counter)
+    ambiguous = defaultdict(Counter)
+    uncertain_first = defaultdict(dict)
+
+    def observe(site, phase, t, key=None):
+        if site not in first_activation or not start <= t < stop:
+            return
+        activation = first_activation[site]["t"]
+        if not legacy:
+            if key is None:
+                if t <= activation:
+                    return
+            else:
+                q = tasks[key]
+                require(q["provider"] == site, "activation provider disagrees with task")
+                if q["enqueued"] < opening or q["enqueued"] <= previous[site] or "prior_attempts" in q:
+                    historical[site][phase] += 1
+                    return
+                if q["enqueued"] <= activation:
+                    ambiguous[site][phase] += 1
+                    uncertain = uncertain_first[site]
+                    uncertain[phase] = min(t, uncertain.get(phase, math.inf))
+                    return
+                counts[site][phase] += 1
+        first[site][phase] = min(t, first[site].get(phase, math.inf))
 
     for g in run["grants"]:
         observe(g["provider"], "index_grant_s", g["issued"])
-    for q in tasks.values():
-        observe(q["provider"], "enqueue_s", q["enqueued"])
+    for key, q in tasks.items():
+        observe(q["provider"], "enqueue_s", q["enqueued"], key)
+    # validate() sorts by issue time. Include the first in-window retry
+    # of inherited work in exclusions even if its initial grant predates it.
+    issued = set()
     for a in attempts:
-        observe(a["site"], "grant_s", a["issued"])
-        if a["outcome"] == "complete":
-            observe(a["site"], "completed_s", a["reported"])
+        key = a["task_id"]
+        if start <= a["issued"] < stop and key not in issued:
+            issued.add(key)
+            observe(a["site"], "grant_s", a["issued"], key)
+        if a["outcome"] == "complete" and (legacy or not a.get("late")):
+            observe(a["site"], "completed_s", a["reported"], key)
+
+    def volumes(values):
+        return dict(enqueued=values["enqueue_s"], granted=values["grant_s"], completed=values["completed_s"])
+
+    def timing(site, phase, deadline):
+        if deadline is None:
+            return "no_runway", None
+        if first[site].get(phase, math.inf) <= deadline:
+            return "within_runway", True
+        # The observation window is half-open. A report exactly at stop
+        # cannot be used even if the sealed pack contains the later drain.
+        if deadline >= stop:
+            return "right_censored", None
+        if uncertain_first[site].get(phase, math.inf) <= deadline:
+            return "same_tick_unproven", None
+        return "missed", False
+
     activated = {}
-    for e in events["activated"]:
-        if e["t"] >= stop:
-            continue
-        for site in e["activated"]:
-            if site in activated:
-                continue
-            offsets = {key: t-e["t"] for key, t in first[site].items()}
-            runway = e.get("runway_s")
-            activated[site] = dict(at_s=e["t"]-start, offsets=offsets, runway_s=runway,
-                                   demand=e.get("demand"), covered=e.get("covered"),
-                                   grant_inside_runway=(offsets["grant_s"] <= runway
-                                                        if runway is not None and "grant_s" in offsets else None))
+    for site, e in first_activation.items():
+        offsets = {key: t-e["t"] for key, t in first[site].items()}
+        runway = e.get("runway_s")
+        row = dict(at_s=e["t"]-start, offsets=offsets, runway_s=runway,
+                   demand=e.get("demand"), covered=e.get("covered"))
+        if legacy:
+            row["grant_inside_runway"] = (offsets["grant_s"] <= runway
+                                          if runway is not None and "grant_s" in offsets else None)
+        else:
+            deadline = e["t"] + runway if runway is not None else None
+            row["grant_timing"], row["grant_inside_runway"] = timing(site, "grant_s", deadline)
+            row["completion_timing"], row["completion_inside_runway"] = timing(site, "completed_s", deadline)
+            row.update(new_tasks=volumes(counts[site]), excluded_historical=volumes(historical[site]),
+                       same_tick_unproven=volumes(ambiguous[site]))
+        activated[site] = row
     bounds = {}
     for row in events["inventory"]:
-        if row["t"] < stop and "target" in row:
+        if (legacy or start <= row["t"]) and row["t"] < stop and "target" in row:
             target = row["target"]
             limits = bounds.setdefault(row["service"], [target, target])
             limits[:] = min(target, limits[0]), max(target, limits[1])
-    return dict(activated=activated, observed_target_min_max=bounds,
-                added_roots_by_service=sum((Counter(e["by_service"]) for e in events["new_roots"]
-                                            if e["t"] < stop), Counter()),
-                forecast_samples=len(events["forecast"]),
-                forecast_demand=summary(e["demand"] for e in events["forecast"] if "demand" in e))
+    result = dict(activated=activated, observed_target_min_max=bounds,
+                  added_roots_by_service=sum((Counter(e["by_service"]) for e in events["new_roots"]
+                                              if (legacy or start <= e["t"]) and e["t"] < stop), Counter()),
+                  forecast_samples=len(forecasts),
+                  forecast_demand=summary(e["demand"] for e in forecasts if "demand" in e))
+    if not legacy:
+        result.update(grant_timing=Counter(v["grant_timing"] for v in activated.values()),
+                      completion_timing=Counter(v["completion_timing"] for v in activated.values()),
+                      new_tasks=volumes(sum(counts.values(), Counter())),
+                      excluded_historical=volumes(sum(historical.values(), Counter())),
+                      same_tick_unproven=volumes(sum(ambiguous.values(), Counter())))
+    return result
 
 
 def evaluate(run):
@@ -669,6 +748,8 @@ def evaluate(run):
         index = next((i for i, w in enumerate(windows)
                       if w["start"] == stamp(left) and w["full_clock_hour"]), None)
         target = dict(start=stamp(left), stop=stamp(right), natural_hours_index=index)
+        if index is not None:
+            target["replenishment"] = replenishment(events, run, tasks, attempts, left, right)
     post = [a for a in attempts if a["issued"] >= stop]
     whole = slice_at(start,stop)
     completed = [a for a in attempts if a["outcome"] == "complete"]
@@ -689,7 +770,7 @@ def evaluate(run):
         policy=dict(providers=len(policies), window_seconds=Counter(p.get("window_seconds", 0) for p in policies),
                     with_request_limit=sum(p.get("requests") is not None for p in policies),
                     with_byte_limit=sum(p.get("bytes") is not None for p in policies)),
-        replenishment=replenishment(events, run, tasks, attempts, start, stop),
+        replenishment=replenishment(events, run, tasks, attempts, start, stop, legacy=True),
         overall=whole, first_3600_s=slice_at(start,start+3600) if stop-start >= 3600 else None,
         natural_hours=windows, full_clock_hours=sum(w["full_clock_hour"] for w in windows),
         target_clock_hour=target,

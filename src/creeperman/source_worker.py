@@ -1602,14 +1602,48 @@ def _queued_phase(phase, running, retry, now):
     return phase
 
 
-def _parser_probe(pipe):
+def _parser_probe(pipe, *, marker=None, deadline=None):
     # Keep each child occupied until every slot has imported the parser and
     # unpickled its IPC handles. One fast child cannot satisfy two probes.
+    if marker is not None:
+        marker.unlink()
+        hold = marker.parent / "hold"
+        while hold.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("source parser bootstrap timed out")
+            time.sleep(.01)
+        return os.getpid()
     with pipe:
         pipe.send(os.getpid())
         if not pipe.poll(60) or pipe.recv() != "ready":
             raise RuntimeError("source parser bootstrap cancelled")
         return os.getpid()
+
+
+def _start_parsers_local(pool, slots, deadline):
+    """Rendezvous on a private directory when spawn cannot transfer open pipes."""
+    with tempfile.TemporaryDirectory(prefix="creeperman-parser-boot-") as root:
+        hold = Path(root) / "hold"
+        hold.touch(exist_ok=False)
+        markers = [Path(root) / str(slot) for slot in range(slots)]
+        for marker in markers:
+            marker.touch(exist_ok=False)
+        # Only the parent creates files. Cleanup releases waiting probes even
+        # if another child fails or a submission is interrupted.
+        probes = [pool.submit(_parser_probe, None, marker=marker, deadline=deadline) for marker in markers]
+        while any(marker.exists() for marker in markers):
+            for probe in probes:
+                if probe.done():
+                    probe.result()
+                    raise RuntimeError("source parser exited before bootstrap")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("source parser bootstrap timed out")
+            time.sleep(.01)
+        hold.unlink()
+        pids = {probe.result(timeout=max(0, deadline-time.monotonic())) for probe in probes}
+        if len(pids) != slots or os.getpid() in pids:
+            raise RuntimeError("source parser bootstrap missing a process")
+        return pids
 
 
 def _start_parsers(pool, slots):
@@ -1619,10 +1653,18 @@ def _start_parsers(pool, slots):
     POSIX names may disappear while existing open handles still work. A
     successful rendezvous needs no new named handles during steady state.
     """
+    deadline = time.monotonic() + 60
+    if sys.platform.startswith("linux"):
+        # Passing a Pipe to an already running pool starts CPython's AF_UNIX
+        # resource sharer. Detect a denied family before submitting any job.
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM):
+                pass
+        except PermissionError:
+            return _start_parsers_local(pool, slots, deadline)
     context = spawn_context()
     with ExitStack() as pipes:
         pending = []
-        deadline = time.monotonic() + 60
         for _ in range(slots):
             parent, child = context.Pipe()
             pipes.enter_context(parent)
