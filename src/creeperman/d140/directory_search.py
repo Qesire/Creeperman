@@ -57,12 +57,60 @@ _TERMS = {
     ),
 }
 
+# Add distinct editorial collections, languages and publication formats
+# after the broad survey. Keep the old order stable for resumed journals.
+_COLLECTIONS = {
+    "directory": (
+        'site:ac.jp "学校" "リンク集" 教育 小学校 ホームページ',
+        'site:edu "K-12" schools on the Web state school directory',
+        'site:gov "Internet resources" annotated guide federal web sites',
+        'site:edu "WWW Virtual Library" subject catalog "last modified"',
+        'site:ac.uk "subject gateway" Internet resources library catalogue',
+        'site:edu.tw 中小學 網站名錄 學術網路 學校 網址一覽',
+        'site:ac.kr 대학도서관 분야별 인터넷 정보원 관련사이트',
+        'site:edu.au "Australian schools" directory school web sites by state',
+        'site:edu.br biblioteca virtual diretório recursos da internet por assunto',
+        'site:fr enseignement "annuaire" sites établissements scolaires académie',
+        'site:it università biblioteche italiane "repertorio" risorse in rete',
+        'site:de Hochschulbibliothek Fachbibliographie Internetquellen Fachverzeichnis',
+    ),
+    "review": (
+        'site:edu "internet resources" reviews "C&RL News" Internet Reviews',
+        '"Web site reviews" journal librarians volume issue selected web sites',
+        '"pick of the week" best web sites magazine complete archive',
+        '"site du mois" critique de sites internet archives revue informatique',
+        '"ホームページ大賞" 受賞サイト 審査員 選評 一覧',
+        '"今週のおすすめ" ホームページ 厳選 サイト 評 バックナンバー',
+        '網站評選 得獎名單 優良網站 推薦理由 網路雜誌',
+        'computer magazine "best web sites" winners editors choice awards',
+        '"Website der Woche" Archiv Internet Redaktion Rezensionen',
+        '"sitios recomendados" hemeroteca revista reseñas páginas web',
+        'rivista recensioni "sito del mese" siti segnalati numeri precedenti',
+        'revista informática "sites da semana" arquivo resenhas internet',
+    ),
+    "serial": (
+        'site:edu newsletter "interesting websites" library monthly archives',
+        'site:edu "internet resources" newsletter "volume" "back issues" librarians',
+        'site:org newsletter "web sites" back issues society bulletin links archive',
+        'site:ac.jp 図書館報 インターネット情報源 おすすめホームページ バックナンバー',
+        '週刊 メールマガジン おすすめホームページ リンク集 バックナンバー 創刊号',
+        'site:edu.tw 圖書館電子報 網路資源介紹 歷期目錄 網址',
+        'site:ac.uk library electronic newsletter "web sites" issue archives',
+        'site:edu.au newsletter library "Internet resources" archive issues bulletin',
+        'boletim informativo biblioteca recursos internet edições anteriores links',
+        'bulletin documentaire "ressources internet" archives numéros bibliothèques',
+        'Rundschreiben Bibliothek Internetquellen Ausgaben bisherige Hefte Internet-Tipps',
+        'biblioteche rivista "risorse in rete" bollettino archivio fascicoli',
+    ),
+}
+
 
 def queries():
     """Generate search text only. No URL or historical record is synthesized."""
-    return {tag: [f'"{_YEARS[(i+shift) % len(_YEARS)]}" {text}' for shift in range(len(_YEARS))
-                  for i, text in enumerate(terms)]
-            for tag, terms in _TERMS.items()}
+    return {tag: [f'"{_YEARS[(i+shift) % len(_YEARS)]}" {text}'
+                  for group in (_TERMS, _COLLECTIONS) for shift in range(len(_YEARS))
+                  for i, text in enumerate(group[tag])]
+            for tag in _TERMS}
 
 
 _CANDIDATES = queries()

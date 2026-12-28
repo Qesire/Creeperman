@@ -276,3 +276,18 @@ def test_pre_review_service_ranking_uses_successes_in_addition_to_cost():
     data = {"busy": high, "poor": weak}
     names = ["poor", "cold", "busy"]
     assert directory_yield.rank(names, data, delivery=True) == ["busy", "cold", "poor"]
+
+
+def test_resumed_search_continues_into_distinct_collections_without_repeating():
+    from creeperman.d140.directory_search import choose, queries
+    rows = queries()
+    assert len({q for options in rows.values() for q in options}) == sum(map(len, rows.values()))
+    history = [dict(strategy=tag, query=q, elapsed_s=.2)
+               for tag, options in rows.items() for q in options[:72]]
+    forecast = dict(independent_needed=1, strategy={"directory": {"score": .8}})
+    next_search = choose(forecast, history)
+    assert next_search["strategy"] == "directory" and "学校" in next_search["query"]
+    assert next_search["completed"] == 216 and next_search["query"] not in {q["query"] for q in history}
+    history.extend(dict(strategy=tag, query=q, elapsed_s=.2)
+                   for tag, options in rows.items() for q in options[72:])
+    assert choose(forecast, history) == dict(state="queries_exhausted", completed=len(history))
