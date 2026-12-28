@@ -18,11 +18,19 @@ _NEWS = re.compile(r"/(?:newsletters?|backissues|bulletins?|webguide|directories
 
 class _Index(_ArchivePage):
     ambiguous = False
+    refresh = None
 
     def handle_starttag(self, tag, attrs):
         fields = dict(attrs)
-        if tag == "base" or tag == "meta" and (fields.get("http-equiv") or "").lower() == "refresh":
+        if tag == "base":
             self.ambiguous = True
+            self.refresh = ""
+        elif tag == "meta" and any(k == "http-equiv" and (v or "").strip().lower() == "refresh"
+                                   for k, v in attrs):
+            self.ambiguous = True
+            content = fields.get("content") or ""
+            self.refresh = (content if self.refresh is None and len(fields) == len(attrs)
+                            and content in self.get_starttag_text() else "")
         if (tag in ("form", "iframe", "object", "textarea", "select", "button", "math")
                 or "onclick" in fields or "inert" in fields or (fields.get("aria-hidden") or "").lower() == "true"
                 or tag == "a" and ("download" in fields or not self.literal(fields.get("href")))):
@@ -97,6 +105,23 @@ def partition(index, body, hosts, specialists, *, owners=None):
     return _scan(index, body, hosts, specialists, hosts if owners is None else owners, review=True)
 
 
+def _landing(index, page, target):
+    """A printed default document on a paid directory stub, never a redirect grant."""
+    match = re.fullmatch(r"\s*[0-9]+\s*;\s*url\s*=\s*(\S+)\s*", page.refresh or "", re.I)
+    if not match or match[1] != target or growth.public(target) != target:
+        return {}
+    end = 0
+    for link in page.find("a"):
+        nested = link.start < end
+        end = max(end, link.end)
+        if not nested and _href(page, link) == target and page.text(link) == target:
+            witness = dict(activation="directory_alias", url=target, href=target, parent=index.url,
+                           provider=index.provider, index=index.key, index_sha256=page.sha256,
+                           position=list(link.pos), signal="index", label=target)
+            return {target: (index.provider, witness)}
+    return {}
+
+
 def _scan(index, body, hosts, specialists, owners, *, review):
     routes, prospects = {}, {}
     if not isinstance(body, bytes) or b"http" not in body:
@@ -105,6 +130,10 @@ def _scan(index, body, hosts, specialists, owners, *, review):
         parent = urlsplit(index.url).hostname
         if not parent:
             return routes, prospects
+        target = index.url+"index.html"
+        landing = (review and index.key.startswith("learned-") and index.url.endswith("/")
+                   and hosts.get(parent) == owners.get(parent) == index.provider
+                   and target.encode() in body)
         parent = parent.removeprefix("www.")
 
         def eligible(host):
@@ -113,11 +142,11 @@ def _scan(index, body, hosts, specialists, owners, *, review):
 
         # Most calendars have thousands of relative links but no eligible
         # external host. Avoid constructing an HTML tree for those pages.
-        if not _possible(body, eligible, specialists):
+        if not landing and not _possible(body, eligible, specialists):
             return routes, prospects
         page = _Index(body)
         if page.ambiguous:
-            return routes, prospects
+            return _landing(index, page, target) if landing else routes, prospects
     except (UnicodeError, ValueError, AssertionError):
         return routes, prospects
     end = 0

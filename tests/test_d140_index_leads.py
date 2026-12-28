@@ -91,3 +91,26 @@ def test_large_local_calendars_and_unrelated_external_links_skip_html_parse(monk
     assert not leads(f'<a href="{SCOPE}news/">New products</a>')
     assert not leads(f'<a href="{SCOPE}project/issues/">Issue tracker</a>')
     assert not leads(f'<a href="{SCOPE}archive/">Forum</a>')
+
+
+def test_default_document_requires_matching_literal_anchor_on_the_same_paid_directory():
+    stub = SimpleNamespace(key="learned-root", url=PARENT.url, provider=PARENT.provider)
+    target = stub.url+"index.html"
+    hosts = {"weekly.example.org": "publisher", **HOSTS}
+    refresh = f'<meta http-equiv="Refresh" content="2;url={target}"/>'
+    link = f'<a href="{target}">{target}</a>'
+    peer = f'<a href="{LIST}">List Archive</a>'
+    source = (refresh+link+peer).encode()
+    routes, review = index.partition(stub, source, hosts, {})
+    assert not review and set(routes) == {target}
+    name, proof = routes[target]
+    assert name == PARENT.provider and proof["activation"] == "directory_alias"
+    assert proof["parent"] == stub.url and proof["index_sha256"] == hashlib.sha256(source).hexdigest()
+    assert not index.leads(stub, source, hosts, {})
+    assert index.partition(stub, source, HOSTS, {}, owners=hosts) == ({}, {})
+    for markup in (refresh, link, refresh*2+link, '<base href="/">'+refresh+link,
+                   refresh.replace(target, LIST)+link+peer, refresh+link.replace("<a ", "<a hidden "),
+                   refresh+link.replace("index.html", "index.html?foo=1"), refresh+link.replace(">"+target, ">open"),
+                   refresh.replace('content=', 'content="0" content=')+link,
+                   refresh+link.replace("href=", "onclick='next()' href=")):
+        assert index.partition(stub, markup.encode(), hosts, {}) == ({}, {})

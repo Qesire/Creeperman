@@ -684,7 +684,10 @@ class Feed:
             if origin not in edges:
                 edges[origin] = fresh[origin] = route
         if fresh:
+            size = len(self.indexes)
             self._add_roots(fresh, self.yields)
+            return len(self.indexes) > size
+        return False
 
     def _reachable(self, learned, seen):
         # The fixed roots (None) and current local approvals are the only
@@ -1041,7 +1044,7 @@ class Feed:
                 if reason in ("cooldown", "original_reserved") or reason.startswith("service_backoff_"):
                     self.cooldowns[index.provider] = self.next_check[key]
                 return reason, 0
-            self._index_links(index, body)
+            child_index = self._index_links(index, body)
             next_pages, neighbors = set(), []
             if key == _BOTANY_KEY:
                 links = candidates(key, body)
@@ -1078,7 +1081,10 @@ class Feed:
                     links = dated_archive.candidates(index.url, body)
             else:
                 links = candidates(key, body, next_pages=next_pages, include_collections=self.include_collections)
-            require(links or neighbors or _family(key) in _GUIDES or (next_pages and key in CATALOGS)
+            # An intermediate page may only point to an admitted catalog.
+            # Its own inventory is empty. Never synthesize an original for it.
+            require(links or neighbors or (child_index and _family(key) == "datedarchive")
+                    or _family(key) in _GUIDES or (next_pages and key in CATALOGS)
                     or key in self.journal_pages or key in w3_news.ROOTS or key in w3_news.PAGES,
                     "index contains no recognized entries")
             for follow in [*sorted(next_pages), *neighbors]:

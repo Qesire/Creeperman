@@ -277,3 +277,26 @@ def test_raise_during_get_keeps_inflight_attempt_and_task_boundaries(tmp_path):
     with database(hub.path) as db:
         assert tuple(db.execute("""SELECT t.requests_max,a.requests_max,a.requests
                                    FROM tasks t JOIN attempts a USING(task_id)""").fetchone()) == (2, 2, 2)
+
+
+def test_same_directory_stub_reveals_a_peer_without_manual_catalog_or_extra_service(tmp_path):
+    node, hub, ctrl = pair(tmp_path, BASE)
+    approve(tmp_path/"registry.json", peer=entry())
+    url = BASE+"index.html"
+    stub = (f'<meta http-equiv="refresh" content="2;url={url}"/>'
+            f'<a href="{url}">{url}</a>').encode()
+    owner = controller(ctrl, tmp_path, stub, SEED, CALENDAR, MONTH)
+    with ThreadPoolExecutor(2) as pool:
+        assert sum(owner.once(pool)["created"].values()) == 1
+        assert owner.witnesses["learned-"+fingerprint(url)]["activation"] == "directory_alias"
+        assert owner.witnesses["learned-"+fingerprint(REMOTE)]["parent"] == url
+        profile(tmp_path/"profile.json")
+        owner.once(pool)
+        assert not owner.indexes and not owner.witnesses
+        profile(tmp_path/"profile.json", BASE)
+        replay = controller(node.frontier(), tmp_path)
+        assert sum(replay.once(pool)["created"].values()) == 0
+        assert not replay.problems and "learned-"+fingerprint(REMOTE) in replay.witnesses
+    with database(hub.path) as db:
+        assert dict(db.execute("SELECT provider,requests FROM providers")) == dict(education=4, lsm=0, peer=4)
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
