@@ -6,6 +6,7 @@ any external site. Only visible links within a known publication are used.
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date
 import re
 from urllib.parse import urljoin, urlsplit
 
@@ -41,6 +42,12 @@ _PIPER = {"linguist": "LINGUIST", "freebsd": "freebsd-announce", "gnome": "gnome
           "beowulf": "Beowulf", "sambalist": "samba", "rstats": "R-help", "rnews": "R-announce",
           "grass": "grass-user", "piano": "pianotech"}
 _CALENDAR = re.compile(r"/(?:pipermail|archives?)/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})/")
+_MHONARC = re.compile(r"/lists/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})/archives/")
+_MH_MONTH = re.compile(rf"/lists/([a-z0-9.-]+\.[a-z]{{2,63}})/([A-Za-z0-9_.-]+)/archives/"
+                       rf"({_YEAR})(0[1-9]|1[0-2])/maillist\.html")
+_MH_STAMP = re.compile(r"- (?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun), )?([0-9]{1,2}) ([A-Z][a-z]{2}) "
+                       r"([0-9]{2}|[0-9]{4}) (?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9] "
+                       r"(?:[A-Z]{2,4}|[+-](?:[01][0-9]|2[0-3])[0-5][0-9](?: \([A-Z]{2,5}\))?)")
 _LISTINFO = re.compile(r"/(?:cgi-bin/)?mailman/listinfo/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})/?")
 _NET = re.compile(r"nettime-(l|fr|nl|lat|ro)-(9[6-9]|0[01])(0[1-9]|1[012])/threads\.html")
 _WEB = re.compile(r"\b(?:www|https?|web(?:sites?|pages?|casts?|logs?|zines?|cams?)?|home ?pages?|sites?|"
@@ -88,7 +95,13 @@ def _public_list(url, pattern):
 
 def calendar(url):
     """Only an observed list root can open a new publication calendar."""
-    return _public_list(url, _CALENDAR)
+    return _public_list(url, _CALENDAR) or _mhonarc_name(url)
+
+
+def _mhonarc_name(url):
+    name = _public_list(url, _MHONARC)
+    if name and not name.endswith(".") and urlsplit(url).geturl() == url:
+        return name
 
 
 def listinfo(url):
@@ -111,7 +124,9 @@ def _public_calendars(root, name, page):
 
 
 def learned(root, url, body, *, parent=None):
-    """Follow exact Pipermail date links inside a granted, independently witnessed list."""
+    """Follow only dated links inside a granted, independently witnessed list."""
+    if name := _mhonarc_name(root):
+        return _mhonarc(root, name, url, body, parent)
     page = _ArchivePage(body)
     require(not page.find("base"), "ambiguous list calendar")
     if info := listinfo(root):
@@ -136,6 +151,71 @@ def learned(root, url, body, *, parent=None):
         return [], list(dict.fromkeys(urljoin(root, href) for href in dates))
     year = _piper_year(name, path, page.title())
     return _subjects("calendar", url, page, r"[0-9]{6}\.html", year, {}), []
+
+
+def _mhonarc(root, name, url, body, parent):
+    """The short list root links a longer path containing the list's mail domain.
+
+    The domain is a path component only. Neither it nor a search-form option
+    supplies a new host or a calendar link.
+    """
+    from .index_leads import _Index
+    from .web_columns import _href
+
+    page = _Index(body)
+    require(not page.ambiguous, "ambiguous list calendar")
+    host = urlsplit(root).netloc
+    if root == url:
+        title = page.title()
+        label = re.fullmatch(re.escape(name) + r" /at/ ([a-z0-9.-]+\.[a-z]{2,63}) Mailing List Interface", title)
+        require(label and [page.text(h) for h in page.find("h1")] == [title], "wrong mailing list")
+        dates = {}
+        for row in page.rows():
+            cells = page.find("td", row)
+            if len(cells) < 2 or len(links := page.find("a", cells[1])) != 1:
+                continue
+            href = _href(page, links[0])
+            m = _MH_MONTH.fullmatch(href)
+            if (m and m[1] == label[1] and m[2] == name and page.text(links[0]) == "[Date]"
+                    and page.text(cells[0]) == f"{_MONTHS[int(m[4])-1]}, {m[3]}:"):
+                dates[urljoin(root, href)] = None
+        return [], list(dates)
+    site = urlsplit(url)
+    m = _MH_MONTH.fullmatch(site.path)
+    require(parent == root and m and m[2] == name and url == "https://" + host + site.path
+            and page.title() == f"{name} /at/ {m[1]} : Date Index", "wrong mailing list month")
+    years = _mhonarc_years(page, int(m[3]), int(m[4]))
+    return _subjects("calendar", url, page, r"msg[0-9]{5}\.html", None, years), []
+
+
+def _mhonarc_years(page, year, month):
+    # Each unclosed LI starts a new line. Bind the date after the author
+    # to exactly one numbered message on that line, never to its neighbors.
+    lines = defaultdict(list)
+    for tag in page.tags:
+        if tag.tag in ("li", "a", "em"):
+            lines[tag.line].append(tag)
+    years = {}
+    for tags in lines.values():
+        if [t.tag for t in tags] != ["li", "a", "em"]:
+            continue
+        row, link, author = tags
+        href = link.attrs.get("href") or ""
+        msg = re.fullmatch(r"msg([0-9]{5})\.html", href)
+        if (not msg or link.attrs.get("name") != msg[1] or link.end > author.start
+                or re.match(r"(?:re|fw|fwd)(?:\[[0-9]+\])?:", page.text(link), re.I)):
+            continue
+        end = row.text_start + len(page.lines[row.line])
+        stamp = _MH_STAMP.fullmatch(" ".join("".join(page.parts[author.text_end:end]).split()))
+        if not stamp or stamp[3] != _MONTHS[month-1][:3] or stamp[4] not in (str(year), str(year)[2:]):
+            continue
+        try:
+            published = date(year, month, int(stamp[2]))
+        except ValueError:
+            continue
+        if not stamp[1] or stamp[1] == ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[published.weekday()]:
+            years[link.start] = year
+    return years
 
 
 def _piper_year(name, path, title):

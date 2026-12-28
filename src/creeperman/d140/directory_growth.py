@@ -295,12 +295,41 @@ def _specialists():
             and k not in directory_feed.historical.CONTINUATIONS} | {linuxfr_archive.ROOT}
 
 
-def prospects(data, config):
+def _registered(frontier, path, previous):
+    """Read one committed service generation, never a pending registry file."""
+    from . import portal
+
+    with portal.readonly(frontier) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        # Legacy installations and a not-yet-initialized registry are static.
+        if not db.execute("""SELECT 1 FROM sqlite_schema
+                WHERE type='table' AND name='directory_services'""").fetchone():
+            return 0, {}
+        generation, = db.execute("SELECT coalesce(max(generation),0) FROM directory_services").fetchone()
+        if not generation:
+            return 0, {}
+        bound = db.execute("SELECT value FROM identity WHERE name='directory-registry-v1'").fetchone()
+        require(bound and bound[0] == wire(str(path.resolve())), "mismatched directory registry")
+        if generation == previous[0]:
+            return previous
+        services = {}
+        for name, entry, policy in db.execute("""SELECT s.provider,s.entry,p.policy
+                FROM directory_services s LEFT JOIN providers p USING(provider)"""):
+            rule = decode(entry)["policy"]
+            require(wire(rule) == policy, "mismatched registered directory policy")
+            services[name] = rule
+        return generation, services
+
+
+def prospects(data, config, *, services=None):
     """Group a trusted projection for local review. This file grants no network access."""
     require(config["role"] == "frontier" and config["data_kind"] == "recorded"
             and data["schema"] == SCHEMA, "expected recorded directory configuration")
-    policies = config["frontier"]["providers"]
-    scope = set(config["directory_feed"]["growth"]["providers"])
+    services = services or {}
+    static = config["frontier"]["providers"]
+    require(static.keys().isdisjoint(services), "duplicate registered directory provider")
+    policies = {**static, **services}
+    scope = set(config["directory_feed"]["growth"]["providers"]).union(services)
     require(scope <= policies.keys(), "unknown discovery provider")
     hosts = {}
     for name, rule in policies.items():
@@ -360,6 +389,11 @@ def main(argv=None):
     reviews = pinned(Path(args.review[0]), args.review[1]) if args.review else None
     captures = args.capture or []
     config = decode(args.prospects_config.read_bytes()) if args.prospects_config else None
+    registry = None
+    if config and args.frontier and "directory_registry" in config["frontier"]:
+        registry = args.prospects_config.resolve().parent / config["frontier"]["directory_registry"]
+    registered = 0, {}
+    review_path = root/"prospects.json"
     with collector_lock(root/"learn"):
         initial = True
         while True:
@@ -376,8 +410,15 @@ def main(argv=None):
             # A crash before publication is repaired unconditionally on restart.
             if publish:
                 save(target, result, replace=True)
-                if config is not None:
-                    save(root/"prospects.json", prospects(result, config), replace=True)
+            if config is not None:
+                previous = registered[0]
+                if registry is not None:
+                    registered = _registered(args.frontier, registry, registered)
+                # An approval alone changes the review queue. Do not churn
+                # the signed-off profile or wake its readers a second time.
+                if publish or previous != registered[0] or not review_path.is_file():
+                    save(review_path, prospects(result, config, services=registered[1]), replace=True)
+            if publish:
                 hosts = {urlsplit(i["witness"]["url"]).hostname for i in result["leads"]}
                 print(wire(dict(added=added, hosts=len(hosts), leads=len(result["leads"]),
                                 profile_sha256=fingerprint(result), stats=result["stats"])).decode(), flush=True)

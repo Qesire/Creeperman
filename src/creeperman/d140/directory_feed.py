@@ -30,6 +30,9 @@ from .common import MIB, database, decode, fingerprint, integer, require, save
 from .discover import Owner, _empty
 from .lsm_directory import ARCHIVE
 
+_BOTANY_ROOT = historical.ROOTS["botany"].removesuffix("index.shtml")
+_BOTANY_KEY = "learned-" + fingerprint(_BOTANY_ROOT)
+
 _ADAPTERS = {key: module for module in (reference_guides, resource_archives, web_awards, project_announcements,
                                         press_archive, announcement_calendar, infowatch, web_columns,
                                         winner_lists, site_awards, daily_sites, web_journals)
@@ -96,7 +99,7 @@ def remaining_hops(index, *, forecast=False):
 def index_requests(key):
     # Oklahoma serves its rules via one same-origin HTTP redirect. The Hub
     # still checks the provider ceiling and reserves all physical requests.
-    return 3 if key == "botany" else 2
+    return 3 if key in ("botany", _BOTANY_KEY) else 2
 
 
 def original_requests(key):
@@ -419,7 +422,11 @@ def candidates(key, body, *, next_pages=None, include_collections=True):
         return watch_periods.candidates(key, body)
     if key in education_catalog.INDEXES or key in education_catalog.PAGES:
         return education_catalog.candidates(key, body)
-    base = INDEXES[key]
+    # Both public spellings resolve relative monthly links identically.
+    # Keep the actual approved root and its receipt in every locator.
+    base = _BOTANY_ROOT if key == _BOTANY_KEY else INDEXES[key]
+    if key == _BOTANY_KEY:
+        key = "botany"
     page_key = key
     key = _family(page_key)
     parser = _Links(key)
@@ -570,6 +577,10 @@ class Feed:
                 "expected independent standby providers")
         if expand_registered:
             extra = registered_roots(hub)
+            if hub.directory_registry:
+                # Approval covers exact hosts. A dynamic service still needs a
+                # witnessed URL, including after a restart with expanded roots.
+                extra = {k: v for k, v in extra.items() if v not in hub.directory_registry.names}
             # Previously unconfigured services join the forecast queue. Archives
             # sharing a host never receive a separate allowance or activation.
             cold = sorted(set(extra.values()) - set(providers.values()) - set(standby))
@@ -608,6 +619,13 @@ class Feed:
         self.growth, self.revision, self.profile_error = growth, None, None
         self.catalog_error = None
         self._index_refs = {}
+        self._review = {}
+        self._dirty_review = (self.root/"index-prospects.json").is_file()
+        self._review_count = 0
+        self._owners = owners
+        self.registry_error = None
+        self._registry_revision = None
+        self._grants = {}
         self._peer_hosts = {}
         self.yields, self.prior_urls, self.witnesses = {}, set(), {}
         self.learned_roots = {}
@@ -627,19 +645,22 @@ class Feed:
                             for name in growth["providers"]), "invalid directory growth scope")
             if growth.get("index_links", True):
                 from .directory_growth import _specialists
-                self._peer_hosts = {h: n for n in growth["providers"] for h in hub.providers[n]["hosts"]}
                 self._specialists = _specialists()
             self._refresh()
 
     def _index_links(self, index, body):
         """Expand paid pages even if their own issue parser finds no work."""
-        if not self._peer_hosts or self.profile_error:
+        if not self.growth or not self.growth.get("index_links", True) or self.profile_error:
             return
-        from .index_leads import leads
-        candidates = leads(index, body, self._peer_hosts, self._specialists)
+        from .index_leads import partition
+        candidates, review = partition(index, body, self._peer_hosts, self._specialists, owners=self._owners)
+        parent = self.learned_roots.get(index.key)
+        for url, witness in review.items():
+            if fingerprint(url) not in self.prior_urls and url not in self.exclude:
+                self._review.setdefault(parent, {}).setdefault(url, witness)
+                self._dirty_review = True
         if not candidates:
             return
-        parent = self.learned_roots.get(index.key)
         edges = self._index_refs.setdefault(parent, {})
         fresh = {}
         for url, route in candidates.items():
@@ -657,11 +678,44 @@ class Feed:
         # seeds. Cross-references in a withdrawn cycle cannot keep it alive.
         queue = [None, *learned]
         for parent in queue:
+            # Recheck a paid witness only while its parent is still reachable.
+            # The review file is output only. Restart replays verified indexes.
+            for url, witness in list(self._review.get(parent, {}).items()):
+                service = self._peer_hosts.get(urlsplit(url).hostname)
+                if service or fingerprint(url) in seen:
+                    del self._review[parent][url]
+                    self._dirty_review = True
+                    if service and service != witness["provider"] and fingerprint(url) not in seen:
+                        origin = "learned-" + fingerprint(url)
+                        self._index_refs.setdefault(parent, {})[origin] = service, witness
             for origin, route in self._index_refs.get(parent, {}).items():
                 if origin not in learned and fingerprint(route[1]["url"]) not in seen:
                     learned[origin] = route
                     queue.append(origin)
         self._index_refs = {k: v for k, v in self._index_refs.items() if k is None or k in learned}
+
+        for parent in list(self._review):
+            if parent is not None and parent not in learned:
+                del self._review[parent]
+                self._dirty_review = True
+
+    def _publish_review(self, forecast):
+        if not self.growth or not self.growth.get("index_links", True):
+            return
+        if self._dirty_review:
+            # A URL can have several independent parents. Keep the edges in
+            # memory but publish just one representative per URL for review.
+            unique = {u: w for group in self._review.values() for u, w in group.items()}
+            rows = [dict(w, status="outside_scope" if urlsplit(u).hostname in self._owners else "unregistered")
+                    for u, w in sorted(unique.items())]
+            self._review_count = len(rows)
+            try:
+                save(self.root/"index-prospects.json", dict(schema="d140.index-prospects.v1", leads=rows),
+                     replace=True)
+                self._dirty_review = False
+            except OSError as exc:
+                forecast["review_error"] = type(exc).__name__
+        forecast["pending_index_leads"] = self._review_count
 
     def _revision(self):
         def stamp(path):
@@ -670,7 +724,9 @@ class Feed:
                 return info.st_ino, info.st_size, info.st_mtime_ns
             except OSError:
                 return None
-        return tuple(stamp(self.growth[key]) for key in ("profile", "catalogs") if key in self.growth)
+        registry = self.hub.directory_registry
+        return (stamp(registry.path) if registry else None,
+                *(stamp(self.growth[key]) for key in ("profile", "catalogs") if key in self.growth))
 
     def profile_changed(self):
         """A local atomic replacement wakes a drained feed without any RPC or GET."""
@@ -686,7 +742,34 @@ class Feed:
             revision = self._revision()
             if revision == self.revision:
                 return
-            stats, seen, learned = directory_growth.profile(path, self.hub, self.growth["providers"])
+            registry = self.hub.directory_registry
+            allowed = self.growth["providers"]
+            if registry:
+                if revision[0] != self._registry_revision:
+                    try:
+                        registry.refresh(self.hub)
+                        limits = self.hub.discovery["providers"]
+                        for key, error in list(self.problems.items()):
+                            name = self.indexes[key].provider
+                            if (name in self._grants and limits[name] != self._grants[name]
+                                    and error.startswith(("review_needed: blocked directory index ",
+                                                          "review_needed: budget directory robots check"))):
+                                self.problems.pop(key)
+                        self._grants = limits
+                        self.registry_error = None
+                    except sqlite3.OperationalError as exc:
+                        # Retry a contended controller write on the next poll.
+                        self.registry_error = type(exc).__name__
+                        return
+                    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+                        # A rejected update cannot stop previously approved work.
+                        self.registry_error = type(exc).__name__
+                    self._registry_revision = revision[0]
+                allowed = [*allowed, *registry.names]
+                self._owners = {h: n for n, rule in self.hub.providers.items() for h in rule["hosts"]}
+            if self.growth.get("index_links", True):
+                self._peer_hosts = {h: n for n in allowed for h in self.hub.providers[n]["hosts"]}
+            stats, seen, learned = directory_growth.profile(path, self.hub, allowed)
             self.profile_error = None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
             if self.revision is None and not self.profile_error:
@@ -697,7 +780,7 @@ class Feed:
         if revision is not None and "catalogs" in self.growth:
             try:
                 extra = directory_growth.catalogs(Path(self.growth["catalogs"]), self.hub,
-                                                  self.growth["providers"], seen)
+                                                  allowed, seen)
                 for key, route in extra.items():
                     learned.setdefault(key, route)
                 self.catalog_error = None
@@ -943,7 +1026,11 @@ class Feed:
                 return reason, 0
             self._index_links(index, body)
             next_pages, neighbors = set(), []
-            if key in self.journal_pages:
+            if key == _BOTANY_KEY:
+                links = candidates(key, body)
+                for link in links:
+                    link["origin_family"] = "botany"
+            elif key in self.journal_pages:
                 links, neighbors = self._journal(index, body)
             elif _family(key) in _GUIDES:
                 links, neighbors = self._guide(_family(key), index, body)
@@ -1093,6 +1180,9 @@ class Feed:
                 forecast["profile_error"] = self.profile_error
             if self.catalog_error:
                 forecast["catalog_error"] = self.catalog_error
+            if self.registry_error:
+                forecast["registry_error"] = self.registry_error
+            self._publish_review(forecast)
             return dict(state="feeding", pending={}, created={}, inventory={}, forecast=forecast)
         if self.forecasting:
             from . import directory_forecast
@@ -1163,6 +1253,9 @@ class Feed:
             visit(key, False)
         for key in self.indexes.keys()-status.keys():
             status[key] = "reading"
+        if self.registry_error:
+            forecast["registry_error"] = self.registry_error
+        self._publish_review(forecast)
         failures = {k: i.last_failure for k, i in self.indexes.items() if i.last_failure}
         return dict(state="feeding" if any(status.values()) else "exhausted",
                     **({"index_failures": failures} if failures else {}),

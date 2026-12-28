@@ -71,6 +71,45 @@ def _first_wave(db, now, providers, download):
     return fsum(1 / max(.5, download, now-issued) for name, issued in rows if name in providers)
 
 
+def _waiting(hub, db, now, eligible):
+    """Estimate one serial lane per compatible worker whose last claim came up empty.
+
+    Throughput measured across a supply outage trends to zero. Use a successful
+    claim-to-report cycle for this node instead, including parsing and the RPC.
+    A poll is evidence of demand, never itself a unit of consumption.
+    """
+    since = now - hub.discovery["online_s"]
+    offers = {node: room["seen"] for _, rooms in eligible.values() for node, room in rooms.items()}
+    empty = {node: seen for node, seen in db.execute(
+        "SELECT node,seen FROM worker_status WHERE phase='idle' AND seen BETWEEN ? AND ?", (since, now))
+        if offers.get(node) == seen}
+    if not empty:
+        return 0, {}
+    # A legacy client can announce idle with a second lease still outstanding.
+    for node, in db.execute("""SELECT a.node_id FROM tasks t CROSS JOIN attempts a USING(attempt_id)
+            WHERE t.state='LEASED' AND t.lease_until>?""", (now,)):
+        empty.pop(node, None)
+    if not empty:
+        return 0, {}
+    # Retain a bounded sample for one provider window, even if a dry spell
+    # outlasts the heartbeat TTL. Do not use a former adapter's timing.
+    cycles = {}
+    for node, name, version, issued, reported in db.execute("""
+            SELECT a.node_id,t.provider,t.parser_version,a.issued,a.reported
+            FROM (SELECT task_id,node_id,issued,reported,requests,outcome,late,unknown
+                  FROM attempts ORDER BY rowid DESC LIMIT 512) a
+            CROSS JOIN tasks t USING(task_id)
+            WHERE a.outcome='complete' AND a.late=0 AND a.requests>0 AND NOT coalesce(a.unknown,0)
+              AND a.reported>a.issued AND a.reported<=?""", (now,)):
+        if node not in empty or reported > empty[node] or name not in eligible:
+            continue
+        room = eligible[name][1].get(node)
+        if (room and version in room["versions"]
+                and reported >= now - hub.providers[name]["window_seconds"]):
+            cycles.setdefault(node, []).append(reported-issued)
+    return len(empty), {node: stock._p90(values) for node, values in cycles.items()}
+
+
 def _eligible(hub, db, now, groups):
     """Share the worker snapshot only within this read transaction and resource shape."""
     cache, eligible = {}, {}
@@ -233,7 +272,11 @@ def select(owner):
         viable = sum(n > 0 for n in capacity.values())
         units = sum(capacity.values())
         wave = _first_wave(db, now, active, download) if any(inflight.values()) else 0.
-        speed = max(rate, wave)  # a first wave can overlap recent completions
+        waiting, cycles = _waiting(hub, db, now, eligible)
+        idle = fsum(1 / max(.5, cycle) for cycle in cycles.values())
+        # Idle workers and the first wave are disjoint. Recent consumption
+        # can include both, so never add those completions a second time.
+        speed = max(rate, wave + idle)
         target = ceil(speed * lead)
         runway = units / speed if speed else None
         missing = max(0, target - units)
@@ -287,6 +330,8 @@ def select(owner):
                 consumption_s=round(rate, 5), index_hops=hops, shortfall=missing,
                 after_largest_outage=loss, viable=viable,
                 fallback_capacity=fallback, expected_per_replacement=typical,
+                waiting_workers=waiting, measured_waiting_workers=len(cycles),
+                waiting_rate_s=round(idle, 5),
                 forecast_rate_s=round(speed, 5), runway_s=round(runway, 3) if speed else None,
                 draining=draining, warming_capacity=warming, late_warming=sorted(late),
                 productive_services=good, depleted_without_supply=dry,

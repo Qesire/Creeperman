@@ -174,7 +174,8 @@ def _peer_resume(db, attempt, provider, body, now, discovery):
 class Frontier(ProviderBudget):
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
-                 require_history=False, clock=time.time, text_releases=(), elastic=None, baseline=None, publisher=None):
+                 require_history=False, clock=time.time, text_releases=(), elastic=None, baseline=None, publisher=None,
+                 directory_registry=None):
         self.path = mkdir(root) / "frontier.sqlite"
         self._writers = Writer(self.path, grouped=publisher is not None)
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
@@ -204,6 +205,12 @@ class Frontier(ProviderBudget):
         if self.publisher:
             from . import refill
             schema += publication.DDL + streaming.DDL + refill.DDL
+        self.directory_registry = None
+        if directory_registry is not None:
+            from .directory_registry import DDL as services_ddl, Registry
+            schema += services_ddl
+            self.directory_registry = Registry(directory_registry, self)
+            approvals = self.directory_registry.read()
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
             for table, column, dtype in (("tasks", "ready_at", "REAL"), ("attempts", "ready_at", "REAL"),
@@ -239,6 +246,12 @@ class Frontier(ProviderBudget):
                 row = db.execute("SELECT policy FROM providers WHERE provider=?", (name,)).fetchone()
                 require(row[0] == wire(policy), "reconcile existing provider budget before changing policy")
                 pacing.configure(db, name, policy)
+            if self.directory_registry is None:
+                require(not db.execute("SELECT 1 FROM identity WHERE name='directory-registry-v1'").fetchone(),
+                        "missing directory registry on this Frontier")
+            else:
+                self.directory_registry.add(db, approvals)
+                self.directory_registry.sync(db, self)
             if self.publisher:
                 parallel.enable(db, self.publisher["parallel"])
             self.scoped = outlets.configure(db, self.path.with_name("outlets.json"), self.providers,
@@ -391,6 +404,8 @@ class Frontier(ProviderBudget):
             if saved:
                 require(saved["digest"] == checksum, "conflicting request_id")
                 return decode(saved["response"])
+            if self.directory_registry:
+                self.directory_registry.sync(db, self)
             now = self.clock()
             response = action(db, now)
             payload = wire(response)

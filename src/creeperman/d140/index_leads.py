@@ -3,6 +3,7 @@ import re
 from urllib.parse import urlsplit
 
 from . import directory_growth as growth
+from . import resource_archives
 from .dated_archive import _ArchivePage
 from .web_columns import _href
 
@@ -47,15 +48,19 @@ def _signal(url, label, specialists):
         return None
     kind = growth.signal(url, label)
     if kind == "archive":
+        # Some list owners print the full archive address as the only
+        # visible label. Require agreement before trusting that signal.
+        if resource_archives.calendar(url) and growth.public(label) == url:
+            return "list-archive"
         # A bare /issues or /news can belong to almost any project. Prefer
         # an editorial label or a directory whose purpose is explicit.
         return growth.signal("/", label) or ("archive" if _NEWS.search(path) else None)
     return kind
 
 
-def _possible(body, allowed, specialists):
+def _possible(body, eligible, specialists):
     for match in _HOST.finditer(body):
-        if match[1].decode("ascii").lower() not in allowed:
+        if not eligible(match[1].decode("ascii").lower()):
             continue
         # Skip DOCTYPEs, namespace URLs and image sources. An unusually
         # long whitespace run falls through to the full parser.
@@ -77,24 +82,44 @@ def _possible(body, allowed, specialists):
 
 def leads(index, body, hosts, specialists):
     """Return only authorized cross-provider leads, keyed by canonical HTTPS URL."""
-    if not hosts or not isinstance(body, bytes) or b"http" not in body:
+    if not hosts:
         return {}
+    return _scan(index, body, hosts, specialists, hosts, review=False)[0]
+
+
+def partition(index, body, hosts, specialists, *, owners=None):
+    """Separate routes from review-only witnesses in one pass over a paid index.
+
+    hosts is the enabled exact-host map. owners, when supplied, is the full
+    policy map, including disabled services and aliases of the publisher.
+    A witness has no destination provider and cannot be used as a route.
+    """
+    return _scan(index, body, hosts, specialists, hosts if owners is None else owners, review=True)
+
+
+def _scan(index, body, hosts, specialists, owners, *, review):
+    routes, prospects = {}, {}
+    if not isinstance(body, bytes) or b"http" not in body:
+        return routes, prospects
     try:
         parent = urlsplit(index.url).hostname
         if not parent:
-            return {}
+            return routes, prospects
+        parent = parent.removeprefix("www.")
+
+        def eligible(host):
+            return ((review or host in hosts) and host.removeprefix("www.") != parent
+                    and owners.get(host) != index.provider and hosts.get(host) != index.provider)
+
         # Most calendars have thousands of relative links but no eligible
         # external host. Avoid constructing an HTML tree for those pages.
-        eligible = {h for h, provider in hosts.items() if provider != index.provider
-                    and h.removeprefix("www.") != parent.removeprefix("www.")}
         if not _possible(body, eligible, specialists):
-            return {}
+            return routes, prospects
         page = _Index(body)
         if page.ambiguous:
-            return {}
+            return routes, prospects
     except (UnicodeError, ValueError, AssertionError):
-        return {}
-    found = {}
+        return routes, prospects
     end = 0
     for link in page.find("a"):
         nested = link.start < end
@@ -103,12 +128,15 @@ def leads(index, body, hosts, specialists):
             continue
         href = _href(page, link)
         url = growth.public(href)
-        if not url or url in found or (host := urlsplit(url).hostname) not in eligible:
+        if not url or url in routes or url in prospects or not eligible(host := urlsplit(url).hostname):
             continue
         label = page.text(link)
         if len(label) > 160 or not (kind := _signal(url, label, specialists)):
             continue
         witness = dict(activation="index_link", url=url, href=href, parent=index.url, provider=index.provider,
                        index=index.key, index_sha256=page.sha256, position=list(link.pos), signal=kind, label=label)
-        found[url] = hosts[host], witness
-    return found
+        if host in hosts and hosts[host] == owners.get(host):
+            routes[url] = hosts[host], witness
+        elif review:
+            prospects[url] = witness
+    return routes, prospects

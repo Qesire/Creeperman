@@ -18,13 +18,17 @@ CREATE INDEX IF NOT EXISTS origin_pending ON origin_grants(provider,deadline);
 """
 
 
+def add(db, key):
+    db.execute("""INSERT OR IGNORE INTO origin_windows SELECT provider,
+        CASE WHEN observations>0 AND failures=0 THEN 2 ELSE 1 END,0,0,0,0
+        FROM provider_feedback WHERE provider=?""", (key,))
+    require(db.execute("SELECT 1 FROM origin_windows WHERE provider=?", (key,)).fetchone(),
+            "missing adaptive provider")
+
+
 def enable(db, providers):
     for key in providers:
-        db.execute("""INSERT OR IGNORE INTO origin_windows SELECT provider,
-            CASE WHEN observations>0 AND failures=0 THEN 2 ELSE 1 END,0,0,0,0
-            FROM provider_feedback WHERE provider=?""", (key,))
-        require(db.execute("SELECT 1 FROM origin_windows WHERE provider=?", (key,)).fetchone(),
-                "missing adaptive provider")
+        add(db, key)
     for key, in db.execute("SELECT provider FROM origin_windows").fetchall():
         if key not in providers:
             require(not db.execute("SELECT 1 FROM origin_grants WHERE provider=?", (key,)).fetchone(),

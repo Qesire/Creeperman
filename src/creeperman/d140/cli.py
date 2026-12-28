@@ -79,6 +79,10 @@ class Node:
             options["discovery"] = {**options["discovery"], "pull_sources": True}
         if options.get("text_releases"):
             options["text_releases"] = [dict(r, path=self.path(r["path"])) for r in options["text_releases"]]
+        if "directory_registry" in options:
+            name = options["directory_registry"]
+            require(isinstance(name, str) and name.strip(), "expected a directory registry path")
+            options["directory_registry"] = self.base / name
         if options.get("providers"):
             require(self.values.get("isolation") in ("separate_quota", "old_provider_paused")
                     or self.kind == "synthetic_fixture" and self.values.get("isolation") == "offline_fixture",
