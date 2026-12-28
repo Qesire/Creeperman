@@ -83,6 +83,10 @@ class Node:
             name = options["directory_registry"]
             require(isinstance(name, str) and name.strip(), "expected a directory registry path")
             options["directory_registry"] = self.base / name
+            if self.values.get("isolation") == "old_provider_paused":
+                history = self.values.get("supply", {}).get("history")
+                require(history, "directory registry requires the bound provider history")
+                options["directory_history"] = self.path(history)
         if options.get("providers"):
             require(self.values.get("isolation") in ("separate_quota", "old_provider_paused")
                     or self.kind == "synthetic_fixture" and self.values.get("isolation") == "offline_fixture",

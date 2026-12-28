@@ -177,7 +177,7 @@ class Frontier(ProviderBudget):
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
                  require_history=False, clock=time.time, text_releases=(), elastic=None, baseline=None, publisher=None,
-                 directory_registry=None):
+                 directory_registry=None, directory_history=None):
         self.path = mkdir(root) / "frontier.sqlite"
         self._writers = Writer(self.path, grouped=publisher is not None)
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
@@ -211,7 +211,7 @@ class Frontier(ProviderBudget):
         if directory_registry is not None:
             from .directory_registry import DDL as services_ddl, Registry
             schema += services_ddl
-            self.directory_registry = Registry(directory_registry, self)
+            self.directory_registry = Registry(directory_registry, self, history=directory_history)
             approvals = self.directory_registry.read()
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])

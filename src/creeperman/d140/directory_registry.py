@@ -17,10 +17,15 @@ CREATE TABLE IF NOT EXISTS directory_services(
 
 
 class Registry:
-    def __init__(self, path, hub):
-        require(hub.kind == "recorded" and hub.discovery and hub.publisher and hub.providers and not hub.require_history,
-                "directory registry requires separate quota, recorded discovery and publication")
+    def __init__(self, path, hub, *, history=None):
+        require(hub.kind == "recorded" and hub.discovery and hub.publisher and hub.providers
+                and (not hub.require_history or history is not None),
+                "directory registry requires recorded discovery, publication and bound provider history")
         self.path = Path(path)
+        self.history = Path(history) if history is not None else None
+        self.require_history = hub.require_history
+        self.kind = hub.kind
+        self.clock = hub.clock
         self.base = frozenset(hub.providers)
         self.names = ()
         self._generation = 0
@@ -33,12 +38,20 @@ class Registry:
                 and isinstance(data["services"], dict), "invalid directory registry")
         return data["services"]
 
+    def _charge(self, db, provider, policy):
+        from .history import charge_registered_provider, inventory_databases
+
+        with inventory_databases(self.history, kind=self.kind) as (_, queue, snapshot_sha):
+            require(queue is not None, "directory registry requires provider history")
+            charge_registered_provider(db, queue, snapshot_sha, provider, policy, self.clock())
+
     def add(self, db, entries):
         from .directory_growth import public
 
         bind(db, "directory-registry-v1", str(self.path.resolve()))
-        require(not db.execute("SELECT 1 FROM identity WHERE name='legacy-queue'").fetchone(),
-                "directory registry needs separate quota")
+        legacy = db.execute("SELECT value FROM identity WHERE name='legacy-queue'").fetchone()
+        require(bool(legacy) if self.require_history else not legacy,
+                "directory registry history isolation mismatch")
         existing = {k: raw for k, raw in db.execute("SELECT provider,entry FROM directory_services")}
         require(existing.keys() <= entries.keys() and self.base.isdisjoint(entries),
                 "reconcile before moving or removing a registered directory service")
@@ -95,6 +108,8 @@ class Registry:
             db.execute("INSERT INTO providers VALUES(?,?,-1,0,0,NULL,0,0,?)",
                        (name, wire(policy), policy["interval_s"]))
             pacing.configure(db, name, policy)
+            if self.require_history:
+                self._charge(db, name, policy)
             if entry["parallel"]:
                 parallel.add(db, name)
             db.execute("INSERT INTO directory_services(provider,entry) VALUES(?,?)", (name, wire(entry)))

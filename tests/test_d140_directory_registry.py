@@ -1,13 +1,15 @@
 """Shared controller and Hub, live directory approvals, no external requests."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import time
 
 import pytest
 
 pytest.importorskip("zstandard")
 
-from creeperman.d140 import cli, directory_feed as feed
-from creeperman.d140.common import MIB, database, decode, fingerprint, save
+from creeperman import source_network
+from creeperman.d140 import cli, directory_feed as feed, history
+from creeperman.d140.common import MIB, database, decode, digest, fingerprint, save
 from creeperman.d140.outbox import Outbox
 from creeperman.d140.worker import Worker
 from d140_support import responses
@@ -159,16 +161,71 @@ def test_registration_ownership_and_budget_survive_rollover(tmp_path):
         node.frontier()
 
 
-def test_legacy_isolation_cannot_forget_old_permits(tmp_path):
-    node, hub, _ = pair(tmp_path)
+def legacy_pair(folder):
+    node, hub, _ = pair(folder)
+    now = int(time.time())
+    queue = folder/"legacy.sqlite"
+    with database(queue, write=True, schema=source_network.DDL) as db:
+        db.execute("INSERT INTO source_network_hosts VALUES(?,?,?,?)", (HOST, now-1, now+20, 1.5))
+        db.execute("INSERT INTO source_network_job_backoff VALUES('job',?,2,?)", (HOST, now+40))
+        for number, size in enumerate((100, 101)):
+            db.execute("""INSERT INTO source_network_permits(id,worker,token_hash,url,host,kind,started,ended,bytes)
+                          VALUES(?,'old','hash','url',?,'source',?,?,?)""",
+                       (str(number), HOST, now-1, now, size))
+    history.inventory(folder/"history", {"queue": queue}, data_kind="recorded")
+    with history.inventory_databases(folder/"history", kind="recorded") as (_, old, checksum):
+        history.seed_provider_history(hub, old, checksum)
     node.values["isolation"] = "old_provider_paused"
-    with pytest.raises(ValueError, match="separate quota"):
-        node.frontier()
+    node.values["supply"] = {"history": "history"}
+    return node, node.frontier(), now
+
+
+def test_legacy_registration_inherits_permits_without_recharging(tmp_path):
+    node, hub, now = legacy_pair(tmp_path)
+    path = tmp_path/"registry.json"
+    approve(path, peer=entry())
+    hub.directory_registry.refresh(hub)
+    expected = (2, 201, now+40, 1.5)
+    with database(hub.path) as db:
+        assert tuple(db.execute("""SELECT requests,bytes,next_epoch,interval FROM providers
+                                   WHERE provider='peer'""").fetchone()) == expected
+    restarted = node.frontier()
+    restarted.directory_registry.refresh(restarted)
+    approve(path, peer=entry(requests=3))
+    hub.directory_registry.refresh(hub)
+    with database(hub.path) as db:
+        assert tuple(db.execute("""SELECT requests,bytes,next_epoch,interval FROM providers
+                                   WHERE provider='peer'""").fetchone()) == expected
+        assert hub.discovery["providers"]["peer"]["requests_max"] == 3
+
+
+def test_legacy_registration_requires_matching_history_and_rolls_back(tmp_path):
+    node, hub, _ = legacy_pair(tmp_path)
     with database(hub.path, write=True) as db:
-        db.execute("INSERT INTO identity VALUES('legacy-queue','old')")
-    approve(tmp_path/"registry.json", peer=entry())
-    with pytest.raises(ValueError, match="separate quota"):
+        db.execute("UPDATE identity SET value=? WHERE name='legacy-queue'", (digest("0"*64),))
+    approve(tmp_path/"registry.json", peer=entry(), zother=entry("invalid.example.org/"))
+    with pytest.raises(ValueError, match="not bound"):
         hub.directory_registry.refresh(hub)
+    with database(hub.path) as db:
+        assert not db.execute("SELECT 1 FROM directory_services").fetchone()
+        assert db.execute("SELECT count(*) FROM providers").fetchone()[0] == 2
+    assert "peer" not in hub.providers
+    with history.inventory_databases(tmp_path/"history", kind="recorded") as (_, _, checksum):
+        with database(hub.path, write=True) as db:
+            db.execute("UPDATE identity SET value=? WHERE name='legacy-queue'", (digest(checksum),))
+    with pytest.raises(ValueError, match="invalid or conflicting"):
+        hub.directory_registry.refresh(hub)
+    with database(hub.path) as db:
+        assert not db.execute("SELECT 1 FROM directory_services").fetchone()
+        assert db.execute("SELECT count(*) FROM providers").fetchone()[0] == 2
+    assert "peer" not in hub.providers
+
+
+def test_legacy_registry_requires_configured_history(tmp_path):
+    node, _, _ = pair(tmp_path)
+    node.values["isolation"] = "old_provider_paused"
+    with pytest.raises(ValueError, match="bound provider history"):
+        node.frontier()
 
 
 def test_alternative_botanical_listing_recovers_paid_redirect_on_same_clock(tmp_path, monkeypatch):
