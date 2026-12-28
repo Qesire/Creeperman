@@ -42,3 +42,31 @@ def test_arms_count_independent_origins_and_successful_backlog(audit):
     assert stats["issued"] == 3 and stats["balance"] == 0
     assert stats["unique_sha256"] == 1 and stats["receipts"] == 2
     assert stats["first_ever_enqueuing_and_productive"] == ["b"]
+
+
+def test_prefix_observation_preserves_hourly_quota_and_full_hour_default(audit, monkeypatch):
+    from collections import defaultdict
+    import check_fleet_flow_20261228 as flow
+    events = defaultdict(list, start_run=[dict(window_start=3600, window_end=7200)],
+                         worker_open=[dict(node=n, t=3599) for n in "ab"])
+    run = dict(partial=False, fixture=False, nodes=["a", "b"], services=[], grants=[])
+    data = dict(tags={}, excluded_sha256=[], prior_hosts=[], start_services=[], sources={},
+                items_by_route={}, searches=[], approvals=[])
+    def validated(_):
+        return 3597, 5400.1, {}, [], events, {}
+    monkeypatch.setattr(audit, "validate", validated)
+    monkeypatch.setattr(flow, "validate", validated)
+    for f in (lambda **kw: audit.evaluate(run, data, **kw), lambda **kw: flow.flow(run, **kw)):
+        for kwargs in ({}, dict(seconds=1801), dict(seconds=0), dict(seconds=True), dict(seconds=3601)):
+            with pytest.raises(ValueError):
+                f(**kwargs)
+        assert f(seconds=1800)["scope"] == "quota_prefix"
+        events["start_run"][0]["window_end"] = 5400
+        with pytest.raises(ValueError):
+            f(seconds=1800)
+        events["start_run"][0]["window_end"] = 7200
+    snapshot = flow.flow(run, seconds=1800)
+    assert len(snapshot["slices"]) == 6
+    assert snapshot["overall"]["idle_worker_s"] == 3600
+    with pytest.raises(ValueError):
+        flow.flow(run, seconds=1800, run_window=True)

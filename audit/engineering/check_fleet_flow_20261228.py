@@ -15,11 +15,13 @@ from check_fleet_cycle_20261228 import (concentration, first_issues, intervals, 
                                          rounded, stamp, validate)
 
 
-def flow(run, stride=300, *, run_window=False):
+def flow(run, stride=300, *, run_window=False, seconds=3600):
     start, stop, tasks, attempts, events, calls = validate(run)
     clock, = events["start_run"]
     left, cap = clock["window_start"], clock["window_end"]
-    right = min(stop, cap)
+    require(type(seconds) is int and 0 < seconds <= 3600 and (not run_window or seconds == 3600),
+            "expected an aligned observation of 1..3600 seconds, or use --run-window alone")
+    right = min(stop, left+seconds)
     if run_window:
         require(stride > 0 and start < stop and not run["partial"] and not run.get("fixture"),
                 "expected a drained real test window")
@@ -27,7 +29,7 @@ def flow(run, stride=300, *, run_window=False):
     else:
         require(stride > 0 and start <= left < right and cap == left+3600 and left % 3600 == 0, "bad clock range")
     if not run["partial"] and not run_window:
-        require(right == cap and not run.get("fixture"), "expected complete real clock hour")
+        require(right == left+seconds and not run.get("fixture"), "expected complete real observation")
         require({e["node"] for e in events["worker_open"] if e["t"] <= left} == set(run["nodes"]),
                 "worker missed the clock boundary")
     first = first_issues(tasks, attempts)
@@ -100,7 +102,7 @@ def flow(run, stride=300, *, run_window=False):
         segments.append(window(lo, hi))
         lo = hi
     return rounded(dict(partial=run["partial"], stride=stride, overall=window(left, right), slices=segments,
-                        **({"scope": "run_window"} if run_window else {})))
+                        **({"scope": "run_window"} if run_window else {"scope": "quota_prefix", "seconds": seconds} if seconds != 3600 else {})))
 
 
 if __name__ == "__main__":
@@ -108,6 +110,7 @@ if __name__ == "__main__":
     parser.add_argument("file", type=Path)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--stride", type=int, default=300)
+    parser.add_argument("--seconds", type=int, default=3600, help="Observe this prefix of the quota hour")
     parser.add_argument("--run-window", action="store_true",
                         help="Use a completed test's start and stop, without certifying a quota hour")
     args = parser.parse_args()
@@ -116,4 +119,4 @@ if __name__ == "__main__":
     require(sha256(data).hexdigest() == args.sha256, "event digest mismatch")
     run = json.loads(data)
     del data
-    print(json.dumps(flow(run, args.stride, run_window=args.run_window), sort_keys=True, indent=2))
+    print(json.dumps(flow(run, args.stride, run_window=args.run_window, seconds=args.seconds), sort_keys=True, indent=2))

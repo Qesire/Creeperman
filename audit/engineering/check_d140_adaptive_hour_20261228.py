@@ -82,14 +82,15 @@ def searches(data, left, right, tasks, completed):
                 first_receipt_s=summary(d["elapsed_s"] for d in leads.values()))
 
 
-def evaluate(run, data):
+def evaluate(run, data, *, seconds=3600):
     start, stop, tasks, attempts, events, _ = validate(run)
     clock, = events["start_run"]
-    left, right = clock["window_start"], clock["window_end"]
+    require(type(seconds) is int and 0 < seconds <= 3600, "invalid observation duration")
+    left, right = clock["window_start"], clock["window_start"] + seconds
     require(not run["partial"] and not run.get("fixture") and start <= left < right <= stop
-            and left % 3600 == 0 and right-left == 3600 and len(run["nodes"]) > 1
+            and left % 3600 == 0 and clock["window_end"]-left == 3600 and len(run["nodes"]) > 1
             and {e["node"] for e in events["worker_open"] if e["t"] <= left} == set(run["nodes"]),
-            "need one full multi-worker clock hour")
+            "need an aligned multi-worker observation")
     sites = {s["provider"] for s in run["services"]}
     tags = data["tags"]
     require(tags.keys() <= sites and all(s["policy"]["window_seconds"] == 3600 for s in run["services"]),
@@ -156,7 +157,8 @@ def evaluate(run, data):
             return "no_matching_direct_entry"
         return "preexisting_entry" if target["at"] < left else target["mode"]
     return rounded(dict(start=stamp(left), stop=stamp(right), prior_url_exclusions=len(banned),
-                        overall=stats(sites), services_added_in_hour=stats(during & sites),
+                        overall=stats(sites), **(dict(services_added_in_hour=stats(during & sites)) if seconds == 3600 else
+                            dict(scope="quota_prefix", seconds=seconds, services_added_in_window=stats(during & sites))),
                         added_not_in_previous_packs=stats(unseen), cohorts=cohorts,
                         receipts_by_exact_entry=Counter(provenance(r) for r in done),
                         by_strategy={k:stats(g) for k,g in sorted(tags_to_sites.items())},
@@ -170,8 +172,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--seconds", type=int, default=3600, help="Observe this prefix of the quota hour")
     args = parser.parse_args()
     raw = gzip.decompress((args.root/"events.json.gz").read_bytes())
     require(hashlib.sha256(raw).hexdigest() == args.sha256, "event digest mismatch")
     context = json.loads((args.root/"handoff.json").read_bytes())
-    print(json.dumps(evaluate(json.loads(raw), context), indent=2, sort_keys=True))
+    print(json.dumps(evaluate(json.loads(raw), context, seconds=args.seconds), indent=2, sort_keys=True))
