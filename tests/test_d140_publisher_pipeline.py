@@ -100,7 +100,8 @@ def test_roll_past_slow_sibling_and_admit_before_last_body(tmp_path):
 
 def test_paced_starts_include_rules_without_a_completion_barrier(tmp_path):
     server = Search()
-    server.delay = .09
+    # Exceed durable-claim overhead so overlap, not disk speed, controls this assertion.
+    server.delay = .3
     f, w = setup(tmp_path, server, spacing=.03)
     r = f.tick()
     assert r["created"] == 6 and r["wave"]["peak"] >= 2
