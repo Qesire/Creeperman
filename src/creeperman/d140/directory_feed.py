@@ -792,13 +792,22 @@ class Feed:
         return self._revision() != self.revision
 
     def _refresh(self):
+        revision = self._revision()
+        # Retry a concurrent publication once. If the registry or catalog
+        # moves again, retain the current routes and leave the next poll due.
+        for retry_profile in (True, False):
+            if revision == self.revision:
+                return
+            revision = self._refresh_once(revision, retry_profile=retry_profile)
+            if revision is None:
+                return
+
+    def _refresh_once(self, revision, *, retry_profile):
+        """Return the new stamps only when the read crossed a replacement."""
         from . import directory_growth
 
         path = Path(self.growth["profile"])
         try:
-            revision = self._revision()
-            if revision == self.revision:
-                return
             registry = self.hub.directory_registry
             allowed = self.growth["providers"]
             if registry:
@@ -827,25 +836,38 @@ class Feed:
             if self.growth.get("index_links", True):
                 self._peer_hosts = {h: n for n in allowed for h in self.hub.providers[n]["hosts"]}
             stats, seen, learned = directory_growth.profile(path, self.hub, allowed)
-            self.profile_error = None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            current = self._revision()
+            if current[:2] != revision[:2]:
+                return current
             if self.revision is None and not self.profile_error:
                 raise
             # Invalidate learned grants without disrupting registered catalogs.
             self.profile_error = type(exc).__name__
             stats, seen, learned, revision = self.yields, self.prior_urls, {}, None
         strategies = {}
+        catalog_error = None
         if revision is not None and "catalogs" in self.growth:
             try:
                 extra = directory_growth.catalogs(Path(self.growth["catalogs"]), self.hub,
                                                   allowed, seen, strategies=strategies)
                 for key, route in extra.items():
                     learned.setdefault(key, route)
-                self.catalog_error = None
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 # A broken handoff cannot withdraw independently witnessed roots.
-                self.catalog_error = type(exc).__name__
+                catalog_error = type(exc).__name__
         if revision is not None:
+            # Approval precedes publication. Recheck both files before applying
+            # even a successful read: an obsolete empty catalog revokes work.
+            current = self._revision()
+            if current[0] != revision[0] or current[2:] != revision[2:]:
+                return current
+            # A valid profile is independent. Accept its second snapshot even
+            # while receipts keep arriving, retaining its stamp for the next poll.
+            if retry_profile and current[1] != revision[1]:
+                return current
+            self.catalog_error = catalog_error
+            self.profile_error = None
             # A reviewed original takes precedence over a link to that URL
             # from a profile or a newly replayed directory.
             documents = {w["url"] for _, w in learned.values() if "document" in w}
@@ -1129,7 +1151,7 @@ class Feed:
                 links, neighbors = self._guide(_family(key), index, body)
             elif key.startswith("learned-") and key in self.witnesses:
                 from . import curated_calendar, dated_archive, linuxfr_archive, netcontrol
-                from . import pcwatch_calendar, review_calendar, serial_calendar
+                from . import pcwatch_calendar, publication_calendar, review_calendar, serial_calendar
                 origin = self.learned_roots[key]
                 root = self.witnesses[origin]["url"]
                 follow_urls = ()
@@ -1140,6 +1162,8 @@ class Feed:
                     follow_urls = serial_calendar.siblings(index.url, body)
                     require(all(url in serial_calendar.ROOTS and urlsplit(url).hostname == urlsplit(index.url).hostname
                                 for url in follow_urls), "foreign calendar continuation")
+                elif publication_calendar.supports(index.url):
+                    links, follow_urls = publication_calendar.parse(index.url, body)
                 elif pcwatch_calendar.supports(index.url):
                     links, follow_urls = pcwatch_calendar.parse(index.url, body)
                 elif index.url == netcontrol.ROOT:

@@ -108,3 +108,162 @@ def test_index_links_accept_only_enabled_provider_scope(tmp_path):
             owner.once(pool)
         assert [idx.provider for idx in owner.indexes.values()] == ["education"]
     worker.close()
+
+
+def test_registry_replaced_after_scope_read_preserves_pending_catalog(tmp_path, monkeypatch):
+    from creeperman.d140 import directory_growth
+    from test_d140_directory_registry import REMOTE, approve, entry, pair
+    from test_d140_discovery_strategy import article, catalogs as publish
+
+    _, _, hub = pair(tmp_path)
+    path = tmp_path/"profile.json"
+    existing = dict(provider="education", url=BASE, strategy="review")
+    handoff = publish(tmp_path, existing, article())
+    owner = feed.Feed(hub, tmp_path/"indexes", providers={}, growth=dict(config(path), catalogs=handoff))
+    root = "learned-"+fingerprint(BASE)
+    active = owner.indexes[root]
+    document, = owner.pending
+    pending, index = owner.pending[document], owner.indexes[document]
+    read = directory_growth.catalogs
+    scopes = []
+
+    def race(path, control, allowed, *args, **kwargs):
+        scopes.append(set(allowed))
+        if len(scopes) == 1:
+            # A local publisher commits the registry first, after this tick
+            # has already selected the old set of authorized services.
+            approve(tmp_path/"registry.json", peer=entry())
+            publish(tmp_path, existing, article(), dict(provider="peer", url=REMOTE, strategy="serial"))
+        return read(path, control, allowed, *args, **kwargs)
+
+    monkeypatch.setattr(directory_growth, "catalogs", race)
+    profile(path)
+    owner._refresh()
+    assert not owner.catalog_error and not owner.registry_error
+    assert scopes == [{"education"}, {"education", "peer"}]
+    assert not owner.profile_changed()
+    assert owner.indexes[root] is active and not active.withdrawn and feed.index_url(hub, root) == BASE
+    assert owner.pending[document] is pending and owner.indexes[document] is index and not index.withdrawn
+    assert owner.indexes["learned-"+fingerprint(REMOTE)].provider == "peer"
+    with database(hub.path) as db:
+        assert db.execute("SELECT count(*) FROM directory_services WHERE provider='peer'").fetchone()[0] == 1
+        assert not db.execute("SELECT 1 FROM tasks").fetchone()
+
+
+def test_repeated_catalog_replacement_defers_without_dropping_work(tmp_path, monkeypatch):
+    from creeperman.d140 import directory_growth
+    from test_d140_directory_registry import REMOTE, pair
+    from test_d140_discovery_strategy import article, catalogs as publish
+
+    _, _, hub = pair(tmp_path)
+    path = tmp_path/"profile.json"
+    handoff = publish(tmp_path, article())
+    owner = feed.Feed(hub, tmp_path/"indexes", providers={}, growth=dict(config(path), catalogs=handoff))
+    document, = owner.pending
+    pending = owner.pending[document]
+    read = directory_growth.catalogs
+    calls = []
+
+    def changing(*args, **kwargs):
+        calls.append(True)
+        assert len(calls) <= 2
+        try:
+            return read(*args, **kwargs)
+        finally:
+            # The first read was valid but has already been superseded.
+            publish(tmp_path, article(), dict(provider="peer", url=REMOTE, strategy="serial"))
+
+    publish(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(directory_growth, "catalogs", changing)
+        owner._refresh()
+    assert len(calls) == 2 and owner.profile_changed() and not owner.catalog_error
+    assert list(owner.indexes) == [document] and owner.pending[document] is pending
+    assert "peer" not in hub.providers and feed.index_url(hub, "learned-"+fingerprint(REMOTE)) is None
+    # A stable out-of-scope catalog still withdraws its own routes.
+    owner._refresh()
+    assert owner.catalog_error == "ValueError" and not owner.indexes and not owner.pending
+
+
+def test_hot_profile_does_not_starve_catalog_approval_or_withdrawal(tmp_path, monkeypatch):
+    from creeperman.d140 import directory_growth
+    from test_d140_directory_registry import REMOTE, approve, entry, pair
+    from test_d140_discovery_strategy import catalogs as publish
+
+    _, _, hub = pair(tmp_path)
+    path = tmp_path/"profile.json"
+    handoff = publish(tmp_path)
+    owner = feed.Feed(hub, tmp_path/"indexes", providers={}, growth=dict(config(path), catalogs=handoff))
+    read = directory_growth.profile
+
+    def project(*args, **kwargs):
+        snapshot = read(*args, **kwargs)
+        profile(path)
+        return snapshot
+
+    monkeypatch.setattr(directory_growth, "profile", project)
+    approve(tmp_path/"registry.json", peer=entry())
+    publish(tmp_path, dict(provider="peer", url=REMOTE, strategy="serial"))
+    owner._refresh()
+    assert [i.url for i in owner.indexes.values()] == [REMOTE] and owner.profile_changed()
+    publish(tmp_path)
+    owner._refresh()
+    assert not owner.indexes and not owner.catalog_error and owner.profile_changed()
+
+
+def test_replaced_bad_profile_is_retried_but_stable_damage_withdraws_grants(tmp_path, monkeypatch):
+    from creeperman.d140 import directory_growth
+    from test_d140_directory_registry import pair
+    from test_d140_discovery_strategy import article, catalogs as publish
+
+    _, _, hub = pair(tmp_path, BASE)
+    path = tmp_path/"profile.json"
+    handoff = publish(tmp_path, article())
+    owner = feed.Feed(hub, tmp_path/"indexes", providers={}, growth=dict(config(path), catalogs=handoff))
+    document, = owner.pending
+    pending = owner.pending[document]
+    read = directory_growth.profile
+
+    def repair(*args, **kwargs):
+        try:
+            return read(*args, **kwargs)
+        except ValueError:
+            profile(path, BASE)
+            raise
+
+    save(path, dict(schema="bad"), replace=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(directory_growth, "profile", repair)
+        owner._refresh()
+    assert not owner.profile_error and not owner.profile_changed()
+    assert owner.pending[document] is pending and len(owner.indexes) == 2
+    save(path, dict(schema="bad"), replace=True)
+    owner._refresh()
+    assert owner.profile_error == "ValueError" and not owner.indexes and not owner.pending
+
+
+def test_superseded_empty_profile_keeps_existing_calendar(tmp_path, monkeypatch):
+    from creeperman.d140 import directory_growth
+    from test_d140_directory_registry import controller, pair
+
+    _, _, hub = pair(tmp_path, BASE)
+    owner = controller(hub, tmp_path)
+    root, = owner.indexes.values()
+    path = tmp_path/"profile.json"
+    read = directory_growth.profile
+
+    def restore(*args, **kwargs):
+        snapshot = read(*args, **kwargs)
+        if not snapshot[2]:
+            profile(path, BASE)
+        return snapshot
+
+    profile(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(directory_growth, "profile", restore)
+        owner._refresh()
+    assert list(owner.indexes.values()) == [root] and not root.withdrawn
+    assert not owner.profile_changed()
+    profile(path)
+    owner._refresh()
+    assert not owner.indexes and root.withdrawn
