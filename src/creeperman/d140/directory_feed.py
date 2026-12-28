@@ -106,6 +106,19 @@ def original_requests(key):
     return 3 if key in ("education", "ariadne") else index_requests(key)
 
 
+def request_reservation(hub, provider, minimum):
+    """A registered service can have additional paid hops on every page.
+
+    Existing static discovery ceilings often cover other kinds of searches.
+    Keep their per-page reservations unchanged. A dynamic entry is specific
+    to directories and supplies the total, including any robots redirects.
+    """
+    registry = getattr(hub, "directory_registry", None)
+    if registry and provider not in registry.base:
+        return max(minimum, hub.discovery["providers"][provider]["requests_max"])
+    return minimum
+
+
 def index_url(hub, key):
     if isinstance(key, str):
         return INDEXES.get(key) or getattr(hub, "_learned_indexes", {}).get(key)
@@ -215,7 +228,7 @@ class Index(Owner):
         if (reason not in ("request_grant_exhausted", "oversized_response", "no_budget_for_eof_check")
                 or item.get("url") != self.url):
             return False
-        allowed = index_requests(self.key)
+        allowed = request_reservation(self.control, self.provider, index_requests(self.key))
         if allowed > self.control.discovery["providers"][self.provider]["requests_max"]:
             return False
         with database(self.control.path) as db:
@@ -539,7 +552,7 @@ def prepare(hub, key, provider, item, history=None):
     elif key == "arsvi":
         source["charset"] = "cp932"
     return hub.prepare(source, provider=provider, transport="https", contract="directory-"+key+"-v1",
-                       priority=item["rank"], requests_max=original_requests(key),
+                       priority=item["rank"], requests_max=request_reservation(hub, provider, original_requests(key)),
                        bytes_max=4*MIB, input_max_bytes=3*MIB,
                        output_max_bytes=8*MIB, history_db=history)
 
@@ -887,6 +900,10 @@ class Feed:
                 batch.append(prepare(hub, route, provider, item, self.history))
             if batch:
                 with database(hub.path, write=True) as db:
+                    # A second process can approve a raise after preparation
+                    # and before this batch takes the writer.
+                    if hub.directory_registry and provider not in hub.directory_registry.base:
+                        hub.directory_registry.sync(db, hub)
                     results = [hub.register(db, work) for work in batch]
                 added += sum(bool(r["created"]) and r["state"] == "READY" for r in results)
             del pending[-width:]

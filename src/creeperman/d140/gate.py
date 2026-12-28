@@ -292,7 +292,7 @@ def claim(frontier, db, node, body, now):
     require(type(publisher) is bool, "invalid publisher request")
     index = request.get("directory_index")
     if index is not None:
-        from .directory_feed import index_url, index_requests
+        from .directory_feed import index_url, index_requests, request_reservation
         require(isinstance(index, str) and lane == "pages" and not publisher
                 and provider and request.get("url") == index_url(frontier, index)
                 and request["formats"] == ["text" if index == "lsm" else "html"],
@@ -351,7 +351,7 @@ def claim(frontier, db, node, body, now):
     periodical = lane == "periodical"
     requests = ceiling["requests_max"] if periodical or publisher else 1
     if index is not None:
-        requests = index_requests(index)
+        requests = request_reservation(frontier, provider, index_requests(index))
         require(ceiling["requests_max"] >= requests, "budget directory robots check")
         if frontier.publisher:
             from . import directory_stock

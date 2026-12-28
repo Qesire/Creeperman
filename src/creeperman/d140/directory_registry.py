@@ -63,7 +63,7 @@ class Registry:
             integer(grant["requests_max"], 2, pacing.ceiling(policy, "requests"))
             integer(grant["bytes_max"], 1, pacing.ceiling(policy, "bytes"))
             if name in existing:
-                # A local operator may raise a per-index reservation after a
+                # A local operator may raise a per-page reservation after a
                 # measured redirect. Never revise an aggregate or a clock.
                 old = decode(existing[name])
                 require(wire(dict(entry, grant=old["grant"])) == existing[name]
@@ -72,6 +72,17 @@ class Registry:
                 db.execute("""UPDATE directory_services SET entry=?,
                     generation=(SELECT max(generation)+1 FROM directory_services) WHERE provider=?""",
                            (wire(entry), name))
+                # A hot raise can arrive while a whole monthly issue is
+                # queued. Only untouched directory pages inherit it. Keep
+                # issued grants, retries and operator repairs immutable.
+                if grant["requests_max"] > old["grant"]["requests_max"]:
+                    pending = db.execute("""SELECT task_id,description FROM tasks t
+                        WHERE provider=? AND state='READY' AND requests_max>0 AND requests_max<?
+                        AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.task_id=t.task_id)""",
+                        (name, grant["requests_max"]))
+                    updates = [(grant["requests_max"], key) for key, raw in pending
+                               if decode(raw)["contract"].startswith("directory-")]
+                    db.executemany("UPDATE tasks SET requests_max=? WHERE task_id=?", updates)
                 continue
             hosts = policy["hosts"]
             require(isinstance(hosts, list) and hosts and all(isinstance(h, str) for h in hosts)

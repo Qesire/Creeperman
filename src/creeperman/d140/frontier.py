@@ -344,6 +344,9 @@ class Frontier(ProviderBudget):
             if row["prior"]:
                 result.update(reason=row["reason"], prior=decode(row["prior"]))
             return result
+        if (self.directory_registry and requests_max and task["contract"].startswith("directory-")
+                and task["provider"] not in self.directory_registry.base):
+            requests_max = max(requests_max, self.discovery["providers"][task["provider"]]["requests_max"])
         parts, existing = ([task], []) if prior else coverage.partition(db, task)
         created = []
         now = self.clock()

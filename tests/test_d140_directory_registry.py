@@ -192,3 +192,88 @@ def test_alternative_botanical_listing_recovers_paid_redirect_on_same_clock(tmp_
         task, = db.execute("SELECT description,requests_max FROM tasks")
         assert decode(task[0])["origin_family"] == "botany" and task[1] == 3
         assert db.execute("SELECT requests FROM providers WHERE provider='botanical'").fetchone()[0] == 5
+
+
+@pytest.mark.parametrize("initial", [2, 3])
+def test_registered_archive_uses_approved_requests_through_calendar_month_and_worker(tmp_path, initial):
+    node, hub, ctrl = pair(tmp_path, REMOTE)
+    path = tmp_path/"registry.json"
+    approve(path, peer=entry(requests=initial))
+    rules = [(301, {"Location": "/home/robots.txt"}, b""), (200, {}, b"User-agent: *\nAllow: /\n")]
+    failed = rules if initial == 2 else []
+    owner = feed.Feed(ctrl, tmp_path/"idx", providers={}, growth=config(tmp_path/"profile.json"), acquire=True,
+                      opener=responses(*failed, *rules, (200, {}, CALENDAR), *rules, (200, {}, MONTH)))
+    with ThreadPoolExecutor(1) as pool:
+        if initial == 2:
+            owner.once(pool)
+            assert "request_grant_exhausted" in owner.problems["learned-"+fingerprint(REMOTE)]
+            approve(path, peer=entry(requests=3))
+            # A different Frontier commits the raise before this feed notices it.
+            hub.directory_registry.refresh(hub)
+        assert sum(owner.once(pool)["created"].values()) == 1
+        assert not owner.problems
+    worker = Worker(Outbox(tmp_path/"worker", "a", "recorded", soft=128*MIB, hard=256*MIB, reserve=0),
+                    hub, opener=responses(*rules, (200, {}, b"<html>Project page</html>")))
+    try:
+        assert worker.tick()["state"] == "complete"
+    finally:
+        worker.close()
+    with database(node.frontier().path) as db:
+        grants = db.execute("SELECT requests_max,reason FROM discovery_attempts ORDER BY rowid")
+        prior = [(2, "request_grant_exhausted")] if initial == 2 else []
+        assert [tuple(row) for row in grants] == prior + [(3, "directory_index_received")]*2
+        task, = db.execute("SELECT requests_max FROM tasks")
+        assert task[0] == 3
+        assert db.execute("SELECT requests FROM providers WHERE provider='peer'").fetchone()[0] == 9 + len(failed)
+
+
+def test_raise_updates_unclaimed_stock_and_charges_full_search_chain(tmp_path):
+    from creeperman.d140.directory_forecast import _fundable
+
+    _, hub, ctrl = pair(tmp_path, REMOTE)
+    path = tmp_path/"registry.json"
+    service = entry()
+    service["policy"]["requests"] = 15
+    approve(path, peer=service)
+    owner = controller(ctrl, tmp_path, CALENDAR, MONTH)
+    with ThreadPoolExecutor(1) as pool:
+        owner.once(pool)
+    root = owner.indexes["learned-"+fingerprint(REMOTE)]
+    with database(hub.path) as db:
+        assert db.execute("SELECT requests_max FROM tasks").fetchone()[0] == 2
+    service["grant"]["requests_max"] = 3
+    approve(path, peer=service)
+    hub.directory_registry.refresh(hub)
+    with database(hub.path) as db:
+        assert tuple(db.execute("SELECT requests_max,state FROM tasks").fetchone()) == (3, "READY")
+        assert db.execute("SELECT requests FROM providers WHERE provider='peer'").fetchone()[0] == 4
+        # 11 left. Calendar, month and article each reserve three.
+        assert _fundable(hub, db, hub.clock(), "peer", [root]) == 1
+        assert _fundable(hub, db, hub.clock(), "peer", [root], reading=True) == 2
+
+
+def test_raise_during_get_keeps_inflight_attempt_and_task_boundaries(tmp_path):
+    _, hub, ctrl = pair(tmp_path, REMOTE)
+    path = tmp_path/"registry.json"
+    approve(path, peer=entry())
+    owner = controller(ctrl, tmp_path, CALENDAR, MONTH)
+    with ThreadPoolExecutor(1) as pool:
+        owner.once(pool)
+    get = responses(RULES, (200, {}, b"<html>Archive entry</html>"))
+
+    def raise_during_get(url, agent, timeout):
+        if url.endswith("/robots.txt"):
+            approve(path, peer=entry(requests=3))
+            ctrl.directory_registry.refresh(ctrl)
+        return get(url, agent, timeout)
+
+    worker = Worker(Outbox(tmp_path/"worker", "a", "recorded", soft=128*MIB, hard=256*MIB, reserve=0),
+                    hub, opener=raise_during_get)
+    try:
+        assert worker.tick()["state"] == "complete"
+    finally:
+        worker.close()
+    assert ctrl.discovery["providers"]["peer"]["requests_max"] == 3
+    with database(hub.path) as db:
+        assert tuple(db.execute("""SELECT t.requests_max,a.requests_max,a.requests
+                                   FROM tasks t JOIN attempts a USING(task_id)""").fetchone()) == (2, 2, 2)

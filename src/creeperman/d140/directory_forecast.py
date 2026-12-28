@@ -174,7 +174,7 @@ def _supply(hub, db, now, index, limit, nodes, rooms, lead, download, last_wave,
 
 def _fundable(hub, db, now, name, indexes, *, reading=False):
     """Original reservations left after the cheapest witnessed chain on this host."""
-    from .directory_feed import index_requests, original_requests, _family, remaining_hops
+    from .directory_feed import index_requests, original_requests, _family, remaining_hops, request_reservation
 
     due, busy = db.execute("SELECT next_epoch,busy_until FROM providers WHERE provider=?",
                            (name,)).fetchone()
@@ -185,12 +185,13 @@ def _fundable(hub, db, now, name, indexes, *, reading=False):
     best = 0
     for index in indexes:
         later = remaining_hops(index) - 1
-        requests = 2 * later
+        requests = request_reservation(hub, name, 2) * later
         volume = lookup_size * later
         if not reading:
-            requests += index_requests(index.key)
+            requests += request_reservation(hub, name, index_requests(index.key))
             volume += lookup_size
-        best = max(best, min((count - requests) // original_requests(_family(index.key)),
+        per_original = request_reservation(hub, name, original_requests(_family(index.key)))
+        best = max(best, min((count - requests) // per_original,
                              (size - volume) // (4*MIB)))
     return best
 
