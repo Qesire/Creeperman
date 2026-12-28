@@ -112,7 +112,9 @@ class ProviderBudget:
                 outlet = outlets.reserve(db, row["provider"], node, attempt, now, expires)
                 if outlet is False:
                     return None
-            busy = 0 if outlet else parallel.reserve(db, state, row["provider"], attempt, now, expires)
+            busy = 0 if outlet else parallel.reserve(
+                db, state, row["provider"], attempt, now, expires,
+                probe_timeout=self.limits.timeout if node is not None else None)
             if busy is None:
                 busy = expires + interval
             db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?

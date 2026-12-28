@@ -685,6 +685,25 @@
         "window_seconds": 3600
       }
     },
+    "gamecityjp": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.gamecity.ne.jp"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
     "goldsheet": {
       "grant": {
         "bytes_max": 3145728,
@@ -755,6 +774,25 @@
         "bytes": null,
         "hosts": [
           "history.hanover.edu"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "hatenajp": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "magazine.hatenastaff.com"
         ],
         "interval_s": 0,
         "requests": null,
@@ -1231,6 +1269,25 @@
         "bytes": null,
         "hosts": [
           "www.lgrossman.com"
+        ],
+        "interval_s": 0,
+        "requests": null,
+        "window_seconds": 3600
+      }
+    },
+    "movinjp": {
+      "grant": {
+        "bytes_max": 3145728,
+        "requests_max": 3
+      },
+      "parallel": true,
+      "policy": {
+        "adaptive": {
+          "initial_s": 5
+        },
+        "bytes": null,
+        "hosts": [
+          "www.movin.co.jp"
         ],
         "interval_s": 0,
         "requests": null,

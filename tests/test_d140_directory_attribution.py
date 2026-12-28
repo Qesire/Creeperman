@@ -254,7 +254,11 @@ def test_refresh_checks_original_cards_and_rejects_changed_approval(journal, tmp
     actions.write_bytes(wire(approval(3, route("url", search=0, card=0))))
     assert refresh(db, history, actions, cards, initial=[], now=30)["strategy"]["serial"]["objects"] == 1
     before = history.read_bytes()
-    assert decode(before)["searches"][0]["attribution"]["providers"]["journal"]["objects"] == 1
+    result = decode(before)["searches"][0]["attribution"]
+    assert result["providers"]["journal"]["objects"] == 1
+    assert result["mature_at"] == 12
+    assert refresh(db, history, actions, cards, initial=[], now=31)["searches"] == decode(before)["searches"]
+    assert history.read_bytes() == before
     actions.write_bytes(wire(approval(3, route("other", search=0, card=0))))
     with pytest.raises(ValueError, match="URL mismatch"):
         refresh(db, history, actions, cards, initial=[], now=31)
@@ -262,3 +266,122 @@ def test_refresh_checks_original_cards_and_rejects_changed_approval(journal, tmp
     with pytest.raises(ValueError, match="digest mismatch"):
         refresh(db, history, actions, cards, initial=[], now=32)
     assert history.read_bytes() == before
+
+
+def test_late_replacement_cannot_demote_or_postpone_an_earlier_cohort(journal):
+    rows = [query("serial"), query("review", 4), query("directory", 2500), query("directory", 4000)]
+    actions = [approval(10, route("early", search=0), route("slow", "weekly", search=1))]
+    deliver(journal, "early", start=2037)
+    deliver(journal, "slow", "weekly", task="slow", attempt="slow", start=5514)
+    journal.execute("UPDATE attempts SET expires=9000")
+    first = attribute(journal, rows, actions, initial=[], now=5000)
+    assert first["maturity_s"] == 2038
+    assert first["strategy"]["directory"]["mature"] == 1
+    assert first["strategy"]["review"]["objects"] == 0
+
+    # The second provider's first receipt arrives 5512 s after the search.
+    # It updates credit and future deadlines, not existing deadlines.
+    inherited = first["searches"] + [query("directory", 5517)]
+    second = attribute(journal, inherited, actions, initial=[], now=5518)
+    assert second["maturity_s"] == 5512
+    assert second["strategy"]["review"]["objects"] == 1
+    assert second["strategy"]["directory"]["mature"] == 1
+    observed = [r["attribution"] for r in second["searches"]]
+    assert [r["mature_at"] for r in observed] == [2039, 2042, 4538, 6038, 11029]
+    assert [r["mature"] for r in observed] == [True, True, True, False, False]
+    assert second == attribute(journal, second["searches"], actions, initial=[], now=5518)
+    third = attribute(journal, second["searches"], actions, initial=[], now=6038)
+    assert third["strategy"]["directory"]["mature"] == 2
+    assert first["searches"][1]["attribution"]["delivery_s"] is None
+
+
+def test_fast_api_only_defers_the_decision_until_an_actual_delivery(journal):
+    rows = [query(), query("review", 8)]
+    actions = [approval(3, route("issue", search=0))]
+    deliver(journal, "issue")
+    cold = attribute(journal, rows, actions, initial=[], now=11)
+    assert all(not r["attribution"]["mature"] and "mature_at" not in r["attribution"]
+               for r in cold["searches"])
+    warm = attribute(journal, cold["searches"], actions, initial=[], now=12)
+    assert warm["maturity_s"] == 11
+    assert warm["strategy"]["serial"]["objects"] == 1
+    assert warm["strategy"]["review"]["pending"] == 1
+    assert warm["searches"][1]["attribution"]["mature_at"] == 19
+    # Do not lock credit to the deadline. Current receipts remain mandatory.
+    journal.execute("DELETE FROM document_receipts")
+    missing = attribute(journal, warm["searches"], actions, initial=[], now=19)
+    assert missing["strategy"]["serial"]["mature"] == 1
+    assert missing["strategy"]["serial"]["objects"] == 0
+    assert missing["strategy"]["review"]["mature"] == 1
+
+
+def test_maturity_clock_stays_with_the_exact_search_and_result_card(journal):
+    row = query(query="issue", count=2, sha256="b"*64)
+    first = attribute(journal, [row], [], initial=[], now=20, maturity_s=6)
+    saved, = first["searches"]
+    assert saved["attribution"]["mature_at"] == 7
+    unchanged = attribute(journal, [dict(saved, delivery_s=18, provider="weekly")], [], initial=[], now=21)
+    assert unchanged["searches"][0]["attribution"]["mature_at"] == 7
+    for change in (dict(query="other"), dict(strategy="review"), dict(start=0),
+                   dict(at=3), dict(count=1), dict(sha256="a"*64)):
+        new = attribute(journal, [dict(saved, **change)], [], initial=[], now=21, maturity_s=40)
+        assert not new["searches"][0]["attribution"]["mature"]
+    with pytest.raises(ValueError, match="regressed"):
+        attribute(journal, [saved], [], initial=[], now=6)
+    modified = dict(saved, attribution=dict(saved["attribution"], mature_at=3))
+    reset = attribute(journal, [modified], [], initial=[], now=21, maturity_s=40)
+    assert not reset["searches"][0]["attribution"]["mature"]
+    with pytest.raises(ValueError, match="invalid search attribution"):
+        attribute(journal, [dict(row, attribution=[])], [], initial=[], now=21)
+
+
+def test_migration_preserves_informed_legacy_misses_but_not_api_only_clocks(journal):
+    actions = [approval(3, route("issue", search=0))]
+    deliver(journal, "issue")
+    first = attribute(journal, [query(), query("review", 8)], actions, initial=[], now=20)
+    old = first["searches"]
+    for item in old:
+        item["attribution"].pop("mature_at")
+        item["attribution"].pop("maturity_key")
+    assert all(r["attribution"]["mature"] for r in old)
+    # Older journals persisted the mature bit but no per-search deadline.
+    old[0]["delivery_s"] = 22
+    migrated = attribute(journal, old, actions, initial=[], now=24)
+    assert migrated["strategy"]["review"]["mature"] == 1
+    assert migrated["searches"][1]["attribution"]["mature_at"] == 24
+    again = attribute(journal, migrated["searches"], actions, initial=[], now=25)
+    assert again["searches"] == migrated["searches"]
+    cold = attribute(journal, old[1:], [], initial=[], now=25)
+    assert cold["strategy"]["review"]["pending"] == 1
+    assert "mature_at" not in cold["searches"][0]["attribution"]
+
+
+def test_explicit_maturity_does_not_precede_a_search_result(journal):
+    result = attribute(journal, [query()], [], initial=[], now=2, maturity_s=0)
+    assert result["strategy"]["serial"]["mature"] == 1
+    assert result["searches"][0]["attribution"]["mature_at"] == 2
+
+
+def test_pending_wins_cover_all_pending_trials_and_only_one_per_fresh_group():
+    from creeperman.d140.directory_search import choose
+    from math import ceil, sqrt
+    history = []
+    def add(tag, mature, providers):
+        history.append(dict(query=str(len(history)), strategy=tag, elapsed_s=0.4,
+                            attribution=dict(mature=mature, providers=providers)))
+    for _ in range(3):
+        for tag in ("directory", "review", "serial"):
+            add(tag, True, {})
+    for i in range(3):
+        add("directory", False, {"g"+str(i):dict(objects=1, delivery_s=10)})
+        add("review", False, {"single":dict(objects=5000, delivery_s=1)} if i == 0 else {})
+        add("serial", False, {})
+    plan = choose(dict(independent_needed=1), history)
+    assert plan["pending_first"] == dict(directory=3, review=1, serial=0)
+    assert plan["pending_lower"] == dict(directory=.5, review=.25, serial=.125)
+    assert plan["strategy"] == "directory"
+    assert plan["weights"]["serial"] == pytest.approx(.2 + 1/ceil(sqrt(len(history))))
+    assert plan["attribution"]["review"]["objects"] == 0
+    history[9]["attribution"]["providers"].clear()
+    replay = choose(dict(independent_needed=1), history)
+    assert replay["pending_lower"]["directory"] == .375

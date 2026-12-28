@@ -9,13 +9,16 @@ import re
 from urllib.parse import urlsplit
 
 from . import comet_archive, cpcw_calendar, edition_calendar, education_newsletters
-from . import software_archives, technology_archives, volunteer_calendar
+from . import japanese_newsletters, software_archives, technology_archives, volunteer_calendar
 from .directory_growth import public
 
 
 # Match publication paths, independently of operator-chosen budget names.
 _READERS = {
     cpcw_calendar.HOST: ("cpcw", cpcw_calendar.PATH, cpcw_calendar),
+    "www.movin.co.jp": ("movinjp", r"/consulinfo/mm/bn(?:1999|200[01])[.]html", japanese_newsletters),
+    "magazine.hatenastaff.com": ("hatenajp", r"/archive/2001", japanese_newsletters),
+    "www.gamecity.ne.jp": ("gamecityjp", r"/angelique/magazine/backno/backno[.]htm", japanese_newsletters),
     "followmehere.com": ("fmhere", r"/(?:199[6-9]|200[01])/(?:0[1-9]|1[012])/(?:page/[1-9][0-9]*/)?", volunteer_calendar),
     "www.steevithak.com": ("steev", r"/(?:199[6-9]|200[01])/(?:0[1-9]|1[012])/(?:page/[1-9][0-9]*/)?", volunteer_calendar),
     "www.perl.com": ("perlweekly", r"/authors/(?:mark-jason-dominus|simon-cozens)/(?:page/[1-9][0-9]*/)?", volunteer_calendar),

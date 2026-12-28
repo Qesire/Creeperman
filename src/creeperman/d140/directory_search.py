@@ -197,12 +197,28 @@ def choose(forecast, history):
         # arm can win turns without first paying off its entire old history.
         horizon = ceil(sqrt(len(history)))
         spent = Counter(r["strategy"] for r in history[-horizon:])
+        # Allow a proven first delivery to help before P90, without
+        # dividing by only the fast queries. Each pending search enters
+        # the denominator and each new productive group earns at most 1.
+        pending_first = Counter()
+        for row in history:
+            item = row.get("attribution")
+            if item and not item["mature"]:
+                pending_first[row["strategy"]] += sum(
+                    provider["objects"] > 0 for provider in item["providers"].values())
+        lower = {}
         for key in available:
             sample = measured.get(key, {})
             score = sample["score"] if sample.get("mature") else groups.get(key, {}).get("score", .5)
+            if sample.get("mature") and sample["pending"]:
+                n = sample["mature"] + 2
+                lower[key] = round((n * score + pending_first[key]) / (n + sample["pending"]), 8)
+                score = max(score, lower[key])
             weights[key] = 1/horizon + score
         evidence = dict(attribution=measured, recent=dict(spent), weights=weights,
                         replacement_p90_s=_p90(replacements))
+        if lower:
+            evidence.update(pending_first=dict(pending_first), pending_lower=lower)
     tag = min(available, key=lambda key: (spent[key]+1) / weights[key])
     return dict(state="requested", strategy=tag, query=available[tag], completed=len(seen),
                 reason="independent_shortfall" if demand else "search_latency",

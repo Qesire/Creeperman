@@ -3330,6 +3330,21 @@
       "provider": "cpcw",
       "strategy": "serial",
       "url": "https://software-archive.tifan.la/%E7%94%B5%E8%84%91%E6%8A%A5/index.html"
+    },
+    {
+      "provider": "movinjp",
+      "strategy": "serial",
+      "url": "https://www.movin.co.jp/consulinfo/mm/bn2001.html"
+    },
+    {
+      "provider": "hatenajp",
+      "strategy": "serial",
+      "url": "https://magazine.hatenastaff.com/archive/2001"
+    },
+    {
+      "provider": "gamecityjp",
+      "strategy": "serial",
+      "url": "https://www.gamecity.ne.jp/angelique/magazine/backno/backno.htm"
     }
   ]
 }

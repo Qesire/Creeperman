@@ -412,3 +412,67 @@ def test_redirected_pending_robots_zero_retry_does_not_spin(mono):
     assert source.cost["requests"] == 2 and source.cost["retry_after_s"] == 30
     with pytest.raises(Stop, match="^source_http_202$"):
         get(lane(responses((202, {}, b"")), provider="other"))
+
+
+def test_cold_fleet_probes_once_then_reopens_measured_window(tmp_path, mono):
+    """Reproduce a restart with 15 learned slots and no fresh robots response."""
+    from test_d140_waves import release_body
+
+    nodes = ("w", "peer", "third")
+    f = enabled(Fleet(tmp_path, nodes=nodes), claimants=list(nodes))
+    for i in range(18):
+        f.enqueue(cdx(f"page{i}.org"), f"page{i}", online=True)
+    with database(f.central.path, write=True) as db:
+        db.execute("UPDATE origin_windows SET width=15,peak=15")
+        db.execute("UPDATE provider_feedback SET updated=?,observations=100", (f.now-626,))
+
+    def wave():
+        def claim(n):
+            return f.central.claim_batch(n, f.claim(n, available_outbox_bytes=20 << 20))
+        with ThreadPoolExecutor(3) as pool:
+            replies = list(pool.map(claim, nodes*5))
+        return [t for r in replies for t in r["tasks"]]
+
+    first, = wave()
+    tx = lane(responses((429, {"Retry-After": "12"}, b"")), controller=f.central,
+              clock=f.clock, lease=first)
+    reason = refuse(tx)
+    assert reason == "service_backoff_429" and tx.cost["requests"] == 1
+    f.now += 1
+    mono[0] += 1
+    with database(f.central.path) as db:
+        owner = db.execute("SELECT node_id FROM attempts").fetchone()[0]
+    reply = f.box.prepare_report(first, "retry", reason, tx.cost)
+    reply["node_id"] = owner
+    f.central.report_batch(owner, reply)
+    with database(f.central.path) as db:
+        assert db.execute("SELECT requests FROM providers").fetchone()[0] == 1
+        assert tuple(db.execute("SELECT width,pressure FROM origin_windows").fetchone()) == (7, 1)
+    f.now += 11
+    assert not wave()
+    f.now += 1
+    probe, = wave()
+    with database(f.central.path) as db:
+        owner = db.execute("SELECT node_id FROM attempts WHERE attempt_id=?", (probe["attempt_id"],)).fetchone()[0]
+    f.now += 1
+    released = f.central.claim_batch(owner, f.claim(owner, limit=0, renew=release_body(probe)))
+    assert released["renewal"]["active"]
+    # Do not wait for parsing, a second timeout or the final report.
+    assert len(wave()) == 7
+
+
+def test_cold_probe_leaves_other_origins_open_and_lost_probe_cannot_freeze_its_peers(tmp_path):
+    from test_d140_cross_origin import setup as origins
+    from test_d140_provider_rounds import stock, take
+
+    f = origins(tmp_path)
+    stock(f)
+    with database(f.central.path, write=True) as db:
+        db.execute("UPDATE provider_feedback SET updated=? WHERE provider='provider'", (f.now-626,))
+    assert take(f, limit=4) == ["provider", "other", "other", "other"]
+    assert take(f, "peer", limit=3) == ["other"] * 3
+    f.now += f.central.limits.timeout
+    assert take(f, limit=3) == ["provider", "other", "other"]
+    with database(f.central.path) as db:
+        assert db.execute("SELECT count(*) FROM origin_grants WHERE provider='provider'").fetchone()[0] == 2
+        assert db.execute("SELECT requests FROM providers WHERE provider='provider'").fetchone()[0] == 4

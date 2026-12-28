@@ -148,6 +148,41 @@ def _deliveries(db, owners, approved, urls, tasks, now):
     return seen
 
 
+def _legacy(item):
+    return ("mature_at" not in item and "maturity_key" not in item
+            and type(item.get("mature")) is bool and isinstance(item.get("providers"), dict))
+
+
+def _maturity(row, index, previous, wait, now, legacy_feedback):
+    """Keep the first informed deadline, never the projected delivery counts."""
+    def binding(deadline):
+        # Position and card identify this search across journal replacements.
+        # Receipt fields such as provider and delivery_s change after launch.
+        return fingerprint([index, row["strategy"], row.get("query"), row["start"], row["at"],
+                            row.get("elapsed_s"), row.get("sha256"), row.get("count"), deadline])
+
+    result = row["attribution"]
+    when = previous.get("mature_at")
+    if when is not None and previous.get("maturity_key") == binding(when):
+        require(seconds(when) >= row["at"] and type(previous.get("mature")) is bool,
+                "invalid search maturity clock")
+        require(not previous["mature"] or now >= when, "search maturity clock regressed")
+        result.update(mature=now >= when, mature_at=when, maturity_key=previous["maturity_key"])
+        return
+    if legacy_feedback and _legacy(previous) and previous["mature"]:
+        # A legacy journal recorded eligibility, not its exact timestamp.
+        # The first migration snapshot is a conservative upper bound.
+        when = now
+    elif wait is None:
+        # API latency alone measures when the cards came back. Keep the
+        # search pending until a real delivery supplies an observation age.
+        result["mature"] = False
+        return
+    else:
+        when = max(row["at"], seconds(row["start"] + wait))
+    result.update(mature=now >= when, mature_at=when, maturity_key=binding(when))
+
+
 def attribute(db, searches, actions, *, initial, now, maturity_s=None, children=()):
     """Compute an idempotent search-history copy under the caller's read snapshot.
 
@@ -156,12 +191,21 @@ def attribute(db, searches, actions, *, initial, now, maturity_s=None, children=
     provider, index_url and index_sha256, and either a task_id (Feed admission)
     or url (intermediate page). Explicit reviewed calendar rows in actions
     already carry this information. Search positions are zero-based.
+
+    Pass the previous output rows on refresh. maturity_s is the current
+    estimate for new searches. The API-only estimate remains provisional.
+    A supplied maturity_s explicitly defines the observation age for new rows.
     """
     now = seconds(now)
     if maturity_s is not None:
         seconds(maturity_s)
-    rows = [dict(row, attribution=dict(providers={}, delivery_s=None)) for row in searches]
+    rows = [dict(row) for row in searches]
+    previous = []
     for row in rows:
+        old = row.get("attribution", {})
+        require(isinstance(old, dict), "invalid search attribution")
+        previous.append(old)
+        row["attribution"] = dict(providers={}, delivery_s=None)
         require(seconds(row["start"]) <= seconds(row["at"]) <= now, "invalid search clock")
     owners, approved, edges = _ownership(rows, actions, initial, now)
     urls, tasks = _paths(db, owners, approved, edges, children, now)
@@ -177,12 +221,15 @@ def attribute(db, searches, actions, *, initial, now, maturity_s=None, children=
             if result["delivery_s"] is None or delay < result["delivery_s"]:
                 result["delivery_s"] = delay
         result["providers"][name] = dict(objects=len(originals), delivery_s=delay)
+    direct = [seconds(r["delivery_s"]) for r in rows if r.get("delivery_s") is not None]
+    informed = maturity_s is not None or bool(direct or delays)
     if maturity_s is None:
-        maturity_s = max(_p90([seconds(r["elapsed_s"]) for r in rows]),
-                         _p90([seconds(r["delivery_s"]) for r in rows if r.get("delivery_s") is not None]),
-                         _p90(delays))
-    for row in rows:
-        row["attribution"]["mature"] = now - row["start"] >= maturity_s
+        maturity_s = max(_p90([seconds(r["elapsed_s"]) for r in rows]), _p90(direct), _p90(delays))
+    legacy_feedback = any(_legacy(old) and (row.get("delivery_s") is not None
+                          or (old.get("delivery_s") is not None and seconds(old["delivery_s"]) <= now-row["start"]))
+                          for row, old in zip(rows, previous))
+    for i, row in enumerate(rows):
+        _maturity(row, i, previous[i], maturity_s if informed else None, now, legacy_feedback)
     return dict(searches=rows, strategy=summarize(rows), maturity_s=maturity_s)
 
 

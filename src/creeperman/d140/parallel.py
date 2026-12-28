@@ -36,12 +36,12 @@ def enable(db, providers):
             db.execute("DELETE FROM origin_windows WHERE provider=?", (key,))
 
 
-def reserve(db, state, key, attempt, now, expires):
-    window = db.execute("""SELECT w.width,f.header_rate,f.robots FROM origin_windows w
+def reserve(db, state, key, attempt, now, expires, *, probe_timeout=None):
+    window = db.execute("""SELECT w.width,f.header_rate,f.robots,f.updated,f.failures FROM origin_windows w
                            JOIN provider_feedback f USING(provider) WHERE provider=?""", (key,)).fetchone()
     if not window:
         return None
-    width, rate, robots = window
+    width, rate, robots, updated, failures = window
     # A declared minimum inter-request time requires one global clock.
     if max(state["interval"], rate, robots) > 0:
         width = 1
@@ -51,7 +51,16 @@ def reserve(db, state, key, attempt, now, expires):
     db.execute("INSERT INTO origin_grants VALUES(?,?,?)", (attempt, key, expires + state["interval"]))
     db.execute("""UPDATE origin_windows SET granted=granted+1,peak=max(peak,?) WHERE provider=?""",
                (count + 1, key))
-    return until(db, key, width, now)
+    busy = until(db, key, width, now)
+    # After a refusal or a full transport timeout without feedback, avoid
+    # opening a whole persisted window of simultaneous cold robots GETs.
+    # Reserve one real job across the fleet. A network completion replaces
+    # this hint immediately. If the probe disappears, the next slot can try
+    # after one socket timeout. Keep its grant and all provider floors intact.
+    if (probe_timeout and width > 1 and
+            (failures or (updated is not None and now - updated >= probe_timeout))):
+        busy = max(busy, min(expires, now + probe_timeout))
+    return busy
 
 
 def until(db, key, width, now):
