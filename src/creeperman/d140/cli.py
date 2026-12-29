@@ -358,7 +358,8 @@ class Node:
             opts = dict(cfg[cmd.replace("-", "_")])
             history = cfg.get("supply", {}).get("history")
             with inventory_databases(self.path(history) if history else None,
-                                     kind=self.kind) as (_, queue, checksum):
+                                     kind=self.kind, cache=frontier.path.parent / "verified-history"
+                                     if cmd == "directory-feed" else None) as (_, queue, checksum):
                 if cfg.get("isolation") == "old_provider_paused" and frontier.providers and queue is not None:
                     seed_provider_history(frontier, queue, checksum)
                 if cmd == "directory-feed":
@@ -647,7 +648,11 @@ def _run(job, args, *, changed=None, publisher=None):
                 failures = min(6, failures + 1)
                 result = {"state": "unavailable", "error": type(exc).__name__,
                           "retry_after_s": max(getattr(exc, "retry_after_s", None) or 0, 30 * 2**(failures-1))}
-        _log({**result, "at": time.time(), "elapsed_ms": round((time.monotonic()-started)*1000)})
+        logged = result
+        if args.command == "directory-feed" and args.continuous and getattr(args, "acquire", False):
+            from .directory_tail import compact
+            logged = compact(result)
+        _log({**logged, "at": time.time(), "elapsed_ms": round((time.monotonic()-started)*1000)})
         if not args.continuous:
             return
         if result["state"] in ("replenishing", "consumed", "complete", "partial", "blocked", "terminal", "retry"):

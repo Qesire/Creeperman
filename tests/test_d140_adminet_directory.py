@@ -48,6 +48,15 @@ def test_matched_native_selector_preserves_exact_bytes_and_date():
     assert material_routes.identify(dict(url=BASE+"archive.html")) == ("metadata_only", (guide.RECIPE,))
 
 
+def test_redundant_title_opener_preserves_exact_issue_date():
+    raw = issue(day()).replace(b"<title>", b"<TITLE>\n<title>").replace(b"</title>", b"</title>\n</TITLE>")
+    entry, = guide.entries(ISSUE, raw)
+    assert entry["witness"]["edition"] == "2000-04-30"
+    assert entry["witness"]["input_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert not guide.entries(ISSUE, raw.replace(b"2000</title>", b"1999</title>"))
+    assert not guide.entries(ISSUE, raw.replace(b"<title>", b"comment<title>"))
+
+
 def test_early_definition_lists_and_short_title():
     volume = BASE+"new9601.html"
     banner = BANNER.replace("What's", "What is")

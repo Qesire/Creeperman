@@ -18,6 +18,50 @@ from test_d140_education_catalog import EARLY, REVIEW, URL
 BODY = REVIEW + b'\n<a href="https://library.example.org/archive/">Newsletter</a>'
 
 
+def test_tail_late_retirement_after_progress_and_restart(live, tmp_path):
+    from creeperman.d140 import directory_tail
+    hub, inbox, produce, receive, db, _ = live
+    first = produce()
+    assert directory_tail.ingest(db, hub.path, inbox.incoming, (0, 0), size=1, now=1) == (
+        0, 1, {"pending": 1})
+    produce(1, (404, {}, b""))
+    assert directory_tail.ingest(db, hub.path, inbox.incoming, (0, 0), size=1, now=1)[0] == 1
+    db.commit()
+    receive()
+    with database(tmp_path/"growth.sqlite", write=True) as second:
+        assert directory_tail.ingest(second, hub.path, inbox.incoming, (0, 0), now=10) == (1, 0, {})
+        assert directory_tail.ingest(second, hub.path, inbox.incoming, (0, 0), now=20) == (0, 0, {})
+        data = growth.projection(second)
+        assert data["leads"][0]["witness"]["attempt_id"] == first["attempt_id"]
+        assert data["stats"]["education"]["objects"] == 1
+        assert data["stats"]["education"]["failures"] == 1
+        with pytest.raises(ValueError):
+            directory_tail.ingest(second, hub.path, inbox.incoming, (1, 0))
+
+
+def test_tail_activation_boundary_and_marker(live, tmp_path):
+    from creeperman.d140 import directory_tail
+    hub, inbox, produce, receive, db, _ = live
+    produce()
+    receive()
+    produce(1, (404, {}, b""))
+    assert directory_tail.ingest(db, hub.path, inbox.incoming, (1, 0)) == (1, 1, {})
+    assert growth.statistics(db)["education"]["objects"] == 0
+    db.execute("UPDATE growth_cursor SET aid='foreign'")
+    with pytest.raises(ValueError, match="cursor changed"):
+        directory_tail.ingest(db, hub.path, inbox.incoming, (1, 0))
+
+
+def test_compact_is_log_only():
+    from creeperman.d140.directory_tail import compact
+    original = {"created": {"paid": 0, "new": 3}, "pending": {"old": 0},
+                "forecast": {"shortfall": 1, "search_order": ["new"]}}
+    assert compact(original) == {"created": {"new": 3}, "pending": {}, "forecast": {"shortfall": 1}}
+    assert "paid" in original["created"] and "search_order" in original["forecast"]
+    many = {str(i): "cooldown" for i in range(300)}
+    assert compact({"pending": dict(many, stock=4)}) == {"pending_states": {"cooldown": 300}, "pending_items": 4}
+
+
 @pytest.fixture
 def live(tmp_path):
     hub, worker, _ = setup(tmp_path)
@@ -51,6 +95,30 @@ def live(tmp_path):
 
         yield hub, inbox, produce, receive, db, poll
     worker.close()
+
+
+def test_earned_feedback_rechecks_debit_and_is_idempotent(live):
+    from creeperman.d140 import directory_returns
+    from creeperman.d140.common import bind
+    hub, inbox, produce, receive, db, poll = live
+    first = produce()
+    receive()
+    assert poll() == 1
+    bind(db, "growth", [growth.SCHEMA, "recorded"])
+    batch = db_batch(hub, first["attempt_id"])
+    entry, = education_catalog.entries(URL, BODY)
+    inbox.incoming.rename(inbox.root/"evidence")
+    with pytest.raises(ValueError, match="paid history"):
+        directory_returns.update(db, hub.path, inbox.root, [(batch, "other", entry)])
+    for changed in (1, 0):
+        counts = directory_returns.update(db, hub.path, inbox.root, [(batch, "education", entry)])
+        assert counts == dict(originals=1, updated=changed, pairs=1)
+        assert growth.statistics(db)["education"]["distinct_pairs"] == 1
+
+
+def db_batch(hub, aid):
+    with database(hub.path) as db:
+        return db.execute("SELECT batch_id FROM batches WHERE attempt_id=?", (aid,)).fetchone()[0]
 
 
 def test_late_ack_review_restart_and_no_double_charge(live, tmp_path):

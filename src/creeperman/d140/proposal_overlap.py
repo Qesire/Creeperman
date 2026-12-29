@@ -36,7 +36,7 @@ def _entry(row):
             "different reference or hostname")
     pos = selector.get("position")
     require(isinstance(pos, list) and len(pos) == 2, "missing document position")
-    if w.get("recipe") == "webby-winners-v1":
+    if w.get("recipe") in ("webby-winners-v1", "philweb-printed-winners-v1"):
         # The award is a printed URL matched by the native text_url scanner.
         # Its location is a visible-text offset, never a hyperlink line number.
         require(pos[0] == "visible_character", "missing printed URL position")

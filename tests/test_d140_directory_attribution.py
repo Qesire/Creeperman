@@ -103,6 +103,19 @@ def test_only_fresh_search_groups_and_their_own_routes_receive_credit(journal):
     assert first == attribute(journal, first["searches"], actions, initial=["old"], now=50)
 
 
+def test_restricted_search_receipts_never_count_an_unrelated_task(journal):
+    deliver(journal,"2020",task="other",attempt="ignored")
+    deliver(journal,"1998",task="verified",attempt="target")
+    actions = [approval(3,route("2020",search=0),route("1998",search=0))]
+    def observed(tasks):
+        return attribute(journal,[query()],actions,initial=[],now=40,direct_tasks=tasks
+                         )["searches"][0]["attribution"]["providers"]["journal"]["objects"]
+    assert observed([])==0 and observed(["verified","verified"])==1
+    assert observed(["verified","other"])==2
+    journal.execute("UPDATE attempts SET late=1 WHERE attempt_id='target'")
+    assert observed(["verified"])==0
+
+
 def test_paid_calendar_children_require_causal_chain_and_exact_receipt(journal):
     page(journal, "a", "root", 4)
     page(journal, "b", "month", 7)

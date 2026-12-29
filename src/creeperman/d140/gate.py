@@ -168,7 +168,7 @@ def _sealed_editions(db):
     return queued
 
 
-def _demand(frontier, db, now, request, *, observe_pages=False, directory_limit=None, inventory=None):
+def _demand(frontier, db, now, request, *, observe_pages=False, directory_limit=None, inventory=None, refill_s=0):
     cfg = frontier.discovery
     if observe_pages:
         require(request["lane"] == "pages" and request.get("provider") in cfg["providers"],
@@ -201,7 +201,8 @@ def _demand(frontier, db, now, request, *, observe_pages=False, directory_limit=
         provider = request.get("provider")
         if provider and request["lane"] == "pages" and request.get("directory_index") is not None:
             from . import directory_stock
-            return directory_stock.demand(frontier, db, now, caps, nodes, rooms, provider, directory_limit, inventory)
+            return directory_stock.demand(frontier, db, now, caps, nodes, rooms, provider, directory_limit, inventory,
+                                          refill_s=refill_s if observe_pages else 0, index=request["directory_index"])
         # The first question (no URL) only wakes a discovery lane. Evaluate
         # its configured original providers independently. A real HTTP grant
         # must still pass the URL-bound, per-service check below.

@@ -153,7 +153,7 @@ def queries():
 _CANDIDATES = queries()
 
 
-def choose(forecast, history):
+def choose(forecast, history, *, prior=None):
     """Return one idempotent search request or None when peers cover demand."""
     require(isinstance(history, list), "invalid directory search history")
     spent, seen, delays, deliveries = Counter(), set(), [], []
@@ -187,7 +187,11 @@ def choose(forecast, history):
     available = {tag: q for tag, q in available.items() if q}
     if not available:
         return dict(state="queries_exhausted", completed=len(seen))
-    groups = forecast.get("strategy", {})
+    groups = dict(forecast.get("strategy", {}))
+    if prior:
+        from .directory_prior import search_scores
+        for k, score in search_scores(prior, history).items():
+            groups[k] = dict(score=score)
     # Keep the old cold-start order for journals without attribution.
     weights = {k: .5 + groups.get(k, {}).get("score", .5) for k in available}
     evidence = {}
@@ -244,7 +248,10 @@ class Planner:
             if revision != self.revision:
                 self.rows = decode(self.history.read_bytes())["searches"] if revision else []
                 self.revision = revision
-            plan = choose(forecast, self.rows) or dict(state="covered")
+            from .directory_prior import read
+            if not hasattr(self, "_advisory"):
+                self._advisory = read(self.path.parent.parent / "work-prior.json").get("searches", [])
+            plan = choose(forecast, self.rows, prior=self._advisory) or dict(state="covered")
         except (OSError, KeyError, ValueError, TypeError, OverflowError, AttributeError):
             plan = dict(state="invalid_history")
             self.revision, self.rows = None, []

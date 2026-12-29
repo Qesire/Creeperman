@@ -80,7 +80,8 @@ def prepare(inbox, entries, coordinator, version):
                         coordinator.review.policy_sha256, "empty review identity changed")
                 result[bid] = saved
             else:
-                if (inbox.root/"reviews"/bid/version/"prepared.json").exists():
+                from .review_store import access
+                if access(inbox.root/"reviews"/bid/version/"prepared.json").exists():
                     continue
                 result[bid] = build(entry, receipt, policy=coordinator.review.policy_sha256,
                                     authority=coordinator.binding["id"], reviewed=coordinator._meta("published_sha256"),

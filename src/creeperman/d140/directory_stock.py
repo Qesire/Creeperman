@@ -4,7 +4,7 @@ from __future__ import annotations
 from math import ceil
 
 from . import dispatch, pacing, publication
-from .common import integer
+from .common import MIB, integer
 
 
 def _p90(values):
@@ -121,7 +121,54 @@ def protects_download(frontier, db, now, provider, requests, size):
         (provider, now, count, volume, count-requests, volume-size)).fetchone())
 
 
-def demand(frontier, db, now, caps, nodes, rooms, provider, limit, metrics):
+def serial_reserve(reading, seconds, quota, per_item):
+    """Cover one observed feed pass plus a safety margin on a serial service.
+
+    Use actual completions, not failures or idle polls, and only grow the
+    existing buffer by what could be reserved in this window. A service with
+    no quota keeps its normal next-window floor. This never grants a request.
+    """
+    interval = reading["interval_s"]
+    if seconds <= .5 or not interval or reading["samples"] < 2 or not reading["completions_s"]:
+        return reading
+    rate = min(reading["completions_s"], 1 / interval)
+    available = min(reading["limit"], quota[0] // per_item, quota[1] // (4*MIB))
+    wave = ceil(rate * seconds)
+    return dict(reading, refill_s=round(seconds, 3),
+                low=max(reading["low"], min(available, wave + 1)),
+                target=max(reading["target"], min(available, wave + 1 + ceil(wave / 2))))
+
+
+def _verification(frontier, db, provider, index):
+    """A local re-read for a processed original produces no additional task.
+
+    The binding is local, never part of an incoming RPC. The normal grant
+    checks, origin limits, robots, and reserved worker downloads still apply.
+    """
+    binding = getattr(frontier, "_review_batch", None)
+    if not binding or binding[0] != index:
+        return False
+    from . import historical_review
+    from .common import decode, fingerprint
+    key, batch, expected = binding
+    row = db.execute("""SELECT t.description,b.manifest
+                      FROM batches b JOIN tasks t USING(task_id)
+                      WHERE b.batch_id=? AND b.state='CLEANED' AND b.receipt IS NOT NULL
+                      AND b.lost IS NULL AND t.state='PRODUCED' AND t.provider=?""",
+                     (batch, provider)).fetchone()
+    if not row:
+        return False
+    task, manifest = map(decode, row)
+    url = task["source_url"]
+    family = task["origin_family"]
+    return (task["data_kind"] == "recorded" and task["contract"] == f"directory-{family}-v1"
+            and family in historical_review.PARSERS
+            and historical_review.identify(url) == ("review_required", (historical_review.PARSERS[family].RECIPE,))
+            and manifest["binding"]["input"] == expected and key == "learned-"+fingerprint(url)
+            and frontier._learned_indexes.get(index) == url)
+
+
+def demand(frontier, db, now, caps, nodes, rooms, provider, limit, metrics, *, refill_s=0, index=None):
     """One shared target across all compatible claimants and same-site calendars."""
     cfg = frontier.discovery
     automatic = limit is None and cfg["auto_pending"]
@@ -131,6 +178,11 @@ def demand(frontier, db, now, caps, nodes, rooms, provider, limit, metrics):
     period = frontier.providers[provider]["window_seconds"]
     reading = measure(db, now, provider, cfg["online_s"], cfg["low"], limit,
                       search_horizon=max(cfg["online_s"], period), automatic=automatic)
+    if automatic and refill_s > .5 and reading["interval_s"] and reading["samples"] >= 2:
+        from .directory_feed import _family, original_requests, request_reservation
+        cost = request_reservation(frontier, provider, original_requests(_family(index)))
+        reading = serial_reserve(reading, min(refill_s, cfg["online_s"]),
+                                 effective_remaining(frontier, db, now, provider), cost)
     limit = reading["limit"]
     slots, shared, _ = dispatch.depth(db, now, list(nodes), reading["target"], nodes, rooms=rooms,
                                       published=(sorted(caps), provider))
@@ -145,6 +197,8 @@ def demand(frontier, db, now, caps, nodes, rooms, provider, limit, metrics):
             dict(provider=provider, now=now, maximum=limit)).fetchone()[0]
         metrics[provider] = dict(reading, ready=ready, occupied=used, provider_open=open_now)
     if ready >= reading["low"] or used >= limit:
+        if _verification(frontier, db, provider, index) and publication.room(frontier):
+            return 1, "verify_existing"
         return 0, "buffered"
     free = publication.room(frontier)
     if not free:

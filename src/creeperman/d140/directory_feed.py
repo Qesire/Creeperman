@@ -6,7 +6,8 @@ only selects a potential original; it cannot confer a website year.
 from __future__ import annotations
 
 import base64
-from collections import Counter
+from collections import Counter, deque
+from statistics import median
 from datetime import date
 import hashlib
 from html.parser import HTMLParser
@@ -600,12 +601,27 @@ def _page_group(roots, key):
     return family if family == "crln" or family in _GUIDES else roots.get(key)
 
 
+def review_root(key):
+    """Allow known edition parsers and their calendar parents, never an entire host."""
+    from .historical_review import PARSERS
+    return key == _BOTANY_KEY or key in issue_catalogs.CATALOGS or _family(key) in PARSERS
+
+
+def review_item(key, item):
+    from . import historical_review
+    family = item.get("origin_family", _family(key))
+    if family not in historical_review.PARSERS:
+        return False
+    route = historical_review.identify(item["url"])
+    return route == ("review_required", (historical_review.PARSERS[family].RECIPE,))
+
+
 class Feed:
     """One lookahead buffer per provider, continuously consumed by the normal claim path."""
 
     def __init__(self, hub, root, *, providers, max_pending=None, history=None, acquire=False,
                  agent="Creeperman-D140", opener=open_source, exclude=(), standby=(), include_collections=True,
-                 expand_registered=False, growth=None, exclude_sha256=()):
+                 expand_registered=False, growth=None, exclude_sha256=(), review_only=False):
         require(hub.publisher and isinstance(providers, dict) and (providers or growth)
                 and set(providers) <= INDEXES.keys()
                 and not set(providers).intersection(historical.CONTINUATIONS.keys() | PAGES),
@@ -631,6 +647,11 @@ class Feed:
                     for key, name in providers.items()), "one provider per directory host")
         require(len(standby) == len(set(standby)) and set(standby) <= set(providers.values()),
                 "expected independent standby providers")
+        require(type(review_only) is bool, "expected boolean review_only")
+        self.review_only = review_only
+        if review_only:
+            providers = {k: v for k, v in providers.items() if review_root(k)}
+            standby = [v for v in standby if v in providers.values()]
         self.standby = list(standby) if acquire else []
         self.forecasting = bool(acquire and (standby or expand_registered or growth))
         self.root = root
@@ -641,6 +662,7 @@ class Feed:
             # A separate 2*high cap can leave zero runway at a wider origin.
             max_pending = hub.discovery["max_pending"]
         self.limit = integer(max_pending, 1, hub.discovery["max_pending"])
+        self._pass_times = deque(maxlen=5)
         self.inventory = {}
         self.history, self.acquire = history, acquire
         self.include_collections = include_collections
@@ -672,6 +694,10 @@ class Feed:
         self._peer_hosts = {}
         self.yields, self.prior_urls, self.witnesses = {}, set(), {}
         self.strategies, self.feedback = {}, {}
+        from .directory_prior import read
+        self.priors = read(Path(root).parent / "work-prior.json").get("providers", {})
+        self.credits = {}
+        self.credit_check = 0
         self.search_planner = None
         self.learned_roots = {}
         self.journal_pages = {"crln": ("archive", {"url": crln_archive.ROOT})} if "crln" in providers else {}
@@ -787,8 +813,11 @@ class Feed:
             except OSError:
                 return None
         registry = self.hub.directory_registry
-        return (stamp(registry.path) if registry else None,
-                *(stamp(self.growth[key]) for key in ("profile", "catalogs") if key in self.growth))
+        result = (stamp(registry.path) if registry else None,
+                  *(stamp(self.growth[key]) for key in ("profile", "catalogs") if key in self.growth))
+        if self.review_only and "catalogs" in self.growth:
+            result += (stamp(Path(self.growth["catalogs"]).with_name("rule-catalogs.json")),)
+        return result
 
     def profile_changed(self):
         """A local atomic replacement wakes a drained feed without any RPC or GET."""
@@ -858,6 +887,15 @@ class Feed:
                                                   allowed, seen, strategies=strategies)
                 for key, route in extra.items():
                     learned.setdefault(key, route)
+                rule_path = Path(self.growth["catalogs"]).with_name("rule-catalogs.json")
+                if self.review_only and rule_path.is_file():
+                    from .directory_rulebook import roots
+                    recognized = roots()
+                    auto = directory_growth.catalogs(rule_path,self.hub,allowed,seen)
+                    for key,(provider,witness) in auto.items():
+                        if witness["url"] in recognized and "document" not in witness:
+                            learned.setdefault(key,(provider,witness))
+                            strategies.setdefault(provider,"review")
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 # A broken handoff cannot withdraw independently witnessed roots.
                 catalog_error = type(exc).__name__
@@ -914,6 +952,8 @@ class Feed:
                 continue
             key = origin
             document = witness.get("document")
+            if self.review_only and not review_root(static.get(url, key)):
+                continue
             if document:
                 # An original enters normal stock directly. It never adds
                 # this URL to the registry of fetchable directory pages.
@@ -940,7 +980,8 @@ class Feed:
             known.add(service)
         # Without any confirmed review yield, aggregate acquisition cost
         # alone would push the most productive service to the back on restart.
-        proxy = bool(self.strategies) and not any(row["distinct_pairs"] for row in stats.values())
+        proxy = (not self.review_only and bool(self.strategies)
+                 and not any(row["distinct_pairs"] for row in stats.values()))
         self.standby = directory_yield.rank(self.standby, stats, delivery=proxy)
         self.feedback = directory_yield.feedback(self.strategies, stats) if self.strategies else {}
         if self.feedback:
@@ -954,7 +995,8 @@ class Feed:
             db.execute("BEGIN")
             request = dict(index._request()["discovery"], provider=index.provider, directory_index=index.key)
             return gate._demand(hub, db, hub.clock(), request, observe_pages=True,
-                                directory_limit=None if self.auto_pending else self.limit, inventory=self.inventory)
+                                directory_limit=None if self.auto_pending else self.limit, inventory=self.inventory,
+                                refill_s=median(self._pass_times) if len(self._pass_times) >= 3 else 0)
 
     def _fill(self, index, pending, *, bounded=True, first=False):
         hub, provider = index.control, index.provider
@@ -985,6 +1027,8 @@ class Feed:
                         budget - scanned, len(pending))
             batch, items = [], []
             for item in reversed(pending[-width:]):
+                if self.review_only and not review_item(index.key, item):
+                    continue
                 if self.prior_urls and fingerprint(item["url"]) in self.prior_urls:
                     continue
                 route = item.get("origin_family", _family(index.key))
@@ -1216,6 +1260,8 @@ class Feed:
                     or key in self.journal_pages or key in w3_news.ROOTS or key in w3_news.PAGES,
                     "index contains no recognized entries")
             for follow in [*sorted(next_pages), *neighbors]:
+                if self.review_only and not review_root(follow):
+                    continue
                 if follow in self.indexes:
                     continue
                 if key in self.learned_roots:
@@ -1267,6 +1313,13 @@ class Feed:
         """Drain completed reads and give independent origins the next open slots."""
         inflight = Counter(self.indexes[k].provider for k, f in self.futures.items() if not f.done())
         staged_turns = Counter()
+        from .directory_prior import read, quality
+        if self.priors and time.monotonic() >= self.credit_check:
+            self.credit_check = time.monotonic() + 30
+            try:
+                self.credits = read(Path(self.root).parent / "edition-results.json").get("providers", {})
+            except (OSError, ValueError, TypeError):
+                pass
         now = time.monotonic()
         if self.feedback:
             from .directory_yield import explore
@@ -1305,7 +1358,10 @@ class Feed:
                     return (2, inflight[provider], -2 * (len(ranks) + 1 + waited), ranks[provider])
                 age = self._sequence + 1 - self._turns.get(provider, 0)
                 estimate = self.feedback.get(self.strategies.get(provider), {}).get("score", .5)
-                return (2, inflight[provider], -age * (1 + estimate), 0)
+                actual = self.credits.get(provider, {})
+                weight = quality(provider, self.priors, self.yields, actual.get("eed", 0),
+                                 actual.get("checked", 0))
+                return (2, inflight[provider], -age * (1 + estimate) * weight, 0)
             return (2, inflight[provider], self._turns.get(provider, 0))
 
         # Restore a witnessed sibling before spending the same provider's
@@ -1334,6 +1390,7 @@ class Feed:
         return ordered
 
     def tick(self, pool, *, visited=None):
+        started = time.monotonic()
         self._blocked = {}
         self._replaying = False
         self._refilling = {}
@@ -1438,6 +1495,10 @@ class Feed:
         if self.registry_error:
             forecast["registry_error"] = self.registry_error
         self._publish_review(forecast)
+        # A productive pass can also be replaying a cold page on another
+        # host. Exclude idle polls, one-shot calls and the sleep between ticks.
+        if visited is None and self.auto_pending and any(added.values()):
+            self._pass_times.append(time.monotonic() - started)
         failures = {k: i.last_failure for k, i in self.indexes.items() if i.last_failure}
         return dict(state="feeding" if any(status.values()) else "exhausted",
                     **({"index_failures": failures} if failures else {}),

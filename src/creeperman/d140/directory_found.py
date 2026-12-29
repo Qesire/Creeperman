@@ -1,0 +1,234 @@
+"""Submit only generated, paid, original-specific rules through the existing Frontier."""
+import hashlib
+import json
+from contextlib import closing,contextmanager,ExitStack
+from pathlib import Path
+import time
+from urllib.parse import urlsplit
+
+from .. import source_review, source_execution
+from ..locking import collector_lock
+from . import (cli,cloud,directory_feed,directory_forager as probes,directory_edition_flow as flow,
+               directory_editions as editions,directory_pattern as patterns,directory_replay,
+               historical_review as review,history,local,portal)
+from .common import database,decode,fingerprint,require,save,sha,wire
+
+H = probes.H
+DB = probes.DB
+FAMILY = "editionlist"
+AUTHORITY = "Publisher-maintained, explicitly dated directory, named websites in repeated list entries"
+
+
+class Rules:
+    RECIPE = patterns.RECIPE
+
+    def __init__(self):
+        self.approved = {}
+
+    def issue(self,url):
+        return url in self.approved
+
+    def entries(self,url,body):
+        rule=dict(self.approved[url])
+        positions=rule.pop("verified_positions",None)
+        expected=rule.pop("verified_fingerprint",None)
+        entries=patterns.matches(url,body,rule)
+        if positions is None:
+            return entries
+        allowed={tuple(p) for p in positions}
+        result=[e for e in entries if tuple(e["selector"]["position"]) in allowed]
+        require(len(result)==len(positions) and fingerprint(result)==expected,"changed verified subset")
+        return result
+
+
+def authorize(rules):
+    # Process-local extension. The general edition service has no mutable host rule.
+    review.PARSERS[FAMILY] = rules
+    review.ROUTES[rules.RECIPE] = ("A5","review","dated-curated-site-list")
+    editions.AUTHORITY[FAMILY] = AUTHORITY
+
+
+def raw_at(url):
+    return probes.INDEXES/("learned-"+fingerprint(url))/"index.json"
+
+
+def paid(frontier,row):
+    probes.check(row)
+    url = row["url"]
+    item = decode(raw_at(url).read_bytes())
+    with portal.readonly(frontier) as db:
+        raw,proof = directory_replay.verified_page(db,item)
+        issued = db.execute("SELECT issued FROM discovery_attempts WHERE attempt_id=?",
+                             (proof["attempt_id"],)).fetchone()[0]
+    require(proof["provider"]==row["provider"] and proof["url"]==url and
+            max(row["at"],row["first_seen"])<=issued and row["domain"] not in probes.prior_domains(),
+            "unverified observation sequence")
+    return raw,proof
+
+
+def pretest(url,raw,rule,parser):
+    """Require the native scanner to reproduce every accepted position on a second parse."""
+    if not rule:
+        return []
+    parser.approved[url]=rule
+    task = dict(schema=source_execution.SCHEMA, source_url=url,
+                source_id=FAMILY+"-"+fingerprint(url)[:24],format="html",origin_family=FAMILY,
+                contract="directory-"+FAMILY+"-v1",input=dict(bytes=len(raw),sha256=rule["sha256"]))
+    _,data = source_execution.parse_bytes(task,raw)
+    rows = review.proposals(task,raw,list(map(json.loads,data.splitlines())))
+    if len(rows)!=rule["train"]+rule["holdout"]:
+        # proposals() keeps only exact, unique native positions. A broken
+        # reference cannot grant itself a date or veto an unrelated entry.
+        if not rows:
+            return []
+        rule["verified_positions"]=[e["selector"]["position"] for e in rows]
+        rule["verified_fingerprint"]=fingerprint(rows)
+        require(parser.entries(url,raw)==rows,"unreproducible position subset")
+    else:
+        require(fingerprint(rows)==rule["selectors"],"native holdout failed")
+    return rows
+
+
+def enqueue(hub,queue,row,rule):
+    url = row["url"]
+    item = dict(url=url,year=rule["edition"],index=url,index_sha256=rule["sha256"],rank=95)
+    if rule.get("years"):
+        item["years"]=rule["years"]
+    job = directory_feed.prepare(hub,FAMILY,row["provider"],item,queue)
+    require(not job[1],"has earlier history")
+    task = job[0]["task_id"]
+    with database(DB,write=True) as db:
+        db.execute("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?)",
+                   (url,time.time(),row["provider"],row["search"],row["card"]))
+        db.execute("INSERT OR IGNORE INTO rules VALUES(?,?,?,?,?,?)",
+            (url,rule["sha256"],sha(Path(patterns.__file__)),wire(rule),task,time.time()))
+        stored = db.execute("SELECT rule,task FROM rules WHERE url=?",(url,)).fetchone()
+        require(tuple(stored)==(wire(rule),task),"previous rule changed")
+        stamp = db.execute("SELECT at FROM events WHERE url=?",(url,)).fetchone()[0]
+    with database(hub.path,write=True) as db:
+        hub.directory_registry.sync(db,hub)
+        before = db.execute("SELECT enqueued FROM tasks WHERE task_id=?",(task,)).fetchone()
+        require(not before or before[0]>=stamp,"prior delivery")
+        accepted = hub.register(db,job)
+        require(accepted["task_id"]==task and accepted["state"] in
+                {"READY","LEASED","PRODUCED","DEFERRED"},"not a fresh task")
+    return accepted
+
+
+@contextmanager
+def closing_context(owner):
+    with ExitStack() as stack:
+        clients = []
+        def get(node):
+            if not clients:
+                hub = owner.index()
+                _,queue,_ = stack.enter_context(history.inventory_databases(
+                    node.path(node.values["supply"]["history"]),kind="recorded",
+                    cache=hub.path.parent/"verified-history"))
+                require(queue is not None,"missing prior receipts")
+                clients.extend((hub,queue))
+            return clients
+        yield get
+
+
+def process(owner,parser,context,candidates):
+    node = cli.Node("frontier.json")
+    with portal.readonly(owner.ledger) as db:
+        prior = {tuple(r) for r in db.execute("SELECT year,hostname FROM discovery_seen")}
+    with closing_context(owner) as access:
+        for row in candidates:
+            if probes.paused():
+                break
+            url = row["url"]
+            try:
+                if row["domain"] in probes.prior_domains():
+                    probes.update(row,"previous","publisher present before search")
+                    continue
+                raw,proof = paid(owner.frontier,row)
+                rule,items = patterns.derive(url,raw)
+                if not rule:
+                    probes.update(row,"no_rule",sha(Path(patterns.__file__)))
+                    continue
+                if all((e["year"],e["selector"]["hostname"]) in prior or
+                       context.index.contains(e["year"],e["selector"]["hostname"]) for e in items):
+                    probes.update(row,"covered",sha(Path(patterns.__file__))+":"+str(len(items)))
+                    continue
+                rows = pretest(url,raw,rule,parser)
+                if not rows:
+                    probes.update(row,"no_rule",sha(Path(patterns.__file__)))
+                    continue
+                pairs = [(e["year"],e["selector"]["hostname"]) for e in rows
+                         if not patterns.identity_conflict(e) and
+                         not patterns.predates_delegation(e["selector"]["hostname"],e["year"])]
+                if not pairs:
+                    probes.update(row,"filtered","publisher name or terminal delegation conflict")
+                    continue
+                gap = [k for k in pairs if k not in prior and not context.index.contains(*k)]
+                if not gap:
+                    probes.update(row,"covered",sha(Path(patterns.__file__))+":"+str(len(rows)))
+                    continue
+                context.index.verify_sources()
+                result = enqueue(*access(node),row,rule)
+                probes.update(row,"admitted",result["task_id"])
+                print("admitted",row["provider"],rule["edition"],len(rows),len(gap),flush=True)
+            except (ValueError,TypeError,OSError,KeyError,IndexError,UnicodeError,AttributeError) as exc:
+                probes.update(row,"review_error",type(exc).__name__+":"+str(exc))
+                print("check failed",row["provider"],type(exc).__name__,str(exc)[:90],flush=True)
+
+
+class NewFlow(flow.Flow):
+    def __init__(self):
+        super().__init__(H/"flow")
+        self.results_path = H/"returns.json"
+        self.store = probes.INDEXES
+        self.rule_pin = sha(Path(patterns.__file__))
+
+    def configure(self,parser):
+        with database(DB) as db:
+            self.limited_services = {name for name, in db.execute("SELECT provider FROM origins")}
+            for url,raw in db.execute("SELECT r.url,r.rule FROM rules r JOIN prospects p USING(url) WHERE p.state='admitted'"):
+                parser.approved[url] = decode(raw)
+
+    def prepare(self, job, context):
+        with database(DB) as db:
+            row = db.execute("""SELECT p.*,o.provider,o.first_seen,r.task FROM prospects p JOIN origins o
+                    USING(domain) JOIN rules r USING(url) WHERE p.url=? AND p.state='admitted'""",(job["url"],)).fetchone()
+        require(row and row["provider"]==job["provider"] and job["family"]==FAMILY,"not a registered rule")
+        with portal.readonly(self.frontier) as db:
+            ticket = db.execute("SELECT task_id FROM attempts WHERE attempt_id=?",(job["aid"],)).fetchone()
+            require(ticket and ticket[0]==row["task"],"wrong paid original")
+        paid(self.frontier,row)
+        return super().prepare(job,context)
+
+
+def feed(owner=None):
+    owner = owner or NewFlow()
+    owner.reserved.clear()
+    parser = Rules()
+    authorize(parser)
+    owner.configure(parser)
+    v = sha(Path(patterns.__file__))
+    with database(DB) as db:
+        candidates = db.execute("""SELECT p.*,o.provider,o.first_seen FROM prospects p JOIN origins o USING(domain)
+               WHERE state='paid' OR (state IN ('no_rule','covered') AND substr(detail,1,64)<>?)
+               ORDER BY (state='paid') DESC,(instr(lower(p.url),'bookmark')>0) DESC,
+                        score DESC,at DESC LIMIT 18""",(v,)).fetchall()
+    if candidates:
+        cfg = local._configuration(owner.inbox,cloud.settings(owner.root,
+                           Path(owner.cfg["controller"]["baseline"]),owner.inbox.kind))
+        with closing(source_review.ReviewContext(cfg,Path.cwd(),owner.home/"cache")) as ctx:
+            active = decode((owner.root/"authority/frozen.json").read_bytes())
+            require(not ctx.diagnostics and ctx.policy_sha256==active["policy_sha256"] and
+                    ctx.binding==active["authority"] and ctx.rule_version==active["rule_version"],
+                    "unverified live authority")
+            process(owner,parser,ctx,candidates)
+    config = decode((H/"initial.json").read_bytes())
+    # Only replay the already paid source. No second path around provider clocks.
+    result = owner.tick(False,True,20,config["at"],config["revision"],config["revision"])
+    print(json.dumps(result),flush=True)
+
+
+def main():
+    if not probes.paused():
+        with collector_lock(H/"factory"):
+            feed()

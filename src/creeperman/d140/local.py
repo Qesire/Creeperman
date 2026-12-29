@@ -128,6 +128,8 @@ def _prepare(root, entry, config, limits, version, consumer, acked, group_links=
     """Process-pool entry point. No worker opens the writable award database."""
     m = entry["manifest"]
     bid = digest(m["batch_id"])
+    from .review_store import access
+    access(root / "reviews" / bid / version / "prepared.json")
     path = mkdir(root / "reviews" / bid / version)
     prepared = path / "prepared.json"
     file = mkdir(root / "evidence") / (bid + ".ndjson.zst")

@@ -10,6 +10,42 @@ from creeperman.d140.common import database
 from test_d140_directory_feed import EDUCATION, setup
 
 
+def test_serial_pass_reserve_uses_completions_not_refusals():
+    row = stock.target(100, [(80, 83, 84), (90, 93, 94)], [], 1, 2, 12)
+    quota = (120, 64 * stock.MIB)
+    def reserve(sample=row, seconds=40, room=quota):
+        return stock.serial_reserve(sample, seconds, room, 3)
+    assert reserve()["low"] == 5 and reserve()["target"] == 7
+    assert reserve(seconds=200)["target"] == 12
+    assert reserve(room=(12, quota[1]))["target"] == 4
+    assert reserve(room=(120, 20 * stock.MIB))["target"] == 5
+    assert reserve(room=(0, 0))["target"] == row["target"]
+    for key, val in (("interval_s", 0), ("samples", 1), ("completions_s", 0)):
+        ignored = dict(row, **{key: val})
+        assert reserve(ignored) == ignored
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_only_automatic_feed_covers_median_pass_time(tmp_path, explicit):
+    hub, worker, _ = setup(tmp_path)
+    worker.close()
+    owner = feed.Feed(hub, tmp_path / "idx", providers={"education": "education"},
+                      max_pending=8 if explicit else None)
+    now = hub.clock()
+    item = feed.candidates("education", EDUCATION)[0]
+    with database(hub.path, write=True) as db:
+        task = hub.register(db, feed.prepare(hub, "education", "education", item))["task_id"]
+        db.execute("UPDATE tasks SET state='PRODUCED' WHERE task_id=?", (task,))
+        db.execute("UPDATE providers SET interval=1 WHERE provider='education'")
+        for gap in (20, 10):
+            db.execute("""INSERT INTO attempts(attempt_id,task_id,issued,reported,late,unknown,requests,outcome)
+                          VALUES(?,?,?,?,0,0,2,'complete')""", (str(gap), task, now-gap, now-gap+2))
+    owner._pass_times.extend([39, 39])
+    assert owner._demand(owner.indexes["education"])[0] == 3
+    owner._pass_times.append(500)
+    assert owner._demand(owner.indexes["education"])[0] == (3 if explicit else 7)
+
+
 def test_thresholds_track_rate_search_delay_network_delay_and_staleness():
     jobs = [(80, 82, 83), (90, 92, 93)]
     def measure(samples=jobs, latency=13, now=100, cap=12):

@@ -122,11 +122,11 @@ def _paths(db, owners, approved, edges, children, now):
     return urls, tasks
 
 
-def _deliveries(db, owners, approved, urls, tasks, now):
+def _deliveries(db, owners, approved, urls, tasks, now, direct_tasks=None):
     """Count the first confirmed original per URL, including a successful retry."""
     seen = defaultdict(dict)
     if owners:
-        for name, task, url, enqueued, reported in db.execute("""
+        query = """
                 SELECT t.provider,t.task_id,json_extract(t.description,'$.source_url'),t.enqueued,a.reported
                 FROM tasks t JOIN attempts a USING(task_id)
                 JOIN document_receipts r ON r.task_id=a.task_id AND r.attempt_id=a.attempt_id
@@ -135,8 +135,17 @@ def _deliveries(db, owners, approved, urls, tasks, now):
                   AND a.late=0 AND a.unknown=0 AND a.issued>=t.enqueued
                   AND a.reported BETWEEN a.issued AND ? AND a.reported<a.expires
                   AND r.bytes>0 AND json_extract(r.binding,'$.url')=json_extract(t.description,'$.source_url')
-                  AND json_extract(t.description,'$.contract') LIKE 'directory-%'""",
-                (wire(sorted(owners)).decode(), now)):
+                  AND json_extract(t.description,'$.contract') LIKE 'directory-%'"""
+        args = [wire(sorted(owners)).decode(),now]
+        if direct_tasks is not None:
+            # Drive lookups by the few authorized task IDs. The state index
+            # covers millions of historical PRODUCED rows and is not selective.
+            query = query.replace("FROM tasks t JOIN attempts a USING(task_id)",
+                                  "FROM json_each(?) ids CROSS JOIN tasks t ON t.task_id=ids.value "
+                                  "CROSS JOIN attempts a ON t.task_id=a.task_id").replace(
+                                     "t.state='PRODUCED'","+t.state='PRODUCED'")
+            args.insert(0,wire(sorted(set(direct_tasks))).decode())
+        for name, task, url, enqueued, reported in db.execute(query,args):
             start = urls.get((name, url))
             # A manual approval after this original was queued should not
             # retrospectively revoke a verified Feed admission.
@@ -183,7 +192,7 @@ def _maturity(row, index, previous, wait, now, legacy_feedback):
     result.update(mature=now >= when, mature_at=when, maturity_key=binding(when))
 
 
-def attribute(db, searches, actions, *, initial, now, maturity_s=None, children=()):
+def attribute(db, searches, actions, *, initial, now, maturity_s=None, children=(), direct_tasks=None):
     """Compute an idempotent search-history copy under the caller's read snapshot.
 
     initial contains groups registered before this journal began. actions holds
@@ -209,7 +218,7 @@ def attribute(db, searches, actions, *, initial, now, maturity_s=None, children=
         require(seconds(row["start"]) <= seconds(row["at"]) <= now, "invalid search clock")
     owners, approved, edges = _ownership(rows, actions, initial, now)
     urls, tasks = _paths(db, owners, approved, edges, children, now)
-    seen = _deliveries(db, owners, approved, urls, tasks, now)
+    seen = _deliveries(db, owners, approved, urls, tasks, now,direct_tasks)
     delays = []
     for name, query in owners.items():
         search, originals = rows[query], seen[name]

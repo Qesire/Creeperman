@@ -89,7 +89,7 @@ def test_edition_no_cdx_exact_entry_recovery(tmp_path, monkeypatch):
     ("spec.edition_year", 2014), ("spec.input_sha256", "0"*64), ("spec.source_url", "https://other.com"),
     ("spec.entry_relation", "mere_mention"), ("entries.0.line", 100),
     ("entries.0.selector.reference", "http://other.com/"), ("entries.0.row_sha256", "0"*64),
-    ("entries.0.witness.listing", ""), ("review_cost.requests", 1)])
+    ("entries.0.witness.listing", ""), ("review_cost.requests", 1), ("review_cost.wall_millis", 0)])
 def test_fail_closed(tmp_path, key, replacement):
     inbox, cfg, plan = sample(tmp_path)
     *steps, last = key.split(".")

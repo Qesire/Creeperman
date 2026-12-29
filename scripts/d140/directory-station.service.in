@@ -1,0 +1,19 @@
+[Unit]
+Description=D140 automatic independent directory discovery, qualification and receipts
+After=network-online.target
+[Service]
+Type=simple
+User=@SERVICE_USER@
+WorkingDirectory=@LIVE@
+ExecStart=@PYTHON@ -IBu @LIVE@/private/cloud/search-factory/directory_station.py
+Nice=10
+UMask=0077
+Restart=on-failure
+RestartSec=35
+MemoryMax=760M
+PrivateTmp=true
+ProtectSystem=full
+NoNewPrivileges=true
+TimeoutStopSec=100
+[Install]
+WantedBy=multi-user.target

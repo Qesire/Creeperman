@@ -122,15 +122,24 @@ def _loose(root, writer, db, last):
             continue
         rel = f"reviews/{bid}/{ver}"
         folder = root / rel
-        item, packet, known = policies.archive_packet(folder / "prepared.json", known)
+        from .review_store import sealed
+        cold = sealed(root, bid, ver)
+        item, packet, known = policies.archive_packet(folder / "prepared.json", known,
+                                                       encoded=cold[0] if cold else None)
         key, raw, _ = known
         require(item["job"] == bid and item["version"] == ver and item["review"]["policy_sha256"] ==
                 result["policy_sha256"], "mismatched policy")
         if f"policies/{key}.json" not in writer.names:
             writer.data(f"policies/{key}.json", raw)
         writer.data(rel + "/prepared.json", packet)
-        writer.file(folder / "parser.jsonl", rel + "/parser.jsonl", expected=item["parser"]["result"]["sha256"])
-        writer.file(folder / "review.jsonl", rel + "/review.jsonl", expected=result["review_sha256"])
+        if cold:
+            require(_sha(cold[1]) == item["parser"]["result"]["sha256"] and
+                    _sha(cold[2]) == result["review_sha256"], "mismatched sealed checkpoint")
+            writer.data(rel + "/parser.jsonl", cold[1])
+            writer.data(rel + "/review.jsonl", cold[2])
+        else:
+            writer.file(folder / "parser.jsonl", rel + "/parser.jsonl", expected=item["parser"]["result"]["sha256"])
+            writer.file(folder / "review.jsonl", rel + "/review.jsonl", expected=result["review_sha256"])
         _delivery(root, writer, bid, row, processed=True)
 
 

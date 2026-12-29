@@ -70,6 +70,20 @@ def test_reviewed_historical_tld_survives_cli_export_with_the_same_policy(tmp_pa
         row for _, row in jsonl(ledger)]
 
 
+def test_derived_export_withholds_impossible_terminal_years_and_keeps_exact_rows(tmp_path, inputs):
+    base, audit, model, _, _, ledger, decision = inputs
+    rows = [decision("portal.eu",1999), decision("news.exchange",1996), decision("eu.example.com",1999)]
+    ledger.write_bytes(b"".join(map(canonical,rows)))
+    prior = sha(ledger)
+    out = tmp_path / "chronology"
+    result = competition_export.export([ledger],base,audit,model,out)
+    assert result["route_counts"] == {"main":1,"candidate":2}
+    assert (out / "main/1999.txt").read_text() == "eu.example.com\n"
+    excluded = [r for _,r in jsonl(out / "candidate/records.jsonl")]
+    assert {r["reason"] for r in excluded} == {"predates_tld_delegation"}
+    assert [r["record"] for r in excluded] == rows[:2] and sha(ledger) == prior
+
+
 def test_historical_policy_requires_dated_provenance_and_keeps_year_boundaries(tmp_path, inputs):
     base, audit, model, _, _, ledger, decision = inputs
     config = {"source_review": {"historical_tlds": [HISTORICAL,

@@ -60,8 +60,12 @@ def run_one(q, window, row, locator):
             # and real pressure are tracked separately in the HTTP ledger.
             due = max(control["next_epoch"], window.clock() + max(control["delay"], control["duration"] or 0)
                       * 2 ** min(row["attempts"], 8))
+            if row["attempts"] >= 3:
+                due = max(due, window.clock() + min(21600, 300 * 2 ** min(7, row["attempts"]-3)))
         result = dict(reason=reason.partition(":")[0][:96])
     with database(q.path, write=True) as db:
+        if db.execute("SELECT 1 FROM targets WHERE id=? AND state='covered'", (row["id"],)).fetchone():
+            return "covered"
         require(db.execute("""UPDATE targets SET state=?,due=?,attempts=attempts+?,result=?
                     WHERE id=? AND state='pending'""",
                     (state, due, increment, wire(result) if result is not None else None, row["id"])).rowcount,

@@ -83,6 +83,7 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
     fingerprint. Missing or different bindings remain in the candidate lane;
     default exports still support legacy decisions without that fingerprint.
     """
+    from .d140.directory_pattern import predates_delegation
     if out.exists():
         raise FileExistsError(out)
     authority, baseline_rows = audit_binding(audit, model)
@@ -147,6 +148,10 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
                             raise ValueError(f"input {seq} line {line} is not an object")
                         lane, reason = _classify(row, authority["id"], tlds,
                             policy_sha256=tlds.policy_sha256 if review_config is not None else None)
+                        # Keep frozen policy replay comparable. A chronological
+                        # conflict affects the derived submission, never its input.
+                        if lane in {"main","extended"} and predates_delegation(row["hostname"],row["year"]):
+                            lane, reason = "candidate", "predates_tld_delegation"
                         if lane == "main" and index.contains(row["year"], row["hostname"]):
                             overlaps[row["year"]] += 1
                             lane, reason = "evidence", "present_in_core_baseline"

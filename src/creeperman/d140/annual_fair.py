@@ -1,0 +1,101 @@
+"""Scheduling hints never replace either an edition decision or a CDX witness."""
+import re
+
+from .common import decode
+
+
+def directory_year(task):
+    if task.get("origin_family") == "adminet" and task.get("contract") == "directory-adminet-v1":
+        match = re.fullmatch(r"https://admi\.net/new/new(9[6-9]|0[01])(?:0[1-9]|1[0-2])\.html",
+                             task.get("source_url") or "")
+        if match:
+            return 1900 + int(match[1]) if match[1].startswith("9") else 2000 + int(match[1])
+
+
+def narrow(box, versions, refs):
+    """Discard synthetic cross-year fanout at projection only. Retain immutable inputs."""
+    dates = {bid: directory_year(decode(box.execute(
+        "SELECT entry FROM incoming WHERE batch_id=?", (bid,)).fetchone()[0])["task"]) for bid in versions}
+    chosen, same = [], set()
+    for ref in refs:
+        dates_seen = {dates.get(loc["batch"]) for loc in ref["origins"]}
+        if ref["year"] in dates_seen:
+            same.add((ref["hostname"], ref["year"]))
+        elif dates_seen and None not in dates_seen:
+            continue
+        chosen.append(ref)
+    return chosen, same
+
+
+def ready(queue, db, limit):
+    """Keep explicit references first, with one slot in four for trusted hypotheses."""
+    now = queue.clock()
+    turn = getattr(queue, "_fresh_turn", 0)
+    offset = getattr(queue, "_trusted_turn", 0)
+    lanes = [
+        ("", "explicit DESC,priority DESC,due,id"),
+        ("AND explicit=1 AND attempts=0 AND priority BETWEEN 3 AND 5", "priority DESC,id DESC"),
+        ("AND explicit=1 AND attempts=0 AND priority>0", "priority DESC,due,id"),
+    ]
+    def rows(where, rank):
+        return db.execute(f"""SELECT * FROM targets WHERE state='pending' AND due<=?
+                           {where} ORDER BY {rank} LIMIT ?""", (now, limit))
+    # Base priority is at most five. Only the reversible corroboration
+    # boost sets higher bits. Reuse ranked_targets with explicit fixed.
+    trusted = None
+    cursors, selected = {}, {}
+    while len(selected) < limit:
+        if (offset + len(selected)) % 4 == 3:
+            if trusted is None:
+                trusted = rows("AND explicit=0 AND priority>=8 AND attempts=0", "priority DESC,due,id")
+            row = next((r for r in trusted if r["id"] not in selected), None)
+            if row is not None:
+                selected[row["id"]] = dict(row)
+                continue
+        lane = turn % len(lanes)
+        turn += 1
+        if lane not in cursors:
+            cursors[lane] = rows(*lanes[lane])
+        row = next((r for r in cursors[lane] if r["id"] not in selected), None)
+        if row is not None:
+            selected[row["id"]] = dict(row)
+        elif lane == 0:
+            break
+    # A full inventory read with capacity to spare cannot starve a lane.
+    # Keep ordering stable when replaying such a read.
+    if len(selected) == limit:
+        queue._fresh_turn = (getattr(queue, "_fresh_turn", 0) + 1) % len(lanes)
+        queue._trusted_turn = (offset + 1) % 4
+    return list(selected.values())
+
+
+def reconcile_ledger(root, path):
+    """Recognize accepted host-years via the annual service's exact A predicate."""
+    from . import portal
+    from .common import database
+    with portal.readonly(root / "authority/ledger.sqlite") as ledger:
+        if not ledger.in_transaction:
+            ledger.execute("BEGIN")
+        rev = ledger.execute("SELECT max(revision) FROM source_reviewed_publications").fetchone()[0]
+        if rev is None:
+            return 0
+        with database(path) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS coverage_cursor(id INTEGER PRIMARY KEY, revision INTEGER)")
+            prior = db.execute("SELECT revision FROM coverage_cursor WHERE id=1").fetchone()
+            if prior and prior[0] == rev:
+                return 0
+        if prior and prior[0] > rev:
+            raise ValueError("publication history moved backwards")
+        hits = list(ledger.execute("""SELECT s.hostname,s.year FROM discovery_seen s
+                   JOIN source_reviewed_publication_batches j ON j.batch_id=s.first_batch
+                   WHERE j.revision>? AND j.revision<=?""", (prior[0] if prior else -1, rev)))
+    changed = 0
+    for offset in range(0, len(hits), 256):
+        with database(path, write=True) as db:
+            changed += db.executemany("""UPDATE targets SET state='covered',due=0
+                        WHERE hostname=? AND year=? AND state IN ('pending','directory_wait')""",
+                                      hits[offset:offset+256]).rowcount
+    with database(path, write=True) as db:
+        db.execute("""INSERT INTO coverage_cursor VALUES(1,?) ON CONFLICT(id)
+                   DO UPDATE SET revision=max(revision,excluded.revision)""", (rev,))
+    return changed

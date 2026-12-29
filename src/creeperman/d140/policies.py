@@ -56,17 +56,20 @@ def store(root, path, item):
 
 
 def load(path, *, known=None):
-    item = decode(path.read_bytes())
+    from .review_store import access
+    item = decode(access(path).read_bytes())
     return _expand(path, item, known=known)
 
 
-def archive_packet(path, known):
+def archive_packet(path, known, *, encoded=None):
     """Copy canonical compact packets without rebuilding a full ruleset per row.
 
     The one-entry cache is bounded. The file and the restored manifest are
     independently verified on every call, including hits.
     """
-    encoded = path.read_bytes()
+    if encoded is None:
+        from .review_store import access
+        encoded = access(path).read_bytes()
     packet = decode(encoded)
     if "full_sha256" not in packet:
         stored, key, policy, raw = _compact(packet)

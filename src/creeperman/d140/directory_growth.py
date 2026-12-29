@@ -390,11 +390,15 @@ def main(argv=None):
     parser.add_argument("--prospects-config", type=Path,
                         help="write an independent-host review queue beside the private profile")
     parser.add_argument("--follow", action="store_true")
+    parser.add_argument("--after-rows", nargs=2, metavar=("DIRECT", "DISCOVERY"), type=int,
+                        help="start incremental learning after these two verified activation row IDs")
     parser.add_argument("--rescan-leads", action="store_true",
                         help="once on startup recheck local signed-off frames for newly supported leads")
     parser.add_argument("--interval", type=float, default=5.)
     parser.add_argument("--stop-file", type=Path)
     args = parser.parse_args(argv)
+    require(not args.after_rows or (args.frontier and not args.review and not args.rescan_leads),
+            "use the full reader for review and explicit rescans")
     require(args.capture or args.frontier, "expected pinned receipts or a local recorded Frontier")
     require(bool(args.frontier) == bool(args.evidence) and
             (args.frontier or not (args.follow or args.review or args.rescan_leads)) and seconds(args.interval) > 0,
@@ -416,7 +420,12 @@ def main(argv=None):
                 if initial:
                     bind(db, "growth", [SCHEMA, "recorded"])
                 added = sum(capture(db, Path(folder), events, review) for folder, events, review in captures)
-                if args.frontier:
+                scanned, waiting = 0, {}
+                if args.after_rows:
+                    from .directory_tail import ingest
+                    delta, scanned, waiting = ingest(db, args.frontier, args.evidence, args.after_rows)
+                    added += delta
+                elif args.frontier:
                     added += directory_watch.ingest(db, args.frontier, args.evidence, reviews,
                                                     rescan_leads=initial and args.rescan_leads)
                 publish = initial or added or not target.is_file()
@@ -435,12 +444,14 @@ def main(argv=None):
                     save(review_path, prospects(result, config, services=registered[1]), replace=True)
             if publish:
                 hosts = {urlsplit(i["witness"]["url"]).hostname for i in result["leads"]}
+                stats = result["stats"]
+                detail = dict(waiting=waiting, scanned=scanned, objects=len(result["originals"])) if args.after_rows else dict(stats=stats)
                 print(wire(dict(added=added, hosts=len(hosts), leads=len(result["leads"]),
-                                profile_sha256=fingerprint(result), stats=result["stats"])).decode(), flush=True)
+                                profile_sha256=fingerprint(result), **detail)).decode(), flush=True)
             if not args.follow or (args.stop_file and args.stop_file.exists()):
                 break
             initial, captures = False, []
-            time.sleep(args.interval)
+            time.sleep(.1 if scanned >= 128 else args.interval)
 
 
 def _document(row):

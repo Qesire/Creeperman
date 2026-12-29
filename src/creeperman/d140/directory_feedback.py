@@ -33,7 +33,13 @@ def verified(rows, actions, cards):
                 seen[i] = receipt["results"]
             results = seen[i]
             idx = integer(item["card"], 0, len(results)-1)
-            require(results[idx]["url"] == item["url"], "search approval URL mismatch")
+            url = results[idx]["url"]
+            if item.get("https_probe") is True:
+                from .directory_growth import public
+                require(url.startswith("http://") and public(url)=="https://"+url[7:] and
+                        item.get("card_url")==url, "unbound HTTPS candidate")
+                url = public(url)
+            require(url == item["url"], "search approval URL mismatch")
     return actions
 
 

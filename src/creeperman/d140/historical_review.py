@@ -12,10 +12,12 @@ from .. import source_review
 from . import historical_indexes as indexes, labour_directory, ncsa_directory, oxford_directory
 from . import adminet_directory, arsvi_directory, birzeit_directory, edu_sites, education_catalog, watch_periods, watch_review
 from . import botany_directory, dlib_directory, issue_catalogs, scout_subjects, webby_directory, webwatch_directory
-from . import djs_directory
+from . import djs_directory, sparrow_directory, philweb_directory
 from .common import require
 
 PARSERS = {
+    "philweb": philweb_directory,
+    "sparrow": sparrow_directory,
     "adminet": adminet_directory,
     "arsvi": arsvi_directory,
     "education": education_catalog,
@@ -33,6 +35,8 @@ PARSERS = {
     **{key: scout_subjects for key in indexes.SUBJECTS},
 }
 ROUTES = {
+    philweb_directory.RECIPE: ("A5", "review", "philweb-annual-winner-and-printed-address"),
+    sparrow_directory.RECIPE: ("A5", "review", "sparrow-dated-daily-award"),
     adminet_directory.RECIPE: ("A5", "review", "adminet-dated-list-and-named-site"),
     arsvi_directory.RECIPE: ("A5", "review", "arsvi-volume-registration-and-address"),
     edu_sites.RECIPE: ("A5", "review", "dated-great-sites-article-and-printed-url"),
@@ -60,7 +64,11 @@ def identify(url):
         parser = webby_directory if url.startswith(issue_catalogs.PRESS) else dlib_directory
         return "metadata_only", (parser.RECIPE,)
     for key, parser in PARSERS.items():
-        if key == "djsmap":
+        if key=="editionlist":
+            if parser.issue(url):
+                return "review_required",(parser.RECIPE,)
+            continue
+        if key in ("djsmap", "philweb"):
             if url == parser.ROOT:
                 return "metadata_only", (parser.RECIPE,)
             if parser.issue(url):
@@ -102,7 +110,7 @@ def proposals(task, body, records):
     key, url = task["origin_family"], task["source_url"]
     require(key in PARSERS and task["contract"] == f"directory-{key}-v1"
             and task["format"] == "html" and
-            (PARSERS[key].issue(url) if key in ("education", "watchday", "edusites", "djsmap")
+            (PARSERS[key].issue(url) if key in ("education", "watchday", "edusites", "djsmap", "philweb","editionlist")
              else indexes.route(key, url)),
             "wrong directory scope")
     require(isinstance(body, bytes) and task["input"] == {
@@ -112,7 +120,7 @@ def proposals(task, body, records):
         if row["record_type"] != "observation":
             continue
         observation = row["record"]
-        if key in indexes.WEBBY:
+        if key in indexes.WEBBY or key == "philweb":
             if observation.get("kind") != "text_url" or observation.get("reference_role") != "visible_text":
                 continue
         elif observation.get("kind") != "html_reference":

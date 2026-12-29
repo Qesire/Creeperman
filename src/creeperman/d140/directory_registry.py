@@ -23,6 +23,7 @@ class Registry:
                 "directory registry requires recorded discovery, publication and bound provider history")
         self.path = Path(path)
         self.history = Path(history) if history is not None else None
+        self.cache = Path(hub.path).parent / "verified-history" if history is not None else None
         self.require_history = hub.require_history
         self.kind = hub.kind
         self.clock = hub.clock
@@ -41,7 +42,7 @@ class Registry:
     def _charge(self, db, provider, policy):
         from .history import charge_registered_provider, inventory_databases
 
-        with inventory_databases(self.history, kind=self.kind) as (_, queue, snapshot_sha):
+        with inventory_databases(self.history, kind=self.kind, cache=self.cache) as (_, queue, snapshot_sha):
             require(queue is not None, "directory registry requires provider history")
             charge_registered_provider(db, queue, snapshot_sha, provider, policy, self.clock())
 

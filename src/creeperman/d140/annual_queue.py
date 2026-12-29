@@ -125,6 +125,8 @@ class Queue:
                 db.execute("ALTER TABLE targets ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
             db.execute("""CREATE INDEX IF NOT EXISTS ranked_targets
                           ON targets(state,explicit DESC,priority DESC,due,id)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS dated_fresh ON targets(priority DESC,id DESC)
+                          WHERE state='pending' AND attempts=0 AND explicit=1 AND priority BETWEEN 3 AND 5""")
 
     def _frame(self, limit, max_bytes):
         with database(self.path) as db:
@@ -207,8 +209,10 @@ class Queue:
                 db.execute("INSERT OR IGNORE INTO issue_points VALUES(?,?,?,?,?,?,?,?,?)", (
                     name, year, role, self.units.get(name.rsplit(".", 1)[-1], 0),
                     bid, versions[bid], line, series, timing[bid]))
+            from .annual_fair import narrow
+            refs, dated = narrow(box, versions, refs)
             new = store(db, refs, self.clock(), seen,
-                        issue_years={(name, year) for _, _, name, year, _, _ in points})
+                        issue_years=dated | {(name, year) for _, _, name, year, _, _ in points})
             require(db.execute("""UPDATE progress SET last=?,anchor=?,projected=projected+?,
                 hit_b=hit_b+?,hit_a=hit_a+? WHERE id=1 AND last=?""",
                 (seen, anchor, len(versions), stats["in_baseline"], stats["already_reviewed"], last)).rowcount,
@@ -234,6 +238,8 @@ class Queue:
             signature = tuple(hashlib.sha256(x.encode() if isinstance(x, str) else x).digest() for x in row)
         folder = self.root / "reviews" / bid / version
         paths = [folder / p for p in ("prepared.json", "parser.jsonl", "review.jsonl")]
+        from .review_store import access
+        access(paths[0])
         paths.extend([self.root / "authority/model.json", self.root / "receipts/received" / (bid + ".json")])
         shared = self.root / "policies" / (policy + ".json")
         if shared.exists():
@@ -275,8 +281,8 @@ class Queue:
 
     def ready(self, limit):
         with database(self.path) as db:
-            return [dict(row) for row in db.execute("""SELECT * FROM targets WHERE state='pending'
-                   AND due<=? ORDER BY explicit DESC,priority DESC,due,id LIMIT ?""", (self.clock(), limit))]
+            from .annual_fair import ready
+            return ready(self, db, limit)
 
     def summary(self):
         with database(self.path) as db:
@@ -304,9 +310,9 @@ def store(db, refs, now, seen, *, issue_years=frozenset()):
                             VALUES(?,?,?,'pending',?,?,?)""", (name, year, explicit, now, seen, priority)).rowcount
         target, old, state, previous = db.execute(
             "SELECT id,explicit,state,priority FROM targets WHERE hostname=? AND year=?", (name, year)).fetchone()
-        if explicit > old or priority > previous % 8 or state in ("superseded", "origin_review"):
+        if explicit > old or priority > previous % 8 or state in ("superseded", "origin_review", "directory_wait"):
             db.execute("""UPDATE targets SET explicit=max(explicit,?),priority=priority-priority%8+max(priority%8,?),
-                state=CASE WHEN state IN ('superseded','origin_review') THEN 'pending' ELSE state END WHERE id=?""",
+                state=CASE WHEN state IN ('superseded','origin_review','directory_wait') THEN 'pending' ELSE state END WHERE id=?""",
                        (explicit, priority, target))
         for loc in ref["origins"]:
             db.execute("INSERT OR IGNORE INTO origins VALUES(?,?,?,?,?,?)",

@@ -346,10 +346,12 @@ def prior_scope(db, task):
     elif task["scope"] != {"kind": "lines", "start": 1, "end": None}:
         return None
     claims = task["input"]
-    # The existing source_jobs_content index covers both the two-column
-    # lookup (unmeasured) and its full three-column form (pinned).
+    # Keep the exact URL/format lookup as the outer loop. With an index on
+    # (status, ended) SQLite can otherwise walk every committed lease just
+    # to preserve date order on a miss. CROSS JOIN fixes loop order while
+    # preserving both join conditions and the newest-first tie break.
     sql = """SELECT j.id,j.task,j.manifest,j.result_sha,l.ended FROM source_jobs j
-        JOIN source_leases l ON l.token=j.token AND l.job=j.id
+        CROSS JOIN source_leases l ON l.token=j.token AND l.job=j.id
         WHERE j.state='parsed' AND l.status='committed' AND l.ended IS NOT NULL
         AND json_extract(j.task,'$.source_url')=? AND json_extract(j.task,'$.format')=?"""
     params = [task["source_url"], task["format"]]

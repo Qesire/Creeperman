@@ -200,7 +200,8 @@ def _read_request(request):
     cost = plan["review_cost"]
     require(set(cost) == {"requests", "bytes", "wall_millis"}
             and all(type(v) is int and v >= 0 for v in cost.values())
-            and not cost["requests"] and not cost["bytes"], "unexpected network charge for local review")
+            and not cost["requests"] and not cost["bytes"] and cost["wall_millis"] > 0,
+            "expected measured local review cost without network charges")
     return plan
 
 

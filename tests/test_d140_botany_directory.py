@@ -87,3 +87,49 @@ def test_leap_year_and_latin1():
     assert entry["witness"]["input_sha256"] == hashlib.sha256(raw).hexdigest()
     assert entry["witness"]["edition"] == "2000-02-29"
     assert not bot.entries(url.replace("00.", "99."), raw.replace(b"2000", b"1999"))
+
+
+def nested():
+    return (f'<A NAME="Jul09"><DL><DD><FONT><STRONG><A HREF="{ADDRESS}">{STAMP}</A> - Garden'
+            '</STRONG></FONT>\n<DL><DD>Site review <a href="https://other.example.com">more</a>. '
+            '(****)-SR</DL></DL>')
+
+
+def test_guest_column_needs_full_year_home_and_daily_marker():
+    body = ("<title>July Links</title><font>Leigh's Links -- July 1998</font>"
+            f"<a href='{bot.ROOT}'>Scott's Botanical Links</a>"
+            +nested().replace("Jul09","jul09").replace("-SR"," -LF")).encode()
+    entry, = bot.entries(URL,body)
+    assert entry["witness"]["edition"]=="1998-07-09"
+    assert not bot.entries(URL,body.replace(b"July 1998",b"July 1997"))
+    assert not bot.entries(URL,body.replace(b"jul09",b"jul08"))
+    assert not bot.entries(URL,body.replace(b"www.ou.edu",b"other.org"))
+
+
+def test_nested_issue_keeps_only_the_date_anchor():
+    markup = nested()
+    body = issue(markup + markup.replace("Jul09", "Jul8").replace("July 9", "July 8").replace("-SR", "LF"))
+    entries = bot.entries(URL, body)
+    assert [e["witness"]["edition"] for e in entries] == ["1998-07-09", "1998-07-08"]
+    assert all(e["selector"]["hostname"] == "garden.example.org" for e in entries)
+    assert all(e["witness"]["listing"] == "Garden" for e in entries)
+
+
+@pytest.mark.parametrize("markup", [
+    nested().replace("Jul09", "Jul11"), nested().replace("Jul09", "Jun09"),
+    nested().replace("NAME=", "HREF="), nested().replace("Garden", "404 Not Found"),
+    nested().replace("(****)", ""), nested().replace("Garden", ""),
+    nested().replace("July 9", "July 8"), nested().replace("<STRONG>", "<STRONG>Other"),
+    nested() + nested(), nested().replace("</DL></DL>", "") + nested().replace("July 9", "July 8"),
+])
+def test_nested_issue_refuses_conflicting_or_incomplete_listing(markup):
+    assert not bot.entries(URL, issue(markup))
+
+
+@pytest.mark.parametrize("marker", ["<!-- originally at http://prior.example.org/ -->", "<!-- revised -->"])
+def test_moved_address_comment_after_entry_stops_only_that_credit(marker):
+    other = nested().replace("Jul09", "Jul8").replace("July 9", "July 8")
+    for markup in (nested()+marker, nested().replace("-SR", "-SR"+marker)):
+        row, = bot.entries(URL, issue(markup+other))
+        assert row["witness"]["edition"] == "1998-07-08"
+    assert not bot.entries(URL, issue(item()+marker))
