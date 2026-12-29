@@ -1,0 +1,144 @@
+{
+  "version": "D141-temp-20261229.1",
+  "as_of": "2026-12-29T20:18:06+08:00",
+  "release_status": "temporary, growth acceptance failed",
+  "base": {
+    "repository": "Qesire/Creeperman",
+    "branch": "fix/d140-production-wiring-20261226",
+    "commit": "0057ccc5c44c0c9c8c16e568921e9373add4868d"
+  },
+  "patch_tree": "194a798026b05a194b8fec0e4048e852617ac4a4",
+  "patch_sha256": "2a3fca86ac6b0a4e976055b332518e7f48cb7f36708be8f08698bd5d5cd9028b",
+  "source_files": 1161,
+  "qualification": {
+    "pin": "0d5b6922a52a2e40e4712a725fb5015eb60917f45f6675988a628d77fbe9522f",
+    "program": {
+      "directory_attribution": "d56df547cc340a07e326b57f2ec4e5fee5a68a6fcb329e98922c72ec4bf31d98",
+      "directory_edition_flow": "46a1e2fddb7a8e233f04e3b8c2d8c111798cb8f2a41bd4ec38b8f897e1c34d4f",
+      "directory_engine": "a1c65caa87416d53e24a105ac125f7f4d6c8dd88614e1bc26957b3f0f9c9f995",
+      "directory_feedback": "30e6da3b38aad6e3ad77e05640e8d1065d8d64c4abb9be51791bdd3bd5aa4f10",
+      "directory_forager": "9f28b7278e52afac99d2870cb6d60f2fd68132685761fdf8435624ca291f6cb1",
+      "directory_found": "94a576d978a0457a152dbefd784d06f427ebafd689474732f26da77b5e3378e3",
+      "directory_fresh": "d7d6d2414da47046a1139af5baf0a5209e1d0764caa821f29adeb278de3cccbc",
+      "directory_pattern": "0c783b75d717a2b09d9961e0e14439fbd14d30cf5d9cc20c1aa5d04d77c23c4e",
+      "directory_station": "fea54fb81d2d9f90a642ef774839cc297a19142c4c74860c09a376164d9acb9b",
+      "historical_review": "f2ebeb5b8c2a504ad57517ded17f767f60acb8806f18efd53bcce7106b505a67"
+    },
+    "schema": "d140.station-qualification.v1",
+    "suites": {
+      "tests/test_d140_date_scope.py": "4e6e743249afff1324d4ca7c0b0421584b1c12439b6c47c1f55ec7d84d88c282",
+      "tests/test_d140_directory_attribution.py": "9dd7833a6008b9523157a7a0fcf2b55469994c8c9ed70f291ccf080977030ee4",
+      "tests/test_d140_directory_feed.py": "20b386afc761566545276fe5813195182abde814ca337dccd918d831d710218c",
+      "tests/test_d140_directory_growth.py": "5d0b051d39e4305450e05a3529f55b934a3c1e3c2e13c87f2ffd8c66c2a6fd9c",
+      "tests/test_d140_directory_registry.py": "830e458a929007b5bdacec23b40a91d796ba0aa6eb9fadbdda43bc3a89635e0b",
+      "tests/test_d140_directory_rulebook.py": "e7132c5493518c1e298b1744fa747dc7c4f81db0892b16d25bec2a3f5b6a5fa7",
+      "tests/test_d140_directory_stock.py": "b94fc20b2e8cc19b262b8a879b667dbd342d19028c40553c15808ee6c5d263ce",
+      "tests/test_d140_directory_watch.py": "809648361ff4405fbd7658252879516809346fd3351dbe84da0cace1dd19ad47",
+      "tests/test_d140_edition_awards.py": "190a30068d926285a4ecb0854e19ebde451687aa2aeefb28dd59487961fe2e5f",
+      "tests/test_d140_edition_flow.py": "433890f5f7da7e14c9a9dc5631634a2dec6c35ebf38c6a4ebae120a79dce3556",
+      "tests/test_d140_edition_hour.py": "b4debd7a8989adb4df64648249b24580f2d6bf6b3154c305dfb57cba53641c04",
+      "tests/test_d140_factory.py": "696522d8e8784f06e4b14b9ef4e8d2d45b4260ccf7dc94e5b9acee467d141d8c",
+      "tests/test_d140_search_delivery.py": "66b368cb4de2d9c0d23b0d39bac2c754891be4942da2c70c502e1e39bf86284c"
+    },
+    "tests": 261
+  },
+  "tests": {
+    "regression": 658,
+    "suites": 42,
+    "errors": 0,
+    "failed": 0,
+    "skipped": 0
+  },
+  "test_suites": [
+    "tests/test_d140_adminet_directory.py",
+    "tests/test_d140_annual_fair.py",
+    "tests/test_d140_annual_reuse.py",
+    "tests/test_d140_annual_service.py",
+    "tests/test_d140_annual_signals.py",
+    "tests/test_d140_botany_directory.py",
+    "tests/test_d140_cdx_pages.py",
+    "tests/test_d140_corroboration.py",
+    "tests/test_d140_date_scope.py",
+    "tests/test_d140_directory_attribution.py",
+    "tests/test_d140_directory_bot.py",
+    "tests/test_d140_directory_direct.py",
+    "tests/test_d140_directory_feed.py",
+    "tests/test_d140_directory_forecast.py",
+    "tests/test_d140_directory_growth_feed.py",
+    "tests/test_d140_directory_growth.py",
+    "tests/test_d140_directory_prospects.py",
+    "tests/test_d140_directory_registry.py",
+    "tests/test_d140_directory_rulebook.py",
+    "tests/test_d140_directory_stock.py",
+    "tests/test_d140_directory_turn.py",
+    "tests/test_d140_directory_watch.py",
+    "tests/test_d140_directory_yield.py",
+    "tests/test_d140_edition_awards.py",
+    "tests/test_d140_edition_flow.py",
+    "tests/test_d140_edition_hour.py",
+    "tests/test_d140_edition_pressure.py",
+    "tests/test_d140_edition_recheck.py",
+    "tests/test_d140_edition_upgrade.py",
+    "tests/test_d140_factory.py",
+    "tests/test_d140_history_directory.py",
+    "tests/test_d140_philweb_directory.py",
+    "tests/test_d140_review_store.py",
+    "tests/test_d140_search_delivery.py",
+    "tests/test_d140_watch_columns.py",
+    "tests/test_d140_watch_periods.py",
+    "tests/test_d140_watch_retained.py",
+    "tests/test_d140_watch_review.py",
+    "tests/test_d140_year_award.py",
+    "tests/test_d140_year_queue.py",
+    "tests/test_competition_export.py",
+    "tests/test_annual_review_export.py"
+  ],
+  "active_roles": {
+    "writer": {
+      "base": "review-policy-760d76f4a766",
+      "launcher": "service-9f3c1a4a84d2.py",
+      "restarts": 0,
+      "state": "active"
+    },
+    "annual": {
+      "base": "review-policy-760d76f4a766",
+      "launcher": "service-8ee9e6c0c80d.py",
+      "restarts": 0,
+      "state": "active"
+    },
+    "directory-station": {
+      "base": "search-factory",
+      "launcher": "directory_station.py",
+      "restarts": 0,
+      "state": "active"
+    }
+  },
+  "issues": {
+    "P0": 12,
+    "P1": 42,
+    "P2": 9
+  },
+  "rollout": {
+    "writer": {
+      "active_since_utc": "2026-12-29T10:36:02Z",
+      "sha256": "b44d91f5a3e0d89581ea6172fa21a3f59984c82bb291b47eb212c9be9a90082d"
+    },
+    "annual": {
+      "active_since_utc": "2026-12-29T10:36:09Z",
+      "sha256": "cd3d43b1f7802ffc907eaa453a15936d9ce2b706584171a0e28a4c7df50f1d67"
+    },
+    "station": {
+      "verified_utc": "2026-12-29T10:41:20Z",
+      "sha256": "6f0722aa315ec17290e3cf32c6748e45846aeb74ff3e41d0102aac470e81b65e"
+    },
+    "review_build": "760d76f4a766",
+    "chronology": {
+      "verified_utc": "2026-12-29T11:50:15Z",
+      "sha256": "07225117eefa63d7aadf863b7c2d7b27a93cb1df306b4096aa5df1282ef1a241"
+    },
+    "compact": {
+      "verified_utc": "2026-12-29T11:55:37Z",
+      "sha256": "0d5b6922a52a2e40e4712a725fb5015eb60917f45f6675988a628d77fbe9522f"
+    }
+  }
+}

@@ -1,0 +1,3 @@
+# Preserve CRLF and the CSV BOM of the two verbatim release files.
+D141-issues.csv -text whitespace=cr-at-eol
+D141-issues.md -text whitespace=cr-at-eol
