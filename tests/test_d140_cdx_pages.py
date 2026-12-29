@@ -32,6 +32,12 @@ def warm(q, replies, *, writer=True):
     return window, opened
 
 
+def four_targets(tmp_path):
+    # Two calibration requests and two follow-ups need four actual sites.
+    raw = b"https://one.com/ https://two.org/ https://three.com/ https://four.org/\n" + b" " * 2200
+    return planned(tmp_path, raw)[2]
+
+
 def test_one_request_after_independent_calibration_and_legacy_awards(tmp_path):
     cfg, box, q, _ = planned(tmp_path)
     target = q.ready(3)[2]
@@ -50,7 +56,7 @@ def test_one_request_after_independent_calibration_and_legacy_awards(tmp_path):
 
 
 def test_missing_header_goes_counted_reusing_first_page_then_disarms(tmp_path):
-    _, _, q, _ = planned(tmp_path)
+    q = four_targets(tmp_path)
     t, u = q.ready(4)[2:4]
     win, opened = warm(q, [page(None, observation(t)), 1, 1, page(None)])
     assert service.run_one(q, win, t, q.current(t)) == "witness"
@@ -105,7 +111,7 @@ def test_every_page_even_after_empty_or_prior_hit_and_tamper_detection(tmp_path)
 
 
 def test_zero_still_rechecked_and_writer_without_capability_never_uses_optimization(tmp_path):
-    _, _, q, _ = planned(tmp_path)
+    q = four_targets(tmp_path)
     win, opened = warm(q, [page(0), [], 0, []])
     t, u = q.ready(2)
     assert service.run_one(q, win, t, q.current(t)) == "empty"

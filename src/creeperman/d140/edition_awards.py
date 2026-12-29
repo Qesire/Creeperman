@@ -102,7 +102,11 @@ def decisions(item, plan, context, freeze):
             continue
         require(entry["line"] == line and entry["row_sha256"] == sha256,
                 "different retained observation")
-        if record.get("kind") == "periodical_reference":
+        if rule["entry_relation"] == "printed_website_address":
+            from .printed_sites import witness
+            require(record.get("kind") == "periodical_reference" and plan["trial"] == "T2"
+                    and entry["witness"] == witness(task, record), "different printed website field")
+        elif record.get("kind") == "periodical_reference":
             issue, field = record["ocr"], entry["witness"]
             relation = rule["entry_relation"]
             require(field["issue_id"] == issue["edition"] and field["byte_offset"] == issue["byte_offset"]

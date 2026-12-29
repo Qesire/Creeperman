@@ -16,9 +16,11 @@ AUXILIARY={"growth_checkpoint":"scripts/d140/growth_checkpoint.py",
            "competition_replay":"src/creeperman/competition_replay.py"}
 MODULES=("directory_checkpoint","directory_station","directory_fresh","directory_forager","directory_found","directory_engine",
          "directory_validation","directory_peers","directory_outcomes","directory_exploration","directory_search","publisher_directories","adminet_directory",
-         "directory_pattern","historical_review","directory_feedback","directory_attribution","directory_edition_flow")
+         "directory_pattern","historical_review","directory_feedback","directory_attribution","directory_edition_flow",
+         "directory_editions","directory_rulebook","webwatch_directory")
 TESTS=("directory_checkpoint","directory_validation","directory_peers","outcomes","adminet_directory","factory","date_scope","search_delivery","directory_attribution","edition_flow","directory_rulebook","directory_growth",
-       "directory_feed","directory_registry","directory_stock","directory_watch","edition_awards","edition_hour")
+       "directory_feed","directory_registry","directory_stock","directory_watch","edition_awards","edition_hour",
+       "directory_direct","webwatch_directory")
 
 
 def normalized(path):

@@ -601,6 +601,15 @@ def _directory_entry_key(record):
         # The optical text is an immutable derivative. Bind an exact printed
         # address field by its original byte offset, not a decoded character.
         ocr = record.get("ocr")
+        if isinstance(ocr, dict) and reference is None:
+            from .d140.printed_sites import reference as printed_reference
+            reference = printed_reference(record)
+            if (reference and type(ocr.get("byte_offset")) is int and ocr["byte_offset"] >= 0
+                    and ocr.get("locator") == record.get("locator") and record.get("record_locator") is None
+                    and str(record.get("locator")).endswith(":byte:" + str(ocr["byte_offset"]))):
+                return _entry_selector_key(dict(locator=ocr["locator"], position=["byte", ocr["byte_offset"]],
+                                                hostname=record.get("hostname"), reference=reference))
+            return None
         if (not isinstance(ocr, dict) or type(ocr.get("byte_offset")) is not int or ocr["byte_offset"] < 0
                 or ocr.get("repair") or ocr.get("hostname") != record.get("hostname")
                 or ocr.get("literal_url") != reference or record.get("original_url") != reference
@@ -676,7 +685,7 @@ def _reviewed_directory_scope(task, rule):
             or rule.get("source_format") != task.get("format")
             or rule.get("source_url") != task.get("source_url")
             or not isinstance(rule.get("source_authority"), str) or not rule["source_authority"].strip()
-            or rule.get("entry_relation") not in ("listed_website_entry", "reviewed_website")
+            or rule.get("entry_relation") not in ("listed_website_entry", "reviewed_website", "printed_website_address")
             or scope is _INVALID_ENTRY_SCOPE or not scope):
         return None
     return year, scope, publication
@@ -693,10 +702,17 @@ def _reviewed_directory_qualification(task, record, rule, locator):
                                    "pdf_link", "winhelp_reference", "csv_reference",
                                    "directory_url_undated", "directory_hostname", "periodical_reference"):
         return None
-    if rule.get("entry_relation") == "reviewed_website" and record.get("kind") != "periodical_reference":
+    if rule.get("entry_relation") in ("reviewed_website", "printed_website_address") and record.get("kind") != "periodical_reference":
         return None
     if record.get("kind") == "periodical_reference":
         ocr = record["ocr"]
+        if rule.get("entry_relation") == "printed_website_address":
+            from .d140.printed_sites import witness
+            field = witness(task, record)
+            if (not field or scope[0] != scope[2] or scope[0] != field["year"]
+                    or rule.get("date_locator") != field["date_basis"] or "issue_years" in rule):
+                return None
+            return scope[0], "historical_directory", locator, rule["date_semantics"]
         if ocr.get("entry_relation") != rule.get("entry_relation"):
             return None
         # The publisher year alone is never sufficient. A separately reviewed
@@ -1128,7 +1144,7 @@ def _failed_predicates(task, record, rule):
             return [{"predicate": "edition_date_semantics", "state": "missing", "reason": "reviewed_edition_year_semantics_required"}]
         if profile == "reviewed_directory":
             if (not rule.get("source_authority")
-                    or rule.get("entry_relation") not in ("listed_website_entry", "reviewed_website")):
+                    or rule.get("entry_relation") not in ("listed_website_entry", "reviewed_website", "printed_website_address")):
                 return [{"predicate": "directory_authority", "state": "missing", "reason": "reviewed_directory_relation_required"}]
             if (rule.get("source_url") != task.get("source_url")
                     or rule.get("source_format") != task.get("format")):

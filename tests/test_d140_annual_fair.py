@@ -1,10 +1,14 @@
-"""Reproduce starvation with the real queue schema, without opening a provider."""
+"""Exercise receipt-scoped scheduling without opening a provider."""
+import hashlib
+import os
 import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
-from creeperman.d140 import annual_fair, annual_queue
+from creeperman.core import YEARS, canonical
+from creeperman.d140 import annual_fair, annual_frame, annual_queue
+from creeperman.d140.common import database, wire
 
 
 @pytest.fixture
@@ -23,6 +27,66 @@ def db():
 def add(db, name, explicit, priority, *, state="pending", due=0, attempts=0):
     db.execute("""INSERT INTO targets(hostname,year,explicit,priority,state,created,first_seen,due,attempts)
                   VALUES(?,1997,?,?,?,0,0,?,?)""", (name, explicit, priority, state, due, attempts))
+
+
+def test_mixed_sources_keep_only_their_own_year_and_literal_status(db):
+    from test_d140_annual_reuse import example
+
+    a, b, c = ("a"*64, "b"*64, "c"*64)
+    versions = {k: "d"*64 for k in (a, b, c)}
+    db.execute("CREATE TABLE incoming(batch_id PRIMARY KEY,entry)")
+    for batch, year in ((a, 1999), (b, 1997), (c, None)):
+        task = dict(format="periodical", edition=dict(year=year)) if year else dict(format="html")
+        db.execute("INSERT INTO incoming VALUES(?,?)", (batch, wire(dict(task=task))))
+    events = [example(job=batch, year=y) for batch in (a, b) for y in YEARS]
+    events.extend(example(job=c, year=y, observed_url=None, query_assumption="http_scheme_for_literal_www_lookup")
+                  for y in (1998, 1999))
+    _, _, refs, _ = annual_frame.reconcile(events, versions, {"one.com": 0}, {})
+    original = canonical(refs)
+    rows, dated = annual_fair.narrow(db, versions, refs)
+    assert canonical(refs) == original
+    assert [(r["year"], [loc["batch"] for loc in r["origins"]]) for r in rows] == [
+        (1997, [b]), (1998, [c]), (1999, [a, c])]
+    assert rows[1]["source_locator"] == f"d140:{c}:{versions[c]}:line-1"
+    assert dated == {("one.com", 1997), ("one.com", 1999)}
+    assert annual_queue.store(db, rows, 100, 1, issue_years=dated) == 3
+    assert [tuple(r) for r in db.execute("SELECT year,explicit,priority FROM targets ORDER BY year")] == [
+        (1997, 1, 3), (1998, 0, 0), (1999, 1, 3)]
+    assert db.execute("SELECT count(*) FROM origins").fetchone()[0] == 4
+
+
+@pytest.mark.parametrize("task", [
+    dict(format="html", edition=dict(year=1999)), dict(format="periodical"),
+    dict(format="periodical", edition=dict(year="1999")), dict(format="periodical", edition=dict(year=2010)),
+])
+def test_unbound_year_does_not_prune_refs(db, task):
+    db.execute("CREATE TABLE incoming(batch_id PRIMARY KEY,entry)")
+    db.execute("INSERT INTO incoming VALUES('a',?)", (wire(dict(task=task)),))
+    refs = [dict(hostname="one.com", year=y, origins=[dict(batch="a")]) for y in YEARS]
+    assert annual_fair.narrow(db, ["a"], refs) == (refs, set())
+
+
+def test_archived_other_year_origin_remains_replayable(tmp_path):
+    from creeperman.d140 import review_store
+    from test_d140_year_queue import planned
+
+    _, inbox, queue, path = planned(tmp_path)
+    assert {t["year"] for t in queue.ready(50)} == {1999}
+    with database(inbox.path) as box:
+        receipt = annual_queue._receipt(box.execute("SELECT receipt FROM incoming").fetchone()[0])
+    versions, events = annual_queue.projection(inbox.root, [receipt], queue.authority)
+    event = next(e for e in events if e["year"] == 1998 and annual_frame.exact_reference(e))
+    old = dict(batch=event["job"], version=versions[event["job"]], literal=1,
+               line=event["parser_record_line"], sha256=hashlib.sha256(canonical(event)).hexdigest())
+    target = dict(hostname=event["hostname"], year=1998)
+    assert review_store.ingest(inbox.root, floor=0)["inserted"] == 1
+    os.utime(path.parent, (1, 1))
+    assert review_store.cool(inbox.root) == 1 and not path.exists()
+    queue.prove_before_spend(target, old)
+    assert annual_queue.verified_origin(inbox.root, queue.authority, target, old) == event
+    for invalid in (dict(target, year=2000), dict(target, hostname="other.net")):
+        with pytest.raises(ValueError):
+            annual_queue.verified_origin(inbox.root, queue.authority, invalid, old)
 
 
 def test_continuous_new_urls_allow_first_corroborated_check(db):

@@ -17,7 +17,7 @@ def numbers(data, fields):
 
 
 def aggregate(snapshot):
-    out = numbers(snapshot, "at baseline revision searches outstanding_plans automatic_streak")
+    out = numbers(snapshot, "at baseline revision searches outstanding_plans deferred_plans automatic_streak superseded_at_completion")
     out["export"] = numbers(snapshot["export"], "main held verified")
     out["net"] = numbers(snapshot["net"], "host_years net_eed publishers")
     out["hours"] = []
@@ -30,7 +30,7 @@ def aggregate(snapshot):
             row[kind] = numbers(h.get(kind,{}), "host_years net_eed publishers")
         row["tasks"] = numbers(h["tasks"], "registered claimed delivered physical_requests physical_bytes retries")
         row["other"] = numbers(h["other_first_publications"],
-                              "held_keys held_eed exact_cdx_keys exact_cdx_eed other_keys other_eed")
+                              "held_keys held_eed exact_cdx_keys exact_cdx_eed printed_keys printed_eed other_keys other_eed")
         row["cohort"] = numbers(h["discovery_cohort"],
                                "admitted paid blocked covered no_rule previous retry shared filtered new review_error expired")
         row["adopted_by_type"] = numbers(h["adopted_by_type"], "bookmark list daily")

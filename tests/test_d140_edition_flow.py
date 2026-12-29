@@ -34,6 +34,18 @@ def test_replaced_address_keeps_edition_but_cannot_backdate():
     assert not flow.eligible("sparrow",item,1999,None)
 
 
+def test_single_dated_listing_needs_no_previous_year_or_live_probe():
+    href="https://news.example.org.:8443/archive/a/b/index.pdf?issue=1"
+    row = f'<li>01 July : <a href="{href}">1999</a>'
+    item, = daily.entries(URL,page(row))
+    assert item["selector"]["hostname"]=="news.example.org"
+    assert item["witness"]["original_url"]==href
+    assert flow.eligible("sparrow",item,1999,None)
+    assert not flow.eligible("sparrow",item,2000,None)
+    for field in ("date_basis","entry_location","input_sha256","source_url","original_url"):
+        assert not flow.eligible("sparrow",dict(item,witness=dict(item["witness"],**{field:""})),1999,None)
+
+
 def sample(provider, query, mature=True):
     return dict(strategy="review", query=query, elapsed_s=1,attribution=dict(mature=mature,
                 providers={provider:dict(objects=10,delivery_s=2)}))

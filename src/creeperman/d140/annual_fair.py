@@ -1,6 +1,7 @@
 """Scheduling hints never replace either an edition decision or a CDX witness."""
 import re
 
+from ..core import YEARS
 from .common import database, decode
 
 
@@ -19,17 +20,38 @@ def directory_year(task):
             return 1900 + int(match[1]) if match[1].startswith("9") else 2000 + int(match[1])
 
 
+def _source_year(task):
+    # annual_frame already bound each selected review to this incoming task.
+    # Never take a year from a file name, the current clock or another source.
+    if task.get("format") == "periodical":
+        edition = task.get("edition")
+        year = edition.get("year") if isinstance(edition, dict) else None
+        return year if type(year) is int and year in YEARS else None
+    return directory_year(task)
+
+
 def narrow(box, versions, refs):
-    """Discard synthetic cross-year fanout at projection only. Retain immutable inputs."""
-    dates = {bid: directory_year(decode(box.execute(
+    """Limit new work per origin. Old locators still replay the full projection."""
+    dates = {bid: _source_year(decode(box.execute(
         "SELECT entry FROM incoming WHERE batch_id=?", (bid,)).fetchone()[0])["task"]) for bid in versions}
     chosen, same = [], set()
     for ref in refs:
-        dates_seen = {dates.get(loc["batch"]) for loc in ref["origins"]}
-        if ref["year"] in dates_seen:
-            same.add((ref["hostname"], ref["year"]))
-        elif dates_seen and None not in dates_seen:
+        year = ref["year"]
+        kept = []
+        for loc in ref["origins"]:
+            date = dates.get(loc["batch"])
+            if date is None or date == year:
+                kept.append(loc)
+            if date == year:
+                same.add((ref["hostname"], year))
+        if not kept:
             continue
+        if len(kept) != len(ref["origins"]):
+            # A different issue's literal URL must not make a surviving
+            # lookup-only origin explicit or remain its leading pointer.
+            ref = dict(ref, origins=kept)
+            if "source_locator" in ref:
+                ref["source_locator"] = "d140:{batch}:{review}:line-{line}".format(**kept[0])
         chosen.append(ref)
     return chosen, same
 

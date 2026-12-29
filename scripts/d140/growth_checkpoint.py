@@ -94,8 +94,9 @@ def reconcile(station, authority, home, frozen):
                         Decimal(weight)==Decimal(credit["weight"]), "first publication changed")
                 counts[key]+=1
                 continue
-            kind=("held" if key in held else "exact_cdx" if
-                  decode(record).get("reviewer")=="d140-exact-archive-v2" else "other")
+            reviewer=decode(record).get("reviewer")
+            kind=("held" if key in held else "exact_cdx" if reviewer=="d140-exact-archive-v2"
+                  else "printed" if reviewer=="D141/printed-site-v1" else "other")
             h["other_first_publications"][kind+"_keys"]+=1
             h["other_first_publications"][kind+"_eed"]+=Decimal(weight)
         require(all(counts[k]==1 for k in active), "first publication not unique")
@@ -141,21 +142,47 @@ def checkpoint(*,persist=False):
     pointer=decode((authority/"current-reviewed.json").read_bytes())
     station_raw=(home/"fresh.json").read_bytes()
     station=decode(station_raw)
-    frozen=audit(station=station)
-    require(frozen["ledger_sha256"]==pointer["sha256"]
-            and station["program"]==sha(home/"program.json"), "different checkpoint snapshots")
-    config=found.local._configuration(owner.inbox,found.cloud.settings(
-        owner.root,Path(owner.cfg["controller"]["baseline"]),owner.inbox.kind))
-    with TemporaryDirectory() as tmp:
-        result=check_export(config,authority,pointer,station,frozen,Path(tmp))
+    # Pin only the immutable file being exported. Publisher turnover must
+    # not change the contents under the reader or discard a completed audit.
+    # A hard link uses the same blocks and is removed with this scratch dir.
+    with TemporaryDirectory(dir=home) as tmp:
+        src=authority/pointer["ledger"]
+        require(src.resolve().parent==authority.resolve() and not src.is_symlink()
+                and src.name==pointer["ledger"],"unsafe publication name")
+        link=Path(tmp)/src.name
+        link.hardlink_to(src)
+        require(sha(link)==pointer["sha256"],"changed publication file")
+        # A release from the independent writer may postdate the last 90s
+        # periodic measurement. Read a matching view, without rewriting history.
+        with readonly(authority/"ledger.sqlite") as db:
+            latest=db.execute("SELECT created FROM source_reviewed_publications WHERE revision=?",
+                              (pointer["revision"],)).fetchone()
+        require(latest,"publication timestamp unavailable")
+        if station["at"]<latest[0]:
+            from creeperman.d140 import directory_fresh
+            from creeperman.d140.common import wire
+            station=directory_fresh.report(persist=False)
+            station_raw=wire(station)+b"\n"
+        frozen=audit(station=station,snapshot=(pointer,link))
+        require(frozen["ledger_sha256"]==pointer["sha256"]
+                and station["program"]==sha(home/"program.json"), "different checkpoint snapshots")
+        config=found.local._configuration(owner.inbox,found.cloud.settings(
+            owner.root,Path(owner.cfg["controller"]["baseline"]),owner.inbox.kind))
+        result=check_export(config,Path(tmp),pointer,station,frozen,Path(tmp))
     trace=reconcile(station,authority,home,frozen)
     series={k:station[k] for k in ("baseline","at","hours","program","knowledge_sha256","delivery","net",
             "autonomous","previous_knowledge","states","outstanding_plans","searches","automatic_streak")}
     series.update(schema="d141.growth-checkpoint.v1", basis=basis(station), export=result, revision=pointer["revision"],
                   ledger_sha256=pointer["sha256"],releases=released(home),peer_channel=station.get("peer_channel"),
                   station_sha256=hashlib.sha256(station_raw).hexdigest(),trace=trace)
-    require(pointer==decode((authority/"current-reviewed.json").read_bytes())
-            and station["program"]==sha(home/"program.json"), "publication or program advanced")
+    current=decode((authority/"current-reviewed.json").read_bytes())
+    require(current["authority"]==pointer["authority"] and current["revision"]>=pointer["revision"]
+            and (current["revision"]>pointer["revision"] or current==pointer)
+            and station["program"]==sha(home/"program.json"), "publication changed or program advanced")
+    # Keep the actual revision. verified() still requires the live digest
+    # before a reward can guide searches. A later release remains due.
+    series["superseded_at_completion"]=current!=pointer
+    series["deferred_plans"]=station.get("deferred_plans",0)
     if persist:
         save(home/"frozen-audit.json",json.loads(json.dumps(frozen,default=str)),replace=True)
         save(home/"growth-checkpoint.json",json.loads(json.dumps(series,default=str)),replace=True)

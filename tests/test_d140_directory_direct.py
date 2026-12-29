@@ -17,7 +17,7 @@ def test_exact_review_roots_and_edition_routes():
     assert not feed.review_item("botany",dict(url=feed.INDEXES["botany"]))
     assert not feed.review_item("botany",dict(entry, origin_family="datedarchive"))
     assert not feed.review_item("botany",dict(url="https://www.ou.edu/other"))
-    assert directory_editions.AUTHORITY.keys() == {
+    assert directory_editions.AUTHORITY.keys() == {"webwatch"} | {
         family for family, parser in historical_review.PARSERS.items()
         if historical_review.ROUTES[parser.RECIPE][0] == "A5"
     }

@@ -121,9 +121,11 @@ def test_scope_requires_same_reference_position_year_and_host(monkeypatch):
     keys=frozenset([fresh._literal(1999,e["selector"])])
     monkeypatch.setattr(fresh,"_recheck",lambda url,sha,provider:keys)
     assert fresh.hold_reason(plan,e,"verified") is None
-    for change in (dict(position=[1,1]),dict(hostname="other.net"),dict(reference="https://other.net/")):
+    for change,reason in [(dict(position=[1,1]),"current_entry_scope_not_reproduced"),
+                          (dict(hostname="other.net"),"original_hostname_mismatch"),
+                          (dict(reference="https://other.net/"),"unbound_listing")]:
         updated=dict(e,selector=dict(e["selector"],**change))
-        assert fresh.hold_reason(plan,updated,"verified")=="current_entry_scope_not_reproduced"
+        assert fresh.hold_reason(plan,updated,"verified")==reason
     assert fresh.hold_reason(dict(spec=dict(spec,edition_year=1998)),e,"verified")
 
 
@@ -213,7 +215,8 @@ def test_same_year_and_local_conflicts():
     assert len(pattern.derive(URL,data)[1])==8
     assert not pattern.derive(URL,data.replace(b"October 1997",b"October 1996"))[1]
     ad=data.replace(b"Garden 5",b"Link exchange")
-    _,rows=pattern.derive(URL,ad)
+    assert len(pattern.derive(URL,ad)[1])==8
+    _,rows=pattern.derive(URL,ad,structure_version=5)
     assert len(rows)==7 and all(r["selector"]["hostname"]!="garden5.org" for r in rows)
 
 
@@ -263,7 +266,10 @@ def test_daily_sections(monkeypatch):
     assert items[-1]["selector"]["hostname"]=="proj2.edu"
     for wrong in (b"January 24, 1996",b"February 21, 1996",b"January 21, 1998"):
         assert not pattern.derive(URL,monthly().replace(b"January 21, 1996",wrong))[1]
-    assert not pattern.derive(URL,monthly().replace(b"/project/",b"/project/paper.pdf"))[1]
+    linked=monthly().replace(b"/project/",b"/project/paper.pdf")
+    assert not pattern.derive(URL,linked,structure_version=5)[1]
+    assert [e["selector"]["hostname"] for e in pattern.derive(URL,linked)[1]]==[
+        e["selector"]["hostname"] for e in items]
     parser=found.Rules()
     monkeypatch.setattr(found.review,"PARSERS",dict(found.review.PARSERS))
     monkeypatch.setattr(found.review,"ROUTES",dict(found.review.ROUTES))
@@ -335,15 +341,16 @@ def test_labeled_calendar_keeps_publisher_day_and_named_sections(monkeypatch):
         assert [r["selector"]["hostname"] for r in pattern.derive(URL,changed)[1]]==[host]
 
 
-def test_typo_is_not_a_new_hostname():
+def test_original_address_beats_an_inferred_acronym():
     from creeperman.d140.directory_edition_flow import eligible
     bad=pattern.derive(URL,sample().replace(b"Garden 1",b"National Tree Database").replace(
         b"garden1.org",b"www.us.ntbd.com"))[1][1]
-    assert pattern.identity_conflict(bad)
-    assert not eligible("editionlist",bad,1999,None)
-    bad["selector"]["hostname"]="www.us.ntdb.com"
-    assert not pattern.identity_conflict(bad)
     assert eligible("editionlist",bad,1999,None)
+    assert bad["witness"]["hostname"]=="www.us.ntbd.com"
+    bad["selector"]["hostname"]="www.us.ntdb.com"
+    assert not eligible("editionlist",bad,1999,None)
+    bad["witness"]["hostname"]="www.us.ntdb.com"
+    assert not eligible("editionlist",bad,1999,None)
 
 
 def test_probe_protects_full_download():
@@ -397,9 +404,27 @@ def test_serp_year_buys_only_a_probe():
     plan=dict(engine="wiby",effective_query="+1998 +links")
     assert not forager.rank(card) and forager.priority(card,plan)>0
     assert not forager.priority(card,dict(plan,effective_query="links"))
-    assert not forager.priority(dict(card,original=dict(card["original"],Snippet="Last revised 2024")),plan)
+    mixed=dict(card,original=dict(card["original"],Snippet="Last revised 2024"))
+    assert 0<forager.priority(mixed,plan)<forager.priority(card,plan)
+    assert not forager.rank(mixed)
     assert not forager.priority(dict(card,original=dict(card["original"],Title="Publications")),plan)
     assert not pattern.derive(url,sample(date="Links"))[1]
+
+
+def test_no_send_deferral_preserves_attempts_and_deadline(tmp_path,monkeypatch):
+    monkeypatch.setattr(forager,"DB",tmp_path/"prospects.sqlite")
+    with forager.database(forager.DB,schema=forager.DDL,write=True) as db:
+        db.execute("INSERT INTO prospects VALUES('url','site',0,0,7,0,'new',0,5,'',0)")
+    monkeypatch.setattr(forager.time,"time",lambda:100.)
+    forager.update({"url":"url"},"retry","cooldown",200,attempted=False)
+    with forager.database(forager.DB) as db:
+        assert not forager.choose_probes(db,299)
+        row,=forager.choose_probes(db,300)
+        assert row["tries"]==5 and row["detail"]=="cooldown"
+    forager.update(row,"blocked","robots_denied")
+    with forager.database(forager.DB) as db:
+        assert not forager.choose_probes(db,600)
+        assert db.execute("SELECT tries FROM prospects").fetchone()[0]==6
 
 
 def test_independent_origins_before_limit_and_engine_neutral():
@@ -441,7 +466,9 @@ def test_publisher_dates_and_future_topic():
     body=sample(date="This Page Last Modified: 1998 November 18. This page was last updated on 1998 November 18.")
     body=body.replace(b"Botany",b"Year 2000").replace(b"Garden 0",b"Example [N/A]")
     rule,items=pattern.derive(URL,body+b" Compliance by 1999-12-31. Software for Year 2000.")
-    assert rule["edition"]==1998 and len(items)==7
+    assert rule["edition"]==1998 and len(items)==8
+    assert len(pattern.derive(URL,body+b" Compliance by 1999-12-31. Software for Year 2000.",
+                               structure_version=5)[1])==7
     for suffix in (b" Revised 2000",b" Copyright 2000",b" Updated 1999",b" published March 2000",
                    b" New page from 2000-04-05",b" Updated 2005"):
         assert not pattern.derive(URL,body+suffix)[1]
@@ -486,8 +513,11 @@ def test_bookmark_dates_stay_on_individual_anchors(monkeypatch):
 <DT><A HREF="http://modern.wiki/" ADD_DATE="899388863">Impossible</A></DL>"""
     rule,items=pattern.derive(URL,body)
     assert rule["years"]==[1998,1999]
-    assert [(e["year"],e["selector"]["hostname"]) for e in items]==[
+    prev=pattern.derive(URL,body,structure_version=5)[1]
+    assert [(e["year"],e["selector"]["hostname"]) for e in prev]==[
         (1998,"library.edu"),(1999,"institute.edu")]
+    assert [(e["year"],e["selector"]["hostname"]) for e in items]==[
+        (1998,"library.edu"),(1999,"institute.edu"),(1998,"file.org")]
     parser=found.Rules()
     monkeypatch.setattr(found.review,"PARSERS",dict(found.review.PARSERS))
     monkeypatch.setattr(found.review,"ROUTES",dict(found.review.ROUTES))

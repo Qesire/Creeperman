@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS peer_links(url TEXT PRIMARY KEY,domain UNIQUE,parent,
                                       first_parent,first_packet,first_card,first_seen);
 """
 YEAR = re.compile(r"(?<![0-9])(?:199[6-9]|200[01])(?![0-9])")
-SCREEN = "publisher-fair-v7"
+SCREEN = "publisher-fair-v8"
 LIST = re.compile(r"links?|webliograph|web\s*sites?|bookmark|director(?:y|ies|io)|resources|hotlist|guide|"
                   r"www sites|www page|cool site|site of|awards?|web ?pick|webwatch|member sites|best sites|"
                   r"liens|signets|annuaire|sites (?:préférés|recommandés)|verzeichnis|verweise|surftipps|"
@@ -119,6 +119,10 @@ def assess(card, row=None):
                      r"hotlist|links collection|new links|links of|annuaire|useful links|web picks",item):
             return 5, "export_or_list_hint"
     if OTHER_YEAR.search(item+" "+text):
+        # A later snippet cannot disprove individually dated listings. Keep
+        # this a low-priority search hint, never a dating rule for a child.
+        if row and YEAR.search(row["effective_query"]) and listing and (historic or in_path):
+            return 2, "mixed_date_list"
         return 0, "outside_target_signal"
     if historic and in_path:
         return 6, "directory_file"
@@ -259,10 +263,10 @@ def commit_services(hub,staged):
     require(staged.keys()<=hub.providers.keys(),"uncommitted origins")
 
 
-def update(row, state, detail="", delay=0):
+def update(row, state, detail="", delay=0, *, attempted=True):
     with database(DB,write=True) as db:
-        db.execute("UPDATE prospects SET state=?,tries=tries+1,detail=?,due=?,updated=? WHERE url=?",
-                   (state,str(detail)[:160],time.time()+delay,time.time(),row["url"]))
+        db.execute("UPDATE prospects SET state=?,tries=tries+?,detail=?,due=?,updated=? WHERE url=?",
+                   (state,int(attempted),str(detail)[:160],time.time()+delay,time.time(),row["url"]))
 
 
 def enough_for_original(remaining,grant):
@@ -300,7 +304,10 @@ def access(hub, row, name):
         reason = getattr(reader,"wait_reason","deferred")
         delay = max(60,float(getattr(reader,"wait",0) or 0),min(3600,40*2**min(6,row["tries"])))
         blocked = reader.review.exists() or reason in ("robots_denied","robots_disallowed")
-        update(row,"blocked" if blocked or row["tries"]>=5 else "retry",reason,delay)
+        if not blocked and reason in {"cooldown","deferred"}:
+            update(row,"retry",reason,delay,attempted=False)
+        else:
+            update(row,"blocked" if blocked or row["tries"]>=5 else "retry",reason,delay)
         return
     with portal.readonly(hub.path) as db:
         raw,proof = directory_replay.verified_page(db,decode(reader.snapshot.read_bytes()))
@@ -357,6 +364,10 @@ def pass_once(owner=None,*,scan=True):
                        AND detail IN ('out of scope after rank change','no directory indication',
                                       'ValueError:unverified source card')
                        AND NOT EXISTS(SELECT 1 FROM rules WHERE rules.url=prospects.url)""")
+            # No HTTP send was made on these deferrals. Keep the original
+            # deadlines, attempts and all actual refusals and review blocks.
+            db.execute("""UPDATE prospects SET state='retry' WHERE state='blocked'
+                       AND detail IN ('cooldown','deferred')""")
             db.execute("UPDATE prospects SET score=0 WHERE state IN ('new','retry') AND search IS NOT NULL")
         added = collect(db,reindex=bool(rebuild))
         if db.execute("INSERT OR IGNORE INTO builds VALUES('separate-rank-and-proof-v1',?)",(time.time(),)).rowcount:

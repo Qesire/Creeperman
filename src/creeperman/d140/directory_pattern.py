@@ -4,12 +4,14 @@ Data may select a list shape and a dated heading. It cannot supply code, a
 regex, an alternate publisher, a year inferred from a URL, or a selector.
 """
 from collections import Counter
+from functools import lru_cache
 from datetime import datetime
 import hashlib
 import html
 import re
 from urllib.parse import urlsplit
 
+from ..core import YEARS,url_host
 from .common import fingerprint,require
 from .publisher_directories import _Page,_entry,_norm
 
@@ -30,7 +32,7 @@ BLOCK = re.compile(r"(?i)\b(?:advertis\w*|sponsor\w*|archive copy|page not found
 NAV = re.compile(r"(?i)^(?:home|main|about|email|contact|privacy|next|prev\w*|more|here|click here|"
                  r"back\b.*|return\b.*|top|go|link|site|web ?site|this page|more info|banner|download)$")
 ALLOWED = {"com","edu","net","org","gov","int","mil","arpa"}
-VERSION = 5
+VERSION = 6
 _STAMP_V4 = re.compile(STAMP.pattern+r"|(?:最后更新|最後更新|最終更新(?:日)?|更新日期)\s*[:：]?\s*")
 _MOVED = re.compile(r"(?i)\b(?:(?:has |have |now )?(?:moved|relocated|migrated) (?:to|from|here)|"
                     r"new (?:web )?(?:address|url|domain)|(?:address|url|domain) (?:has )?changed)\b"
@@ -200,7 +202,7 @@ def dated_section(url,page,title,*,scoped=False,version=3):
                 end=min(tag.text_end,page.tags[link.end].text_start) if link.end<len(page.tags) else tag.text_end
                 if _MOVED.search(_norm(" ".join(page.parts[link.text_end:end]))):
                     continue
-            if (not hostname or hostname in domains or
+            if (not hostname or hostname in domains or version<6 and
                 re.match(r"(?i)(image|gif|photo|paper|pdf|here|schedule|announcement|flyer|call for papers)\b",label)):
                 continue
             item=_entry(page,url,link,RECIPE,edition.year,listing=label,edition=day,
@@ -294,6 +296,7 @@ def bookmark_list(url,page,title,*,scoped=False,version=3):
     batches=Counter(a.attrs.get("add_date") for a in anchors)
     collections=iter(page.find("dl"))
     group=next(collections,None)
+    notices=_bookmark_moves(page) if version>=6 else set()
     # Migrated browser files sometimes retain a 1990s ADD_DATE after an
     # address was edited much later. Check the anchor's own chronology.
     def era(tag,name):
@@ -304,6 +307,8 @@ def bookmark_list(url,page,title,*,scoped=False,version=3):
                 if re.fullmatch(r"\d{8,10}",value) else -1)
     newer=not scoped and any(era(a,k)>2001 for a in anchors for k in ("last_modified","last_visit","add_date"))
     for anchor in anchors:
+        if anchor.start in notices:
+            continue
         if anchor.start==0 or page.tags[anchor.start-1].tag!="dt":
             continue
         if version>=4:
@@ -317,8 +322,9 @@ def bookmark_list(url,page,title,*,scoped=False,version=3):
         raw=anchor.attrs.get("add_date") or ""
         href=anchor.attrs.get("href") or ""
         label=page.text(anchor)
-        if (not re.fullmatch(r"\d{9,10}",raw) or not href.lower().startswith(("http://","https://"))
-            or not 2<=len(label)<=160 or not re.search(r"[^\W\d_]{2}",label)
+        if not re.fullmatch(r"\d{9,10}",raw) or not href.lower().startswith(("http://","https://")):
+            continue
+        if version<6 and (not 2<=len(label)<=160 or not re.search(r"[^\W\d_]{2}",label)
             or NAV.fullmatch(label) or BLOCK.search(label) or label.startswith(("http://","https://"))
             or set(anchor.attrs).intersection(("onclick","download","hidden","private"))
             or re.search(r"(?i)\[(?:N/A|closed|dead)\]",label)):
@@ -392,8 +398,63 @@ _REWRITE=re.compile(r"(?i)(?:^|/)(?:redir(?:ect)?|click(?:thru)?|tracking|out|go
 _ASSET=re.compile(r"(?i)\.(?:pdf|rtf|docx?|xlsx?|zip|gif|png|jpe?g|svg|mp[34]|exe|gz|txt|avi|wav|css|js)$")
 
 
+def _bookmark_moves(page):
+    """A DT's trailing note (including its DD) belongs to that bookmark only."""
+    stop=len(page.parts)
+    moved=set()
+    for tag in reversed(page.tags):
+        if tag.tag in {"dt","dl","hr"} or tag.tag in _HEADINGS:
+            stop=tag.text_start
+        elif tag.tag=="a":
+            if _MOVED.search(_norm(" ".join(page.parts[tag.text_end:stop]))):
+                moved.add(tag.start)
+            stop=tag.text_start
+    return moved
+
+
+def _listed_host(link,label,year):
+    """The exact navigational address is the evidence, including on shared hosts.
+
+    Only the normalized hostname is an annual key. The literal reference and
+    position still have to match an accepted native observation on this input.
+    """
+    href=link.attrs.get("href") or ""
+    if (not label or not href.lower().startswith(("http://","https://"))
+            or re.search(r"[\s<>\\]",href)
+            or set(link.attrs).intersection(("onclick","download","hidden","private"))
+            or _MOVED.search(label)):
+        return None
+    try:
+        host=url_host(href)
+        target=urlsplit(href)
+        if target.username is not None or target.password is not None:
+            return None
+        # An explicit second address is not a license to normalize a
+        # replacement into a historical listing for either hostname.
+        if re.fullmatch(r"(?i)https?://[^\s]+",label):
+            if url_host(label)!=host:
+                return None
+        elif any(int(y)>year for y in _TARGET_YEAR.findall(_chronology(label))):
+            return None
+        if re.search(r"(?i)[?&](?:url|redirect|dest(?:ination)?|next|target|goto)=(?:https?%3a|https?:|//)",href):
+            return None
+        # Retain the separate per-entry delegation audit for legacy ccTLDs.
+        if len(host.rsplit(".",1)[-1])!=2 and predates_delegation(host,year):
+            return None
+        return host
+    except (ValueError,UnicodeError):
+        return None
+
+
+def _chronology(text):
+    """Remove only a named topic. Leave isolated years and all date claims intact."""
+    return re.sub(r"(?i)\byear\s*2000\s+(?:problem|compliance|bug)\b","",text)
+
+
 def _website(link,label,site,year,*,version=3):
     """Retain literal navigational addresses, including interior web pages."""
+    if version>=6:
+        return _listed_host(link,label,year)
     href=link.attrs.get("href") or ""
     if (not href.lower().startswith(("https://","http://")) or not 2<=len(label)<=160
         or not re.search(r"[^\W\d_]{2}",label) or NAV.fullmatch(label)
@@ -432,7 +493,9 @@ def _publication(url,page,title,shapes,version):
     """
     masthead=next((h for h in page.tags if h.tag in ("h1","h2","title") and page.text(h)==title),None)
     heading=next((h for h in page.tags if h.tag in ("h1","h2") and
-                  (DIRECTORY.search(page.text(h)) or _LIST_V4.search(page.text(h)))),None)
+                  (DIRECTORY.search(page.text(h)) or _LIST_V4.search(page.text(h))
+                   or version>=6 and "dt/a[add_date]" in shapes and page.generated
+                   and h.tag=="h1" and title.casefold()==page.text(h).casefold())),None)
     issuer=None
     for t in page.tags:
         name=(t.attrs.get("name") or "").lower()
@@ -583,8 +646,8 @@ def _scope_map(page,title,section,version):
         for link in here:
             by_anchor[link.start]=(key,chapter.start if chapter else None)
             row_links[key]+=1
-        subjects.setdefault(key,[]).append(text)
-        if owner and (BLOCK.search(text) or version>=4 and _MOVED.search(text)):
+        subjects.setdefault(key,[]).append(_chronology(text) if version>=6 else text)
+        if owner and (version<6 and BLOCK.search(text) or version>=4 and _MOVED.search(text)):
             invalid.add(key)
         if not text or (block and block.tag=="title"):
             continue
@@ -685,7 +748,7 @@ def _scoped_entries(url,page,title,section,version):
     # Position-bound structural selection, independent of physical wrapping.
     for link in page.tags:
         if link.tag in _HEADINGS:
-            suspect=bool(BLOCK.search(page.text(link)))
+            suspect=bool((_MOVED if version>=6 else BLOCK).search(page.text(link)))
         if link.tag!="a" or suspect or not mapped.get(link.start):
             continue
         if section and not section[0]<=link.start<section[1]:
@@ -717,7 +780,7 @@ def _scoped_entries(url,page,title,section,version):
 
 
 def derive(url,raw,*,legacy=False,structure_version=VERSION):
-    scoped=not legacy and structure_version in (3,4,5)
+    scoped=not legacy and structure_version in (3,4,5,6)
     if not raw or len(raw)>(900000 if legacy else 4*2**20) or b"\x00" in raw:
         return None,[]
     text,page = content(raw)
@@ -725,15 +788,17 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION):
     headings = [title]+[page.text(x) for x in page.find("h1")]
     if not title and not legacy and not page.find("title") and len(headings)==2:
         title=headings[1]
+    native=scoped and structure_version>=6 and (page.generated_bookmarks() or
+              re.match(r"(?i)^\s*<!DOCTYPE\s+NETSCAPE-Bookmark-file-1\s*>",text))
     section=None
     def directory_name(h):
         return (DIRECTORY.search(h) and 4<=len(h)<=180 or
                 scoped and (_LIST_V4 if structure_version>=4 else _LIST_HEADING).search(h) and 2<=len(h)<=180)
-    if not title or not any(directory_name(h) for h in headings):
+    if not title or not native and not any(directory_name(h) for h in headings):
         # A document title may be an opaque export ID. A precise, visible
         # section title only dates the list within its own heading range.
         candidates=[h for h in page.find("h2") if directory_name(page.text(h))
-                    and not BLOCK.search(page.text(h))]
+                    and (scoped and structure_version>=6 or not BLOCK.search(page.text(h)))]
         if legacy or len(candidates)!=1:
             return None,[]
         first=candidates[0]
@@ -759,12 +824,12 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION):
     if bases and (len(bases)!=1 or not str(bases[0]).startswith(("http://","https://"))
                   or urlsplit(bases[0]).path!=urlsplit(url).path):
         return None,[]
-    if scoped and structure_version>=5 and page.generated_bookmarks() and not BLOCK.search(title):
+    if scoped and structure_version>=5 and page.generated_bookmarks() and (native or not BLOCK.search(title)):
         # Some editors insert HEAD metadata before the native declaration.
         # Neither a later folder date nor a DOCTYPE in the body is evidence.
         page.generated=True
         return bookmark_list(url,page,title,scoped=True,version=structure_version)
-    if (not legacy and not BLOCK.search(title)
+    if (not legacy and (native or not BLOCK.search(title))
             and re.match(r"(?i)^\s*<!DOCTYPE\s+NETSCAPE-Bookmark-file-1\s*>",text)):
         if scoped and structure_version>=5 and len(page.declarations)!=1:
             return None,[]
@@ -772,7 +837,8 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION):
                                      r"<!--\s*This is an automatically generated file\b",text))
         return bookmark_list(url,page,title,scoped=scoped,version=structure_version)
     visible = _norm(" ".join(page.parts))
-    if (any(BLOCK.search(h) for h in headings) or (not scoped or structure_version<4) and re.search(
+    if ((not scoped or structure_version<6) and any(BLOCK.search(h) for h in headings)
+            or (not scoped or structure_version<4) and re.search(
             r"(?i)\b(?:domain (?:is )?for sale|expired domain|page not found|error 404)\b",visible)
             or not scoped and re.search(r"(?i)\bsponsored links\b",visible)):
         return None,[]
@@ -901,28 +967,65 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION):
 # presence of that exact host before delegation. No rewriting to a guess.
 # https://eurid.eu/media/filer_public/3b/48/3b48644a-821a-4fdc-bd7c-48188ec1753a/annual_2006.pdf#page=5
 # https://www.iana.org/domains/root/db/exchange.html
-DELEGATION_FLOOR = {"eu":2005, "exchange":2014}
+# https://www.iana.org/domains/root/db/wiki.html
+# https://www.icann.org/resources/pages/newgtlds-history-2023-04-05-en
+# https://www.icann.org/en/governance/documents/third-status-report-under-icannus-government-memorandum-of-understanding-03-07-2001-en
+# https://www.iana.org/reports/2001/name-report-16aug01.html
+# https://www.iana.org/reports/2001/museum-report-30oct01.html
+# https://www.iana.org/reports/2001/coop-report-13dec01.html
+# https://www.iana.org/reports/2001/aero-report-19dec01.html
+# https://www.iana.org/domains/root/db/pro.html
+DELEGATION_FLOOR = {"eu":2005,"exchange":2014,"wiki":2014,"pro":2002,
+                    "biz":2001,"info":2001,"name":2001,"museum":2001,"coop":2001,"aero":2001}
+
+
+@lru_cache(maxsize=1)
+def _current_suffixes():
+    # Historical exceptions are reviewed against dated evidence by _integrity.
+    # An unknown or retired label is not proof of post-2001 delegation.
+    from ..source_review import DEFAULT_TLDS,DEFAULT_TLDS_SHA256
+    raw=DEFAULT_TLDS.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==DEFAULT_TLDS_SHA256,"changed IANA list")
+    return frozenset(raw.decode("ascii").lower().splitlines())
 
 
 def predates_delegation(host,year):
+    """A lower bound can disprove an attribution. It cannot supply its year.
+
+    Within the six core years, the first gTLD expansion supplements the
+    historical set. Keep ccTLD validity with the authority's terminal review.
+    """
     suffix=host.rstrip(".").lower().rsplit(".",1)[-1]
-    return type(year) is int and year<DELEGATION_FLOOR.get(suffix,0)
-
-
-def identity_conflict(entry):
-    """Keep a literal URL, but withhold a probable typo rather than silently rewriting it."""
-    label = entry["witness"].get("listing","")
-    words = re.findall(r"[a-z0-9]+",label.casefold())
-    names = {word for word in words if len(word)>=4}
-    split = re.findall(r"[a-z0-9]+",re.sub(r"\bdatabase\b","data base",label.casefold()))
-    for tokens in (words,split):
-        if 3<=len(tokens)<=10:
-            names.add("".join(w[0] for w in tokens))
-    labels = {part for part in entry["selector"]["hostname"].lower().split(".")[:-1] if len(part)>=4}
-    if names & labels:
+    if type(year) is not int:
         return False
-    return any(name[:n]+name[n+1]+name[n]+name[n+2:] in labels
-               for name in names if 4<=len(name)<=40 for n in range(len(name)-1))
+    if suffix in DELEGATION_FLOOR:
+        return year<DELEGATION_FLOOR[suffix]
+    return (1996<=year<=2001 and len(suffix)>2 and suffix not in ALLOWED
+            and suffix in _current_suffixes())
+
+
+def direct_issue(entry,year):
+    """Task IV, V. A qualifying dated listing is itself a witness.
+
+    The source parser establishes publisher, website relation and date scope.
+    Reuse the literal item at that position. No independent capture, label
+    spelling inference, previous-year membership or scoring inputs belong here.
+    Source bytes, receipt and native selector are bound by the edition compiler.
+    """
+    s,w=entry["selector"],entry["witness"]
+    if type(year) is not int or year not in YEARS or entry.get("year",year)!=year or not w.get("date_basis"):
+        return "missing_item_year"
+    if not (w.get("source_url") and w.get("input_sha256") and w.get("entry_location")
+            and s.get("position") and w.get("original_url")==s.get("reference")):
+        return "unbound_listing"
+    try:
+        host=url_host(w["original_url"])
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return "invalid_original_host"
+    if host!=s.get("hostname") or host!=w.get("hostname"):
+        return "original_hostname_mismatch"
+    if predates_delegation(host,year):
+        return "predates_tld_delegation"
 
 
 def matches(url,body,rule):
@@ -937,5 +1040,4 @@ def qualified_entries(url,raw):
     rule,rows=derive(url,raw)
     if not rule or not rule["publication"]["basis"]:
         return []
-    return [r for r in rows if not identity_conflict(r)
-            and not predates_delegation(r["selector"]["hostname"],r["year"])]
+    return [r for r in rows if direct_issue(r,r["year"]) is None]

@@ -137,6 +137,7 @@ def trace(now,initial,*,update_history=False):
     stats = dict(searches=len(searches),cards=dict(engines),states=states,
                  peer_channel=peer_stats,
                  per_search=per_search, outstanding_plans=len(probes.engine.outstanding(searches)),
+                 deferred_plans=len(probes.engine.deferred(searches)),
                  admissions=len(accepted),received=sum(sources.values()),providers=sum(n>0 for n in sources.values()))
     return first,accepted,searches,stats
 
@@ -160,11 +161,10 @@ def _recheck(url,source_hash,provider):
 
 
 def hold_reason(plan,entry,provider):
-    from .directory_pattern import identity_conflict,predates_delegation
-    if predates_delegation(entry["selector"]["hostname"],plan["spec"]["edition_year"]):
-        return "predates_tld_delegation"
-    if identity_conflict(entry):
-        return "listing_hostname_transposition"
+    from .directory_pattern import direct_issue
+    reason=direct_issue(entry,plan["spec"]["edition_year"])
+    if reason:
+        return reason
     spec=plan["spec"]
     keys=_recheck(spec["source_url"],spec["input_sha256"],provider)
     if _literal(spec["edition_year"],entry["selector"]) not in keys:

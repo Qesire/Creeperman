@@ -1,4 +1,4 @@
-"""Bind scheduling modules to the existing annual wheel. Never launch a writer."""
+"""Roll a pinned role forward in place. No parallel service or ledger owner."""
 from pathlib import Path
 import base64, csv, io, re, zipfile
 import hashlib
@@ -32,13 +32,18 @@ def unit(action, role):
                                    timeout=72,text=True).strip()
 
 
-def activate(launcher, expected, files):
+def activate(launcher, expected, files, *, audit=None):
     if set(files)=={"annual_fair","annual_service"}:
         role="annual"
-    elif set(files)=={"annual_queue","corroboration"}:
+    elif set(files) in ({"annual_queue","corroboration"},{"annual_fair"}):
         role="annualplan"
+    elif set(files)=={"source_review","source_directory_rules","d140/printed_sites",
+                      "d140/directory_pattern","d140/publisher_directories","d140/edition_awards"}:
+        role="writer"
+        verify(audit and audit["checked"] > 0 and audit["entries"] > 0
+               and audit["hashes"]=={k:sha(v.encode()) for k,v in files.items()}, "missing packet replay")
     else:
-        raise ValueError("unexpected annual modules")
+        raise ValueError("unexpected service modules")
     def control(action):
         return unit(action,role)
     launcher=Path(launcher)
@@ -57,8 +62,8 @@ def activate(launcher, expected, files):
     with zipfile.ZipFile(wheel) as z:
         members={k:z.read(k) for k in z.namelist() if not k.endswith("/")}
     for module, source in files.items():
-        key="creeperman/d140/"+module+".py"
-        verify(key in members, "unexpected addition")
+        key=("creeperman/" if role=="writer" else "creeperman/d140/")+module+".py"
+        verify(key in members or module in {"d140/directory_pattern","d140/printed_sites"}, "unexpected addition")
         members[key]=source.encode()
     index, = [k for k in members if k.endswith(".dist-info/RECORD")]
     rows = io.StringIO()
@@ -91,6 +96,10 @@ def activate(launcher, expected, files):
     verify(base.count(runtime_old)==1, "unknown entry")
     body=base.replace(original,str(artifact).encode()).replace(pin,sha(content).encode()).replace(
         runtime_old,str(runtime).encode())
+    if role=="writer":
+        total=sum(k.startswith("creeperman/") and k.endswith(".py") for k in members)
+        verify(body.count(b"!= "+count)==0 and body.count(b"!="+count+b":raise")==1, "launcher count")
+        body=body.replace(b"!="+count+b":raise", b"!="+str(total).encode()+b":raise")
     candidate=folder/"check.py"
     replace(candidate,body)
     subprocess.run([sys.executable,"-IB",str(candidate),"--help"],check=True,capture_output=True,timeout=20)
@@ -98,14 +107,18 @@ def activate(launcher, expected, files):
     verify(control("is-active")=="active", "service not active")
     receipt=folder/"activation.json"
     record=dict(original=expected,wheel=sha(content),previous=base.decode(),modules=hashes,verified=time.time(),launcher=sha(body))
+    if role=="writer":
+        record["audit"]=audit
     replace(receipt,json.dumps(record,sort_keys=True).encode())
     try:
         control("stop")
+        verify(subprocess.check_output(["systemctl","show","-p","MainPID","--value",
+               f"creeperman-d140-{role}.service"],text=True).strip()=="0", "prior owner still running")
         verify(launcher.read_bytes()==base, "changed before activation")
         replace(launcher,body)
         control("start")
         time.sleep(5)
-        verify(control("is-active")=="active", "annual start failed")
+        verify(control("is-active")=="active", "service start failed")
         record["active"]=time.time()
         replace(receipt,json.dumps(record,sort_keys=True).encode())
     except BaseException:

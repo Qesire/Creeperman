@@ -69,6 +69,13 @@ print(report['revision'],report['export']['verified'])
         base=Path(pkg.__file__).resolve().parents[2]
         before=time.monotonic()
         proc=subprocess.run([sys.executable,"-IB","-c",code,str(base),*paths],
-                            timeout=160,check=True,capture_output=True,text=True)
+                            timeout=300,check=False,capture_output=True,text=True)
+        if proc.returncode:
+            # Only expose known failure classes, never row data, paths or identifiers.
+            message=next((name for name in ("station scan predates latest publication",
+                "publication advanced","different checkpoint snapshots","publication changed or program advanced",
+                "first publication not unique","missing or reweighted first credit","unbound delivery times",
+                "quarantine leaked to main","quarantine ledger mismatch") if name in proc.stderr), "audit error")
+            raise ValueError(message)
         save(home/"checkpoint-status.json",dict(at=time.time(),elapsed=time.monotonic()-before,
              revision=int(proc.stdout.split()[-2]),verified=int(proc.stdout.split()[-1])),replace=True)

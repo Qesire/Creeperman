@@ -190,10 +190,9 @@ def process(owner,parser,context,candidates):
                     probes.update(row,"no_rule",sha(Path(patterns.__file__)))
                     continue
                 pairs = [(e["year"],e["selector"]["hostname"]) for e in rows
-                         if not patterns.identity_conflict(e) and
-                         not patterns.predates_delegation(e["selector"]["hostname"],e["year"])]
+                         if patterns.direct_issue(e,e["year"]) is None]
                 if not pairs:
-                    probes.update(row,"filtered","publisher name or terminal delegation conflict")
+                    probes.update(row,"filtered","unbound or conflicting dated listing")
                     continue
                 gap = [k for k in pairs if k not in prior and not context.index.contains(*k)]
                 if not gap:

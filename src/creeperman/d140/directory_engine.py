@@ -290,6 +290,26 @@ def outstanding(rows):
             and r["query"] not in sent and r.get("effective_query")!=r["query"]]
 
 
+def deferred(rows):
+    """First positions of newer requests still lacking a physical first page.
+
+    The planner may select a different strategy before returning to a held
+    phrase. Keep one witness per phrase, separate from pre-upgrade debt.
+    """
+    seen={r.get("effective_query") for r in rows
+          if r.get("engine") in ENGINES and r.get("page",1)==1}
+    seen.update(r.get("query") for r in rows if r.get("engine") in ENGINES and not r.get("execution"))
+    pending=[]
+    for i,r in enumerate(rows):
+        if r.get("engine") not in ENGINES:
+            continue
+        q=(r.get("execution") or {}).get("requested_query")
+        if q and q not in seen:
+            pending.append(i)
+            seen.add(q)
+    return pending
+
+
 def _scope(home):
     initial=home/"initial.json"
     return hashlib.sha256(initial.read_bytes()).hexdigest() if initial.exists() else "uninitialized"
@@ -391,6 +411,15 @@ def _check_execution(home,receipt,rows,n):
     if receipt["mode"]=="planner":
         require(query==request["query"] and page==1 and debt is None
                 and plan["strategy"]==request["strategy"],"wrong planner request")
+    if receipt["mode"]=="resume":
+        ref=re.fullmatch(r"resume-([0-9]{1,10})-([0-9a-f]{64})",receipt.get("pattern") or "")
+        require(ref and int(ref[1])<n and page==1 and debt is None and receipt.get("parent") is None,
+                "missing deferred request")
+        prior=rows[int(ref[1])]
+        held=prior["execution"]
+        require(prior["sha256"]==ref[2] and prior["engine"] in ENGINES
+                and held["requested_query"]==query and held["requested_strategy"]==plan["strategy"],
+                "different deferred request")
     if debt is not None:
         i=debt["index"]
         require(0<=i<n and debt["sha256"]==rows[i]["sha256"]
@@ -443,45 +472,67 @@ def _search_turn(home, engine, rows, plan, prior, managed):
     turn = len(native)
     requested = plan["query"]
     tag = plan["strategy"]
-    scheduled = [r for r in native if r.get("mode") == "planner" and r.get("execution")][-16:]
-    dry = len(scheduled) >= 8 and sum(r["count"] == 0 for r in scheduled) >= .75 * len(scheduled)
     metrics = _performance(home).get("per_search")
-    # Conserve scarce monthly searches for queries that produce originals.
-    # Wiby still issues the planner's exact text and services outstanding debt.
-    if (managed and engine=="mwmbl" and metrics is not None and len(native)>=16
-            and len(requested.split())>=5 and turn%4!=3):
+    guided = managed and metrics is not None
+    if guided:
+        def due(modes,base,first=False):
+            return exploration.due(engine,rows,metrics,modes,base,first=first)
+        if due(("planner","resume"),4,first=not turn or turn%4==0):
+            held = deferred(rows)
+            if held:
+                i = held[0]
+                old = rows[i]["execution"]
+                if old["requested_query"] != requested or plan.get("extension")=="deferred":
+                    ref = f"resume-{i}-{rows[i]['sha256']}"
+                    return old["requested_query"],1,ref,"resume",old["requested_strategy"],None
+            if requested not in prior:
+                return requested,1,None,"planner",tag,None
+        # Each auxiliary channel must justify continued spending on this
+        # engine, even when one historical format once earned a publication.
+        if due(("compact",),6,first=turn%6==1):
+            short=compact(rows,engine,prior)
+            if short:
+                query,pattern=short
+                source=rows[int(pattern.split("-")[1])]
+                return query,1,pattern,"compact",source["strategy"],None
+        if engine=="wiby" and due(("next_page",),8,first=turn%8==5):
+            page=next_page(rows,home,earned_only=True)
+            if page:
+                return page[0],page[1],None,"next_page",tag,None
+        if due(("adjacent","earned_format"),8,first=turn%8==3):
+            query=adjacent(home,engine,rows,prior)
+            mode="adjacent" if query else "earned_format"
+            query=query or productive(home,engine,prior)
+            if query:
+                strategy = "serial" if re.search(r"(?i)\bnew (?:links|sites)\b",query) else "directory"
+                return query,1,None,mode,strategy,None
         trial = exploration.choose(home, engine, rows, prior, metrics)
         if trial:
             query, pattern, strategy, digest = trial
             return query, 1, pattern, "explore", strategy, digest
-    if (not rows or turn % (8 if dry else 4) == 0) and requested not in prior:
+    elif (not rows or turn % 4 == 0) and requested not in prior:
         return requested, 1, None, "planner", tag, None
 
-    if managed and metrics is not None and (turn % 4 == 2 or dry and turn % 8 in (3, 4, 7)):
-        trial = exploration.choose(home, engine, rows, prior, metrics)
-        if trial:
-            query, pattern, strategy, digest = trial
-            return query, 1, pattern, "explore", strategy, digest
-
-    if managed and turn % 4 == 1:
+    # Preserve the unversioned/no-report adapter until measured feedback is available.
+    if not guided and managed and turn % 4 == 1:
         short = compact(rows, engine, prior)
         if short:
             query, pattern = short
             source = rows[int(pattern.split("-")[1])]
             return query, 1, pattern, "compact", source["strategy"], None
 
-    if engine == "wiby" and (turn % 4 == 2 or metrics is not None and turn % 8 == 5):
+    if not guided and engine == "wiby" and (turn % 4 == 2 or metrics is not None and turn % 8 == 5):
         page = next_page(rows, home, earned_only=True)
         if page:
             return page[0], page[1], None, "next_page", tag, None
-    if turn % 4 in (1, 3):
+    if not guided and turn % 4 in (1, 3):
         query = adjacent(home, engine, rows, prior) if turn % 4 == 3 else None
         mode = "adjacent" if query else "earned_format"
         query = query or productive(home, engine, prior)
         if query:
             strategy = "serial" if re.search(r"(?i)\bnew (?:links|sites)\b", query) else "directory"
             return query, 1, None, mode, strategy, None
-    if engine == "wiby" and turn % 5 == 1:
+    if not guided and engine == "wiby" and turn % 5 == 1:
         page = next_page(rows, home, tag)
         if page:
             return page[0], page[1], None, "next_page", tag, None
@@ -543,13 +594,11 @@ def intake(home, indexes, plan, fetch=call, clock=time.time):
         engine = min(ready,key=lambda k:limits.get(k,{}).get("last",0))
         x = limits.get(engine,{})
         prior = set(r.get("effective_query") for r in rows if r.get("engine")==engine)
-        # Take one of every five native turns for unreached historical
-        # plans. These are brand-new requests at today's time and scope.
-        # A failed attempt has no receipt and does not retire the plan.
+        # Back off a dry legacy queue without retiring its unpaid requests.
         debt=None
         advisory=None
-        if backlog and (draining or (engine=="wiby" and sum(
-                "execution" in r and r["engine"]==engine for r in rows)%5==0)):
+        if backlog and (draining or (engine=="wiby" and exploration.due(
+                engine,rows,_performance(home).get("per_search",{}),("catch_up",),5,first=True))):
             i=backlog[0]
             source=rows[i]
             next(bound_cards(home,indexes,i))  # authenticate the legacy request before spending
@@ -559,6 +608,8 @@ def intake(home, indexes, plan, fetch=call, clock=time.time):
             page,pattern,mode,strategy=1,None,"catch_up",source["strategy"]
         else:
             query,page,pattern,mode,strategy,advisory=_search_turn(home,engine,rows,plan,prior,managed)
+            if mode=="resume":
+                next(bound_cards(home,indexes,int(pattern.split("-")[1])))
         parent=next((i for i,r in enumerate(rows) if page>1 and r["engine"]==engine
                      and r["effective_query"]==query and r.get("page",1)==page-1),None)
         require(page==1 or parent is not None,"missing previous result page")
@@ -693,6 +744,21 @@ def extend(plan,history):
         return plan
     rows=history["searches"]
     seen={r["query"] for r in rows}|{r.get("effective_query") for r in rows}
+    for i in deferred(rows):
+        held=rows[i]["execution"]
+        if held["requested_query"] not in seen:
+            return dict(schema=SCHEMA,state="requested",query=held["requested_query"],completed=len(rows),
+                        strategy=held["requested_strategy"],extension="deferred",reason="independent_shortfall")
+    # An exhausted upstream vocabulary is not an instruction to spend all
+    # remaining requests on old, unproductive debt.
+    normalized={exploration.identity(q) for q in seen if q}
+    for family,(tag,_) in exploration.FAMILIES.items():
+        if family not in exploration.EDITORIAL:
+            continue
+        for query in exploration.variants(family):
+            if exploration.identity(query) not in normalized:
+                return dict(schema=SCHEMA,state="requested",query=query,completed=len(rows),strategy=tag,
+                            extension="topic",reason="independent_shortfall")
     for pattern in PATTERNS:
         for subject in TOPICS:
             for year in YEARS:

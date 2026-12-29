@@ -44,9 +44,9 @@ def replay(row, queue, network, binding):
     return "exact_cdx_replayed"
 
 
-def audit(state=Path("state"), *, station=None):
+def audit(state=Path("state"), *, station=None, snapshot=None):
     root = state / "consumer/authority"
-    pointer = decode((root / "current-reviewed.json").read_bytes())
+    pointer = decode((root / "current-reviewed.json").read_bytes()) if snapshot is None else snapshot[0]
     frozen = decode((root / "frozen.json").read_bytes())
     binding = SimpleNamespace(authority=frozen["authority"], kind=frozen["data_kind"])
     with ExitStack() as stack:
@@ -64,7 +64,7 @@ def audit(state=Path("state"), *, station=None):
                 "different review authority")
         publication = root / pointer["ledger"]
         require(publication.resolve().parent == root.resolve() and not publication.is_symlink(), "unsafe pointer")
-        raw = publication.read_bytes()
+        raw = publication.read_bytes() if snapshot is None else snapshot[1].read_bytes()
         require(hashlib.sha256(raw).hexdigest() == pointer["sha256"], "publication changed")
         seen = {(x[0],x[1]):x[2:] for x in ledger.execute(
             """SELECT s.hostname,s.year,s.prior,s.weight,j.revision FROM discovery_seen s
@@ -115,7 +115,9 @@ def audit(state=Path("state"), *, station=None):
             latest=ledger.execute("SELECT created FROM source_reviewed_publications WHERE revision=?",
                                   (pointer["revision"],)).fetchone()
             require(latest and report["at"]>=latest[0],"station scan predates latest publication")
-        require(pointer==decode((root/"current-reviewed.json").read_bytes()),"publication advanced")
+        current=decode((root/"current-reviewed.json").read_bytes())
+        require(pointer==current or (snapshot is not None and pointer["authority"]==current["authority"]
+                                    and current["revision"]>pointer["revision"]), "publication advanced")
         return dict(quarantine=quarantine(holds,directory_holds,chronology),station_checked=station is not None,
                     directory_holds=directory_holds,at=time.time(), revision=pointer["revision"], ledger_sha256=pointer["sha256"],
                     count=pointer["host_years"], policy_sha256=frozen["policy_sha256"], groups=groups,

@@ -3,10 +3,15 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 import hashlib
 import logging
+import re
 from math import fsum
 
 from .common import decode, require
 from .directory_attribution import summarize
+
+
+MONTHS = ("January","March","May","July","September","November",
+          "December","February","April","June","August","October")
 
 
 # Positive terms only. A query cannot grant an origin, a document or a year.
@@ -33,9 +38,30 @@ FAMILIES = {
                                   "bookmarks from", "my bookmarks", "netscape bookmark")),
     "en/changes": ("serial", ("new links", "links added", "new websites", "links updated",
                               "new resources", "new hotlist", "hot links")),
+    # Append only. The older families and all their receipt spellings remain replayable.
+    "en/awards": ("review", ("awards", "web awards", "site awards", "annual awards", "awards archive")),
+    "en/monthly": ("review", ("monthly links", "monthly web picks", "site of the month", "monthly web review")),
+    "en/daily": ("review", ("daily links", "site of the day", "site of the week", "daily web picks")),
+    "en/editions": ("directory", ("annual directory", "directory edition", "directory annual",
+                                     "web directory", "directory supplement")),
+    "en/annual": ("review", ("best sites", "yearly links", "yearly web awards", "annual web review")),
+    "en/issues": ("serial", ("links newsletter", "webwatch archive", "web review issue",
+                               "webwatch newsletter", "newsletter web picks")),
+    "en/calendar": ("serial", tuple(f"{m} links" for m in MONTHS)),
+    "fr/monthly": ("review", ("site du mois", "site du jour", "annuaire annuel")),
+    "de/monthly": ("review", ("Surftipps Januar", "Linktipps Juli", "Surftipps Dezember")),
+    "ja/annual": ("serial", ("年間リンク集", "月間リンク集", "サイト大賞", "今月のリンク")),
+    "en/monthly-picks": ("review", tuple(f"web picks {m}" for m in MONTHS)),
+    "en/monthly-issues": ("serial", tuple(f"webwatch {m}" for m in MONTHS)),
+    "en/monthly-awards": ("review", tuple(f"awards {m}" for m in MONTHS)),
+    "ja/monthly": ("serial", tuple(f"{m}月 リンク集" for m in range(1,13))),
 }
 YEARS = (1997, 1998, 1999, 1996, 2000, 2001)
 PREFIX = "short-v1/"
+EDITORIAL = frozenset(("en/picks","en/bulletins","de/picks","fr/picks","ja/serial","es/picks",
+                       "zh/picks","en/awards","en/monthly","en/daily","en/editions","en/annual",
+                       "en/issues","en/calendar","fr/monthly","de/monthly","ja/annual",
+                       "en/monthly-picks","en/monthly-issues","en/monthly-awards","ja/monthly"))
 
 
 def variants(family):
@@ -92,36 +118,83 @@ def cold_scores(home, rows):
             if values["mature"]}, digest
 
 
+def _evidence(row, item):
+    """Use downstream, attributable evidence only. A raw hit earns no priority."""
+    # A paid original may still have no usable date. Admission additionally
+    # requires a reproduced rule and an actual gap against both baselines.
+    admitted = item.get("prospects", {}).get("admitted", 0)
+    delivered = sum(p["objects"] for p in row.get("attribution", {}).get("providers", {}).values())
+    return (float(item.get("unattended_net_eed", 0)), min(delivered, admitted), admitted)
+
+
+def _rates(samples):
+    cost = sum(1 + m.get("total_requests", 0) for _,m in samples)
+    evidence = [_evidence(r,m) for r,m in samples]
+    return tuple(fsum(e[i] for e in evidence) / max(1,cost) for i in range(3))
+
+
+def _resolved(row, item):
+    # An unmeasured or in-progress candidate may still convert. Completed
+    # empty responses and screened-out results have no such delay.
+    states = item.get("prospects", {})
+    return (row.get("count")==0 or any(_evidence(row,item)) or
+            (bool(states) or "screening" in item)
+            and not any(states.get(k) for k in ("new","retry","paid")))
+
+
+def interval(engine, rows, metrics, modes, base):
+    """Exponential spacing after consecutive resolved misses. Never erase a request."""
+    misses = 0
+    for i in reversed(range(len(rows))):
+        r = rows[i]
+        if r["engine"] != engine or r.get("mode") not in modes:
+            continue
+        m = metrics.get(str(i), {})
+        if any(v > 0 for v in _evidence(r,m)):
+            break
+        if not _resolved(r,m):
+            continue
+        misses += 1
+        if misses == 16:
+            break
+    return base * 2 ** (misses // 4)
+
+
+def due(engine, rows, metrics, modes, base, *, first):
+    """Measure distance on this engine's receipts, independent of modulo collisions."""
+    distance = 0
+    for r in reversed(rows):
+        if r["engine"] != engine:
+            continue
+        distance += 1
+        if r.get("mode") in modes:
+            return distance >= interval(engine,rows,metrics,modes,base)
+    return first
+
+
 def preferred_width(engine, rows, metrics):
-    """Learn query width per service. No transfer of rewards across engines."""
-    trials = defaultdict(Counter)
+    """Choose a width only when actual admissions or net receipts support it."""
+    trials = defaultdict(list)
     for i, row in enumerate(rows):
-        if row.get("engine") != engine or not row.get("effective_query") or row.get("page", 1) != 1:
+        if row.get("engine") != engine or not row.get("effective_query") or row.get("page",1)!=1:
             continue
         item = metrics.get(str(i))
-        if item is None:
-            continue
-        width = len(row["effective_query"].split())
-        count = trials[width]
-        count["calls"] += 1
-        count["cost"] += 1 + item.get("total_requests", 0)
-        count["net"] += float(item["unattended_net_eed"])
-        count["useful"] += sum(v for k,v in item.get("prospects", {}).items()
-                               if k in ("paid", "admitted", "covered", "no_rule"))
-        count["new"] += item["new_domains"]
-    def rank(width):
-        info = trials[width]
-        return tuple(info[k] / info["cost"] for k in ("net","useful","new"))
-    measured = [w for w in trials if trials[w]["calls"] >= 8]
-    return max(measured, key=rank, default=None)
+        if item is not None:
+            trials[len(row["effective_query"].split())].append((row,item))
+    rates = {w:_rates(x) for w,x in trials.items() if len(x)>=8}
+    return max((w for w in rates if rates[w]>(0,0,0)),key=rates.get,default=None)
+
+
+def identity(query):
+    """Catch case, quotation and front/back year duplicates for new exploration only."""
+    words = query.casefold().replace('"','').split()
+    if words and re.fullmatch(r"199[6-9]|200[01]", words[0]):
+        words.append(words.pop(0))
+    return " ".join(words)
 
 
 def choose(home, engine, rows, prior, metrics):
-    """Explore under-sampled families and exploit net EED per physical request.
-
-    A strategy has a cold start on this engine until its first mature short
-    trial. Work may break a cold tie but is never added to any live count.
-    """
+    """Reserve one trial in four for breadth. Prefer dated editions when evidence is tied."""
     counts, mature = Counter(), set()
     samples = defaultdict(list)
     for i, row in enumerate(rows):
@@ -129,37 +202,36 @@ def choose(home, engine, rows, prior, metrics):
             continue
         name = row["pattern"].removeprefix(PREFIX)
         counts[name] += 1
-        if not row.get("attribution", {}).get("mature"):
-            continue
-        mature.add(row["strategy"])
         item = metrics.get(str(i))
-        if item is not None:
-            samples[name].append((row["count"], item))
+        settled = row.get("attribution", {}).get("mature")
+        if settled:
+            mature.add(row["strategy"])
+        if item is not None and (settled or _resolved(row,item)):
+            samples[name].append((row,item))
 
-    cold, digest = cold_scores(home, rows) if set(t for t, _ in FAMILIES.values()) - mature else ({}, None)
-    # A measured positive outcome outranks every proxy. Repeated cards give
-    # diminishing exploration value. Pending queries cannot masquerade as misses.
+    cold, digest = cold_scores(home,rows) if {t for t,_ in FAMILIES.values()}-mature else ({},None)
+    breadth = sum(counts.values()) % 4 == 0
+    width = None if breadth else preferred_width(engine,rows,metrics)
     def rank(name):
         tag = FAMILIES[name][0]
-        trials = samples[name]
-        cost = sum(1 + m.get("total_requests", 0) for _, m in trials)
-        net = fsum(float(m["unattended_net_eed"]) for _, m in trials)
-        novelty = fsum(m["new_domains"] * (1 - m["duplicate_urls"] / max(1, n))
-                       for n, m in trials)
-        historical = cold.get(tag, 0) if tag not in mature else 0
-        explore = (-counts[name], historical)
-        exploit = (net / max(1, cost), novelty / (1 + cost))
-        return explore + exploit if sum(counts.values()) % 2 == 0 else exploit + explore
+        historical = cold.get(tag,0) if tag not in mature else 0
+        # Avoid spending forever on a single old positive after the format dries up.
+        merit = _rates(samples[name][-16:])
+        if breadth:
+            return (-counts[name],name in EDITORIAL,historical)
+        fit = bool(width and any(len(q.split())==width for q in variants(name)))
+        return (merit,name in EDITORIAL,-counts[name],fit,historical)
 
-    families = sorted(FAMILIES, key=rank, reverse=True)
-    width = preferred_width(engine, rows, metrics)
-    # Keep one unconditioned trial in four. An exhausted width never stops
-    # discovery. Family ranking remains driven by attributed net receipts.
-    choices = [(family, q) for family in families for q in variants(family) if q not in prior]
-    if width and sum(counts.values()) % 4 != 3:
-        choices.sort(key=lambda pair: len(pair[1].split()) != width)
-    for family, query in choices:
-        if query:
-            tag = FAMILIES[family][0]
-            return query, PREFIX + family, tag, digest if cold else None
+    seen = {identity(q) for q in prior if q}
+    for family in sorted(FAMILIES,key=rank,reverse=True):
+        candidates = [q for q in variants(family) if identity(q) not in seen]
+        if candidates:
+            # Reserve yearless headings for breadth trials. Don't let word
+            # count or a no-rule flood displace a better-performing family.
+            dated = [q for q in candidates if re.search(r"\b(?:199[6-9]|200[01])\b",q)]
+            if not breadth and not dated:
+                continue
+            options = candidates if breadth else dated
+            query = next((q for q in options if width and len(q.split())==width),options[0])
+            return query,PREFIX+family,FAMILIES[family][0],digest if cold else None
     return None

@@ -43,26 +43,9 @@ def permitted(family, url):
 
 
 def eligible(family, entry, year, index):
-    """A refreshed award archive can point at a replacement address."""
-    href = entry["witness"]["original_url"]
-    host = entry["selector"]["hostname"]
-    parts = urlsplit(href)
-    if (not parts.hostname or parts.hostname.endswith(".") or parts.username or parts.password or
-            host.rsplit(".", 1)[-1] not in {"com","net","edu","gov","org","mil","int","arpa"}
-            and len(host.rsplit(".", 1)[-1]) != 2):
-        return False
-    if family == "editionlist":
-        from .directory_pattern import identity_conflict,predates_delegation
-        if identity_conflict(entry) or predates_delegation(host,year):
-            return False
-    if family == "sparrow":
-        # A changed address may still describe the same resource. Do not
-        # backdate an apparent replacement host. Preserve the date for follow-up.
-        if parts.query or any(mark in href.casefold() for mark in
-                ("ideal_integration/", "ebaumsworld.com/endofworld", "speedtv.com/index.php")):
-            return False
-        return parts.scheme == "http" or any(index.contains(y, host) for y in range(1996, year))
-    return True
+    """The edition compiler has already established family, receipt and year."""
+    from .directory_pattern import direct_issue
+    return direct_issue(entry,year) is None
 
 
 def measure(ledger, now, since, first):

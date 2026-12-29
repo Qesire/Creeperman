@@ -1,11 +1,18 @@
-"""An invented UK HE link table. No external requests or active review rule."""
+"""An invented UK HE link table and a local, receipt-bound review packet."""
+from contextlib import closing
 import hashlib
 import json
+import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from creeperman import source_execution, source_review
+from creeperman.core import canonical
+from creeperman.d140 import directory_edition_flow as flow, directory_editions as editions
+from creeperman.d140 import directory_feed, directory_rulebook, historical_review, native, transported
 from creeperman.d140 import webwatch_directory as ww
+from creeperman.d140.common import fingerprint
 
 
 STAMP = "Friday, 24th October 1997"
@@ -112,3 +119,74 @@ def test_webwatch_ambiguous_contexts_are_not_survey_rows():
                 raw.replace(b"<table>", b"<table hidden>"),
                 document(row(name="")), document(row(LINK + "http://another.example.org/"))):
         assert not ww.entries(ww.URL, bad)
+
+
+def test_webwatch_b3_adoption_replays_local_receipts_once():
+    assert historical_review.ROUTES[ww.RECIPE][:2] == ("B3", "review")
+    assert flow.permitted("webwatch", ww.URL)
+    root = directory_feed.INDEXES["webwatch"]
+    assert not flow.permitted("webwatch", root)
+    assert not flow.permitted("webwatch", ww.URL + "?copy")
+    release = directory_rulebook.manifest()
+    assert release["roots"][root] == "webwatch"
+    assert release["recipes"]["webwatch"]["recipe"] == ww.RECIPE
+    older = dict(release, recipes={k: v for k, v in release["recipes"].items() if k != "webwatch"},
+                 roots={k: v for k, v in release["roots"].items() if k != root})
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(flow.DDL)
+        directory_rulebook.adopt(db, older, fingerprint(older))
+        states = ["settled", "outbox", "blocked", "covered", "unmatched"]
+        db.executemany("INSERT INTO jobs(aid,family,state) VALUES(?,'webwatch',?)", [(s, s) for s in states])
+        db.execute("UPDATE cursor SET last=71")
+        assert directory_rulebook.adopt(db, release, fingerprint(release)) == 1
+        assert db.execute("SELECT last FROM cursor").fetchone() == (0,)
+        assert dict(db.execute("SELECT aid,state FROM jobs")) == {**{s:s for s in states}, "unmatched":"pending"}
+        db.execute("UPDATE cursor SET last=72")
+        assert directory_rulebook.adopt(db, release, fingerprint(release)) == 0
+        assert db.execute("SELECT last FROM cursor").fetchone() == (72,)
+
+
+def _packet(tmp_path, raw):
+    ref = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
+    source = dict(task_id="task", source_id="webwatch-1997", source_url=ww.URL, provider="fixture",
+                  origin_family="webwatch", contract="directory-webwatch-v1", format="html",
+                  data_kind="recorded", options={})
+    parser, output = source_execution.parse_bytes(native.execution_task(source, ref, ww.URL), raw)
+    binding = dict(input=ref, url=ww.URL, result=parser["result"], records=parser["stats"]["records"])
+    manifest = dict(binding=binding, batch_id="job", task_id="task", attempt_id="attempt", node_id="node",
+                    segment=parser["result"], subbatch_index=0, record_start=1,
+                    record_count=binding["records"], next_cursor=2)
+    task = transported.review_task(source, manifest)
+    parser.update(task_sha256=hashlib.sha256(canonical(task)).hexdigest(), evidence_schema=native.SCHEMA)
+    path = tmp_path / "parser.jsonl"
+    path.write_bytes(output)
+    index = SimpleNamespace(verify_sources=lambda: None, contains=lambda year, host: host == "old.example.org")
+    context = SimpleNamespace(index=index, binding=dict(id="authority"), data_kind="recorded",
+                              tlds={"org"}, policy_sha256="a"*64, rule_version="test")
+    receipt = dict(ref, provider="fixture", url=ww.URL, attempt_id="attempt")
+    review = dict(input=ref, authority=context.binding, policy_sha256=context.policy_sha256,
+                  original_location="fixture", verification_receipt=receipt)
+    item = dict(job="job", version="v", task=task, parser=parser, review_manifest=review,
+                job_state="parsed", parser_local=True, parser_cache=dict(parser["result"], path=str(path)))
+    return dict(packets=[item], body=raw, context=context, frozen="b"*64, reviewer="test", receipt=receipt)
+
+
+def test_webwatch_direct_review_only_new_source_pages(tmp_path):
+    target = LINK.replace("library", "destination")
+    raw = document(row().replace("Service A", target), row(), row(LINK.replace("library", "old")),
+                   row(LINK.replace("library", "prior")))
+    args = _packet(tmp_path, raw)
+    prior = {(1997, "prior.example.org"), (1996, "library.example.org")}
+    [plan], stats = editions.compile_plans(**args, prior=prior)
+    assert stats == dict(matched=4, duplicate=1, baseline=1, accepted=1, proposed=1)
+    assert plan["trial"] == "T3" and plan["review_cost"]["requests"] == 0
+    [decision] = editions.edition_awards.decisions(args["packets"][0], plan, args["context"], args["frozen"])
+    assert (decision["year"], decision["hostname"]) == (1997, "library.example.org")
+    witness = decision["evidence"]["witness"]
+    assert witness["role"] == "linked_from" and witness["edition"] == "1997-10-24"
+    assert witness["original_verification"] == args["receipt"]
+    assert "Linked from" in decision["date_locator"] and STAMP in witness["date_basis"]
+    plans, replay = editions.compile_plans(**args, prior=prior | {(1997, "library.example.org")})
+    assert not plans and replay["accepted"] == 2
+    with pytest.raises(ValueError, match="unbound original"):
+        editions.compile_plans(**dict(args, body=raw.replace(b"1997", b"1998")), prior=prior)

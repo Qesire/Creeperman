@@ -21,13 +21,13 @@ def verify(monkeypatch):
     monkeypatch.setattr(found.review,"ROUTES",dict(found.review.ROUTES))
     monkeypatch.setattr(found.editions,"AUTHORITY",dict(found.editions.AUTHORITY))
     found.authorize(parser)
-    def run(body):
+    def run(body,version=5):
         raw=body.encode()
-        rule,entries=pattern.derive(URL,raw)
+        rule,entries=pattern.derive(URL,raw,structure_version=version)
         if not entries:
             assert rule is None
             return []
-        assert rule["structure_version"]==5 and rule["validation"]=="single_document_native_replay"
+        assert rule["structure_version"]==version and rule["validation"]=="single_document_native_replay"
         assert len(entries)==rule["train"]+rule["holdout"]
         for e in entries:
             _entry(e)
@@ -273,3 +273,118 @@ def test_layout_table_explicit_page_date_is_distinct_from_row_date(verify):
     assert not verify(body.replace("This page was ",""))
     assert not verify(body.replace("<table>","<article><table>").replace("</table>","</table></article>"))
     assert not verify(body.replace("This page","This entry"))
+
+
+@pytest.fixture
+def current(verify):
+    def run(body):
+        rows=verify(body,6)
+        assert pattern.derive(URL,body.encode())[1]==rows
+        assert pattern.qualified_entries(URL,body.encode())==rows
+        return rows
+    return run
+
+
+@pytest.mark.parametrize("address,label",[
+    ("https://garden.org:8443/books/v1/chapter/2.html?lang=de#text","花"),
+    ("http://garden.org/research/article.pdf","1"),
+    ("https://garden.org/data/figure.jpg","A"),
+    ("http://garden.org/","http://garden.org/"),
+    ("http://www.garden.org/","www.garden.org"),
+    ("http://garden.org/","garden.org"),
+    ("https://garden.org./","Sponsors"),
+    ("https://plants.publisher.edu/local/list.html","Local archive"),
+    ("https://publisher.edu/department/","Group"),
+    ("https://garden.org/a/b/c/d/e/f/g/h/i/j/k","Home"),
+])
+def test_v6_original_navigation_is_the_selector(current,address,label):
+    anchor=f'<a rel="sponsored" href="{address}">{label}</a>'
+    page=HEAD+"<p>"+DATE+"</p><ul><li>"+anchor+"</li></ul>"
+    entry,=current(page)
+    assert entry["selector"]["reference"]==address
+    assert entry["selector"]["hostname"]==pattern.url_host(address)
+    assert entry["witness"]["listing"]==label
+    assert not pattern.derive(URL,page.encode(),structure_version=5)[1]
+    assert not current(page.replace(DATE,"Copyright 1999"))
+
+
+def test_v6_named_native_export_does_not_depend_on_heading_vocabulary(current):
+    body="""<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<!-- This is an automatically generated file. -->
+<title>Society Garden Collection</title><h1>Society Garden Collection</h1>
+<dl><dt><a href="https://one.org/" add_date="899388863">https://one.org/</a>
+<dt><a href="https://two.org/" add_date="899388863">2</a>
+<dd>Site moved to a new address
+<dt><a href="https://three.org/" add_date="899388863" rel="sponsored">花</a>
+<dt><a href="https://four.org/" add_date="899388863" last_modified="1500000000">4</a>
+<dt><a href="https://five.org/" last_visit="899388863">5</a></dl>"""
+    rows=current(body)
+    assert [(r["selector"]["hostname"],r["year"]) for r in rows]==[("one.org",1998),("three.org",1998)]
+    assert all(r["witness"]["publication"]["basis"]=="named_native_bookmark_graph" for r in rows)
+    assert not pattern.qualified_entries(URL,body.replace("automatically","manually").encode())
+    assert not current(body.replace("add_date","folder_date"))
+
+
+def test_v6_topic_or_individual_status_does_not_veto_other_entries(current):
+    doc=HEAD.replace("Botany","Advertising")+"<p>"+DATE+"</p>"+items(3)
+    assert len(current(doc.replace("Garden 0","Sponsored links")))==3
+    assert len(current(doc.replace("Garden 0","Year 2000 compliance")))==3
+    for conflict in ("Moved to a new address","Updated 2002","Year 2000","https://other.org/"):
+        assert [r["selector"]["hostname"] for r in current(doc.replace("Garden 0",conflict))]==[
+            "garden1.org","garden2.org"]
+    assert not current(doc.replace(DATE,"Last updated 2018"))
+    assert not current(doc.replace("Advertising","Advertising 2018 edition"))
+
+
+def test_v6_future_publication_is_not_a_global_veto_on_dated_sections(current):
+    page=HEAD.replace("Botany","Botany 2018 edition")+"<p>"+DATE+"</p>"+items(1)+(
+        "<h2>Historic Garden Links</h2><p>Links verified in 2018</p>"
+        "<h2>Society Links</h2><p>Links checked 1998</p>"+items(1).replace("garden0","plant"))
+    row,=current(page)
+    assert row["selector"]["hostname"]=="plant.org" and row["year"]==1998
+
+
+def test_v6_never_changes_selectors_of_a_v5_approval(current):
+    body=HEAD+"<p>"+DATE+"</p>"+items(2).replace("Garden 1","1")
+    old,prior=pattern.derive(URL,body.encode(),structure_version=5)
+    assert len(prior)==1 and len(current(body))==2
+    assert pattern.matches(URL,body.encode(),old)==prior
+    with pytest.raises(ValueError):
+        pattern.matches(URL,body.encode(),dict(old,structure_version=6))
+
+
+@pytest.mark.parametrize("suffix",["info","biz","museum","name","coop","aero"])
+def test_delegation_bounds_only_rule_out_early_years(current,suffix):
+    doc=HEAD+"<p>Links checked 2001</p>"+items(1).replace(".org/",f".{suffix}/")
+    row,=current(doc)
+    host=row["selector"]["hostname"]
+    assert row["year"]==2001 and not pattern.predates_delegation(host,2001)
+    assert pattern.predates_delegation(host,2000)
+    assert not current(doc.replace("2001","1999"))
+    assert not current(doc.replace("Links checked 2001",""))
+    assert not current(doc.replace(f".{suffix}/",".wiki/"))
+    assert not pattern.predates_delegation("wiki.subdomain.org",1998)
+
+
+def test_v6_target_comes_from_the_link_not_its_label_or_path(current):
+    page=HEAD+"<p>"+DATE+"</p><ul><li>"+'<a href="http://old.org/2021/page">new.org</a></li></ul>'
+    row,=current(page)
+    assert row["selector"]["hostname"]=="old.org"
+    assert row["selector"]["reference"]=="http://old.org/2021/page"
+    assert not pattern.predates_delegation("historic.retiredexample",1999)
+
+
+@pytest.mark.parametrize("bad",[
+    '<a href="https://garden.org/" href="https://other.org/">1</a>',
+    '<a href="https://garden.org/">https://www.garden.org/</a>',
+    '<a href="https://user@garden.org/">Web</a>',
+    '<a href="https://garden.org:99999/">Web</a>',
+    '<a href="https://garden.org/out?target=https://elsewhere.org/">Web</a>',
+    '<a href="https://garden.org/">Web</a> moved to a new address',
+    '<a href="https://garden.org/" hidden>Web</a>',
+    '<a href="/internal">https://garden.org/</a>',
+])
+def test_v6_malformed_ambiguous_or_migrated_record_is_local(current,bad):
+    page=HEAD+"<p>"+DATE+"</p><ul><li>"+bad+'</li><li><a href="https://kept.org/">7</a></li></ul>'
+    row,=current(page)
+    assert row["selector"]["hostname"]=="kept.org"

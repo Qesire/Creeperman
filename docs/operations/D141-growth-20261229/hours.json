@@ -1,26 +1,26 @@
 {
-  "at": 1798557514.084402,
+  "at": 1798560349.820745,
   "baseline": 1798530181.0621235,
-  "revision": 3134,
-  "searches": 1032,
-  "outstanding_plans": 170,
+  "revision": 3138,
+  "searches": 1156,
+  "outstanding_plans": 148,
   "automatic_streak": 0,
   "export": {
-    "main": 4500,
-    "held": 558,
-    "verified": 75
+    "main": 4508,
+    "held": 555,
+    "verified": 81
   },
   "net": {
-    "host_years": 75,
-    "net_eed": "45.1014",
-    "publishers": 11
+    "host_years": 81,
+    "net_eed": "48.8298",
+    "publishers": 14
   },
   "hours": [
     {
       "start": 1798530181.0621235,
       "end": 1798533781.0621235,
       "closed": true,
-      "transferred_out_eed": "0.0367",
+      "transferred_out_eed": "2.0479",
       "approved_rules": 3,
       "channels": {
         "wiby": {
@@ -46,9 +46,9 @@
         }
       },
       "all_new": {
-        "host_years": 0,
-        "net_eed": "0",
-        "publishers": 0
+        "host_years": 1,
+        "net_eed": "0.6321",
+        "publishers": 1
       },
       "unattended_in_hour": {
         "host_years": 0,
@@ -61,11 +61,15 @@
         "publishers": 0
       },
       "assisted_in_hour": {
+        "host_years": 1,
+        "net_eed": "0.6321",
+        "publishers": 1
+      },
+      "peers_in_hour": {
         "host_years": 0,
         "net_eed": "0",
         "publishers": 0
       },
-      "peers_in_hour": {},
       "tasks": {
         "registered": 3,
         "claimed": 2,
@@ -74,20 +78,21 @@
         "physical_bytes": 24865
       },
       "other": {
-        "held_keys": 2,
-        "held_eed": "1.3422",
+        "held_keys": 1,
+        "held_eed": "0.7101",
         "other_keys": 1,
         "other_eed": "0.453"
       },
       "cohort": {
-        "admitted": 5,
+        "admitted": 6,
         "blocked": 89,
-        "covered": 13,
-        "no_rule": 186,
+        "covered": 15,
+        "no_rule": 187,
         "previous": 1,
-        "retry": 9,
-        "shared": 17,
-        "filtered": 10
+        "retry": 10,
+        "shared": 18,
+        "filtered": 1,
+        "new": 39
       },
       "adopted_by_type": {
         "list": 2,
@@ -130,8 +135,8 @@
         }
       },
       "all_new": {
-        "host_years": 71,
-        "net_eed": "43.5605",
+        "host_years": 73,
+        "net_eed": "44.6456",
         "publishers": 9
       },
       "unattended_in_hour": {
@@ -145,11 +150,15 @@
         "publishers": 1
       },
       "assisted_in_hour": {
-        "host_years": 68,
-        "net_eed": "42.4348",
+        "host_years": 70,
+        "net_eed": "43.5199",
         "publishers": 7
       },
-      "peers_in_hour": {},
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
       "tasks": {
         "registered": 14,
         "claimed": 15,
@@ -158,19 +167,20 @@
         "physical_bytes": 4394154
       },
       "other": {
-        "held_keys": 17,
-        "held_eed": "11.1746",
+        "held_keys": 15,
+        "held_eed": "10.0895",
         "other_keys": 3,
         "other_eed": "2.0523"
       },
       "cohort": {
-        "admitted": 18,
-        "blocked": 60,
-        "covered": 5,
+        "admitted": 19,
+        "blocked": 63,
+        "covered": 4,
         "no_rule": 109,
-        "retry": 8,
-        "shared": 27,
-        "filtered": 1
+        "retry": 7,
+        "shared": 29,
+        "filtered": 1,
+        "new": 15
       },
       "adopted_by_type": {
         "bookmark": 11,
@@ -225,7 +235,11 @@
         "net_eed": "0",
         "publishers": 0
       },
-      "peers_in_hour": {},
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
       "tasks": {
         "registered": 5,
         "claimed": 5,
@@ -240,11 +254,11 @@
         "other_eed": "0.9717"
       },
       "cohort": {
-        "blocked": 11,
-        "no_rule": 66,
-        "retry": 1,
-        "shared": 14,
-        "filtered": 2
+        "blocked": 14,
+        "no_rule": 69,
+        "shared": 25,
+        "filtered": 2,
+        "new": 4
       },
       "adopted_by_type": {
         "bookmark": 5
@@ -298,7 +312,11 @@
         "net_eed": "0",
         "publishers": 0
       },
-      "peers_in_hour": {},
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
       "tasks": {
         "registered": 1,
         "claimed": 1,
@@ -313,7 +331,8 @@
       "cohort": {
         "blocked": 7,
         "no_rule": 8,
-        "shared": 1
+        "shared": 7,
+        "new": 1
       },
       "adopted_by_type": {
         "list": 1
@@ -367,7 +386,11 @@
         "net_eed": "0",
         "publishers": 0
       },
-      "peers_in_hour": {},
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
       "tasks": {
         "registered": 0,
         "claimed": 0,
@@ -377,10 +400,12 @@
       },
       "other": {},
       "cohort": {
-        "blocked": 21,
+        "blocked": 20,
         "no_rule": 43,
-        "retry": 2,
-        "shared": 10
+        "retry": 3,
+        "shared": 10,
+        "filtered": 1,
+        "new": 1
       },
       "adopted_by_type": {},
       "probes": {
@@ -432,7 +457,11 @@
         "net_eed": "0",
         "publishers": 0
       },
-      "peers_in_hour": {},
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
       "tasks": {
         "registered": 0,
         "claimed": 0,
@@ -446,9 +475,10 @@
       },
       "cohort": {
         "blocked": 2,
-        "no_rule": 24,
-        "retry": 3,
-        "shared": 1
+        "no_rule": 25,
+        "retry": 6,
+        "shared": 1,
+        "new": 4
       },
       "adopted_by_type": {},
       "probes": {
@@ -500,7 +530,11 @@
         "net_eed": "0",
         "publishers": 0
       },
-      "peers_in_hour": {},
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
       "tasks": {
         "registered": 0,
         "claimed": 0,
@@ -515,7 +549,8 @@
       "cohort": {
         "blocked": 3,
         "no_rule": 17,
-        "retry": 2
+        "retry": 4,
+        "new": 4
       },
       "adopted_by_type": {},
       "probes": {
@@ -527,23 +562,99 @@
     {
       "start": 1798555381.0621235,
       "end": 1798558981.0621235,
+      "closed": true,
+      "transferred_out_eed": "0",
+      "approved_rules": 2,
+      "channels": {
+        "wiby": {
+          "receipts": 132,
+          "results": 420,
+          "duplicate_urls": 314,
+          "new_domains": 67,
+          "duplicate_rate": 0.7476190476190476
+        },
+        "mwmbl": {
+          "receipts": 12,
+          "results": 253,
+          "duplicate_urls": 97,
+          "new_domains": 72,
+          "duplicate_rate": 0.383399209486166
+        },
+        "connected": {}
+      },
+      "all_new": {
+        "host_years": 3,
+        "net_eed": "2.0112",
+        "publishers": 2
+      },
+      "unattended_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
+      "delayed": {
+        "host_years": 3,
+        "net_eed": "2.0112",
+        "publishers": 2
+      },
+      "assisted_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
+      "tasks": {
+        "registered": 2,
+        "claimed": 2,
+        "delivered": 2,
+        "physical_requests": 4,
+        "physical_bytes": 110176
+      },
+      "other": {
+        "other_keys": 1,
+        "other_eed": "0.0605"
+      },
+      "cohort": {
+        "blocked": 10,
+        "no_rule": 47,
+        "retry": 10,
+        "shared": 1,
+        "new": 16
+      },
+      "adopted_by_type": {
+        "bookmark": 1,
+        "list": 1
+      },
+      "probes": {
+        "probe_reports": 174,
+        "probe_requests": 270,
+        "unknown": 51
+      }
+    },
+    {
+      "start": 1798558981.0621235,
+      "end": 1798562581.0621235,
       "closed": false,
       "transferred_out_eed": "0",
       "approved_rules": 0,
       "channels": {
         "wiby": {
-          "receipts": 74,
-          "results": 277,
-          "duplicate_urls": 198,
-          "new_domains": 50,
-          "duplicate_rate": 0.7148014440433214
+          "receipts": 56,
+          "results": 244,
+          "duplicate_urls": 192,
+          "new_domains": 28,
+          "duplicate_rate": 0.7868852459016393
         },
         "mwmbl": {
-          "receipts": 7,
-          "results": 103,
-          "duplicate_urls": 89,
-          "new_domains": 3,
-          "duplicate_rate": 0.8640776699029126
+          "receipts": 5,
+          "results": 115,
+          "duplicate_urls": 2,
+          "new_domains": 67,
+          "duplicate_rate": 0.017391304347826087
         },
         "connected": {}
       },
@@ -567,7 +678,11 @@
         "net_eed": "0",
         "publishers": 0
       },
-      "peers_in_hour": {},
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
       "tasks": {
         "registered": 0,
         "claimed": 0,
@@ -575,20 +690,22 @@
         "physical_requests": 0,
         "physical_bytes": 0
       },
-      "other": {},
+      "other": {
+        "exact_cdx_keys": 1,
+        "exact_cdx_eed": "0.6321"
+      },
       "cohort": {
-        "paid": 1,
-        "blocked": 1,
-        "no_rule": 4,
-        "retry": 2,
-        "shared": 1,
-        "new": 2
+        "paid": 2,
+        "blocked": 10,
+        "no_rule": 21,
+        "retry": 10,
+        "new": 12
       },
       "adopted_by_type": {},
       "probes": {
-        "probe_reports": 44,
-        "probe_requests": 69,
-        "unknown": 16
+        "probe_reports": 141,
+        "probe_requests": 198,
+        "unknown": 61
       }
     }
   ]

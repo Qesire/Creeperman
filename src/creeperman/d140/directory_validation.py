@@ -127,7 +127,7 @@ def _observation(fields):
         url = urlsplit(href)
         if (url.scheme in ("http", "https") and url.hostname and url.username is None
                 and not re.search(r"[\s<>\\]", href)):
-            return dt, url.hostname, href, value, fields.get("last_modified"), fields.get("last_visit")
+            return dt, url.hostname.removesuffix("."), href, value, fields.get("last_modified"), fields.get("last_visit")
     except ValueError:
         pass
     return "invalid_reference"

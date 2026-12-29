@@ -17,6 +17,7 @@ from .common import fingerprint, require
 
 
 AUTHORITY = {
+    "webwatch": "UKOLN WebWatch, survey of links from institutional home pages on 24 October 1997",
     "philweb": "Philippine Web Awards Archives, dated award ceremony and named winner in the printed URL table",
     "sparrow": "Golden House-Sparrow Site of the Day, named daily selections on the dated archive list",
     "birzeit": "Birzeit University Complete Guide to Palestine's Websites, individually dated original reviews preserved by Palestine Online",
@@ -132,7 +133,13 @@ def compile_plans(packets, body, context, frozen, prior, *, reviewer, receipt, c
                     date_locator="Per-entry edition, date_basis and entry_location on the hash-bound directory page",
                     year_semantics="Year of this individual site listing or review, with no carry-forward",
                     reason="Named site and exact navigational address matched to a dated directory entry.")
-        if daily:
+        if family == "webwatch":
+            # T3 accounts for the review. The underlying B3 observation is
+            # of a retrieved source page, never of the destination service.
+            spec.update(date_locator="Background crawl date and the Linked from cell in Analysis of Links",
+                        year_semantics="Year UKOLN retrieved the listed institutional home page",
+                        reason="The Linked from address identifies the source of a link measured by WebWatch.")
+        elif daily:
             spec.update(date_locator="Paid day index and printed date immediately preceding the selected address",
                         reason="Daily title and date match the editorial calendar, printed URL and navigational anchor.")
         elif calendar is not None:

@@ -130,4 +130,3 @@ def quarantine(groups, holds, chronology):
         reasons[row["host"], row["year"]].add(row["reason"])
     return [dict(host=host, year=year, reasons=sorted(values))
             for (host,year),values in sorted(reasons.items())]
-

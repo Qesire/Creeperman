@@ -136,9 +136,9 @@ def test_prioritize_exact_urls_without_dropping_names_mail_or_zero_weights(tmp_p
            b"Also www.new.com and https://grape.fr/\n" + b" " * 2200)
     cfg, inbox, q, path = planned(tmp_path, raw)
     targets = q.ready(50)
-    assert len(targets) == 30
+    assert len(targets) == 5 and {r["year"] for r in targets} == {1999}
     assert [(r["hostname"], r["year"]) for r in targets[:2]] == [("grape.fr", 1999), ("mocha.com", 1999)]
-    assert all(r["explicit"] for r in targets[:12]) and not any(r["explicit"] for r in targets[12:])
+    assert all(r["explicit"] for r in targets[:2]) and not any(r["explicit"] for r in targets[2:])
     with database(q.path) as db:
         points = {r["hostname"]: (r["role"], r["units"], r["year"])
                   for r in db.execute("SELECT * FROM issue_points")}

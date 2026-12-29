@@ -13,7 +13,7 @@ def roots():
     feed = directory_feed
     urls = {url:key for key,url in feed.INDEXES.items()
             if key not in feed.PAGES and key not in feed.historical.CONTINUATIONS
-            and feed.review_root(key) and feed._family(key)!="webwatch"}
+            and feed.review_root(key)}
     urls[feed._BOTANY_ROOT] = feed._BOTANY_KEY
     return urls
 
@@ -27,7 +27,8 @@ def manifest():
     recipes = {}
     for family, authority in sorted(directory_editions.AUTHORITY.items()):
         parser = historical_review.PARSERS[family]
-        require(historical_review.ROUTES[parser.RECIPE][0]=="A5","unsupported award lane")
+        lane = "B3" if family == "webwatch" else "A5"
+        require(historical_review.ROUTES[parser.RECIPE][:2] == (lane, "review"), "unsupported award lane")
         code = [parser]
         if family=="philweb":
             code += [site_awards,directory_corroboration]

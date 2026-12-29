@@ -222,13 +222,13 @@ def test_work_prior_is_a_disjoint_cold_tie_break_not_a_search(station):
     for i in range(3):
         engine.intake(station,station,demand(i),serve,clock=lambda:1+40*i)
     cards=rows(station)
-    trial=cards[-1]
+    trial=cards[1]
     assert len(cards)==3 and trial["mode"]=="explore" and trial["strategy"]=="review"
     assert trial["effective_query"] == "cool site 1998"
     assert trial["execution"]["requested_query"] != trial["query"] == trial["effective_query"]
     assert not engine.outstanding(cards)
     assert all(r["query"]!=old[0]["query"] and "attribution" not in r for r in cards)
-    raw = decode((station/"cards"/"0002.json").read_bytes())
+    raw = decode((station/"cards"/"0001.json").read_bytes())
     assert raw["work_prior_sha256"] == sha256(prior.read_bytes()).hexdigest()
     # Changing the advisory file cannot change prior receipt identity.
     save(prior,dict(searches=[]),replace=True)
@@ -236,7 +236,7 @@ def test_work_prior_is_a_disjoint_cold_tie_break_not_a_search(station):
     assert policy.cold_scores(station,cards)==({},None)
 
 
-def test_short_trials_use_novelty_duplicates_and_unattended_net_per_request(station):
+def test_short_trials_use_verified_admissions_and_unattended_net_per_request(station):
     from creeperman.d140 import directory_exploration as policy
     live = [dict(engine="wiby",mode="explore",strategy="directory",count=10,
                  attribution=dict(mature=True),pattern=policy.PREFIX+name)
@@ -245,13 +245,20 @@ def test_short_trials_use_novelty_duplicates_and_unattended_net_per_request(stat
         return policy.choose(station,"wiby",live,set(),metrics)[1]
     metrics = {str(i):dict(total_requests=1,new_domains=n,duplicate_urls=d,unattended_net_eed="0")
                for i,(n,d) in enumerate(((3,7),(2,1),(1,1)))}
+    assert pick().removeprefix(policy.PREFIX) in policy.EDITORIAL
+    metrics["1"].update(prospects={"no_rule":800},new_domains=900)
+    assert pick().removeprefix(policy.PREFIX) in policy.EDITORIAL
+    metrics["1"].update(prospects={"admitted":1})
     assert pick()==policy.PREFIX+"fr"
     metrics["0"].update(unattended_net_eed="2",total_requests=15)
     metrics["2"].update(unattended_net_eed="1")
     assert pick()==policy.PREFIX+"ja"
     metrics["0"]["total_requests"]=1
     assert pick()==policy.PREFIX+"de"
+    # A verified early receipt remains real before the maturity deadline.
     live[0]["attribution"]["mature"]=False
+    assert pick()==policy.PREFIX+"de"
+    metrics["0"]["unattended_net_eed"]="0"
     assert pick()==policy.PREFIX+"ja"
     save(station/"fresh.json",dict(per_search=metrics,by_search={"1":dict(net_eed="99")},
                                   by_format={"bookmarks":dict(net_eed="99")}))
@@ -264,9 +271,10 @@ def test_repeated_empty_plans_keep_execution_slots_and_explore_short_terms(stati
     native = [dict(mode="planner",engine="wiby",execution={"id":i},count=0,sha256="b"*64,
                    effective_query=f"1999 internet newsletter guide long query {i}") for i in range(8)]
     plan=demand(8)
-    assert engine._search_turn(station,"wiby",native,plan,set(),True)[3]=="planner"
-    assert engine._search_turn(station,"wiby",native+native[:4],plan,set(),True)[3]=="explore"
-    assert engine._search_turn(station,"wiby",native*2,plan,set(),True)[3]=="planner"
+    assert engine._search_turn(station,"wiby",native,plan,set(),True)[3]=="explore"
+    other=[dict(mode="topic",engine="wiby")]*15
+    assert engine._search_turn(station,"wiby",native+other[:-1],plan,set(),True)[3]=="explore"
+    assert engine._search_turn(station,"wiby",native+other,plan,set(),True)[3]=="planner"
 
 
 def test_screen_project_and_reindex_preserve_original_card_and_blocked_state(station,monkeypatch):
@@ -319,6 +327,10 @@ def test_width_learns_from_actual_origins_per_engine_and_still_explores(station)
                     "0.1" if width==2 and name=="wiby" else "0"),
                     prospects=dict(no_rule=width))
                 live.append(dict(engine=name,effective_query=" ".join(["test"]*width),mode="planner"))
+    assert policy.preferred_width("mwmbl",live,metrics) is None
+    metrics["24"]["prospects"]={"admitted":1}
+    live.append(dict(engine="wiby",mode="explore",pattern=policy.PREFIX+"en/bookmarks"))
+    live.append(dict(engine="mwmbl",mode="explore",pattern=policy.PREFIX+"en/bookmarks"))
     for name, width in (("wiby", 2), ("mwmbl", 3)):
         assert policy.preferred_width(name,live,metrics)==width
         query,*_=policy.choose(station,name,live,set(),metrics)
@@ -359,3 +371,106 @@ def test_weak_signals_only_prioritize_probes(title,snippet,reason):
     assert probe.assess(card,{"effective_query":"web picks 1997"})[1]==reason
     card["original"]["Title"]+=" 2024"
     assert probe.assess(card,{"effective_query":"web picks 1997"})[0]==0
+
+
+def test_zero_debt_slows_without_retiring_plans_and_resets_on_admission(station):
+    from creeperman.d140 import directory_exploration as policy
+    empty=dict(mode="catch_up",engine="wiby",count=0)
+    suffix=[dict(engine="wiby",mode="explore")]*79
+    evidence=[empty]*16
+    modes=("catch_up",)
+    for n,gap in [(0,5),(4,10),(8,20),(12,40),(16,80)]:
+        assert policy.interval("wiby",evidence[:n],{},modes,5)==gap
+    assert not policy.due("wiby",evidence+suffix[:-1],{},modes,5,first=True)
+    assert policy.due("wiby",evidence+suffix,{},modes,5,first=True)
+    rows=evidence+[dict(empty,count=13)]
+    def gap(result):
+        metrics={"16":dict(prospects=result,new_domains=13,unattended_net_eed="0")}
+        return policy.interval("wiby",rows,metrics,modes,5)
+    assert gap({"no_rule":13})==gap({"paid":13})==gap({"covered":13})==80
+    assert gap({"admitted":1})==5
+    assert policy.interval("mwmbl",rows,{},modes,5)==5
+
+
+def test_pending_planner_phrase_survives_strategy_change_and_retry(station):
+    save(station/"fresh.json",dict(per_search={}))
+    for n in range(4):
+        engine.intake(station,station,demand(n,query="first" if not n else "pending one"),
+                      serve,clock=lambda:1+n*40)
+    before=rows(station)
+    assert engine.deferred(before)==[1] and not engine.outstanding(before)
+    plan=demand(4,query="a different request",strategy="serial")
+    def fail(name,query):
+        assert query=="pending one"
+        raise TimeoutError()
+    assert engine.intake(station,station,plan,fail,clock=lambda:200)["state"]=="retry"
+    assert engine.deferred(rows(station))==[1]
+    engine.intake(station,station,plan,serve,clock=lambda:1500)
+    after=rows(station)
+    assert after[:4]==before and after[4]["mode"]=="resume"
+    assert after[4]["effective_query"]==after[4]["query"]=="pending one"
+    assert after[4]["strategy"]=="review" and after[4]["execution"]["requested_strategy"]=="serial"
+    assert after[4]["pattern"]=="resume-1-"+before[1]["sha256"]
+    assert engine.deferred(after)==[4] and not engine.outstanding(after)
+    assert engine.deferred(after+[dict(engine="connected",effective_query=plan["query"])])==[4]
+    assert engine.deferred(after+[dict(engine="wiby",page=2,effective_query=plan["query"],
+                                       query="later page",execution={"id":"page"})])==[4]
+
+
+def test_deferred_request_rechecks_card_before_spending(station):
+    save(station/"fresh.json",dict(per_search={}))
+    for n in range(4):
+        engine.intake(station,station,demand(n),serve,clock=lambda:1+n*40)
+    (station/"cards"/"0001.json").write_text("{}")
+    with pytest.raises(ValueError,match="changed search receipt"):
+        engine.intake(station,station,demand(4),lambda *_:pytest.fail("spent"),clock=lambda:200)
+
+
+def test_dated_editorial_exploration_avoids_year_reversal_and_leaves_breadth(station):
+    from creeperman.d140 import directory_exploration as policy
+    seen=set()
+    live=[]
+    families=[]
+    for i in range(60):
+        q,pattern,strategy,_=policy.choose(station,"wiby",live,seen,{})
+        family=pattern.removeprefix(policy.PREFIX)
+        assert q in policy.variants(family)
+        assert policy.identity(q) not in {policy.identity(old) for old in seen}
+        if i%4:
+            assert family in policy.EDITORIAL
+            assert any(str(year) in q for year in policy.YEARS)
+        families.append(family)
+        live.append(dict(engine="wiby",mode="explore",strategy=strategy,pattern=pattern,effective_query=q))
+        seen.add(q)
+    assert set(families)-policy.EDITORIAL
+    assert {"en/awards","en/issues","en/editions","en/calendar","ja/annual"}<=set(families)
+    assert policy.identity('1998 "Web Awards"')==policy.identity('web awards 1998')
+
+
+def test_exhausted_upstream_keeps_held_requests_and_all_calendar_months(station):
+    from creeperman.d140 import directory_exploration as policy
+    exhausted=dict(state="queries_exhausted")
+    save(station/"fresh.json",dict(per_search={}))
+    for n in range(4):
+        engine.intake(station,station,demand(n),serve,clock=lambda:1+n*40)
+    before=rows(station)
+    plan=engine.extend(exhausted,dict(searches=before))
+    assert plan["extension"]=="deferred" and plan["query"]==demand(1)["query"]
+    engine.intake(station,station,plan,serve,clock=lambda:170)
+    after=rows(station)
+    assert after[-1]["mode"]=="resume" and engine.deferred(after)==[2,3]
+    assert engine.extend({"state":"covered"},dict(searches=after))=={"state":"covered"}
+    for name in ("en/calendar","en/monthly-picks","ja/monthly"):
+        assert len({policy.identity(q) for q in policy.variants(name)})==12*len(policy.YEARS)
+    assert engine.extend(exhausted,dict(searches=[]))["strategy"]=="review"
+
+
+def test_recent_terminal_misses_retire_stale_exploitation_before_rollup_maturity(station):
+    from creeperman.d140 import directory_exploration as policy
+    sample=dict(engine="wiby",mode="explore",strategy="directory",count=10,
+                pattern=policy.PREFIX+"en/exports",attribution=dict(mature=False))
+    metrics={"0":dict(unattended_net_eed="1")}
+    assert policy.choose(station,"wiby",[sample],set(),metrics)[1]==sample["pattern"]
+    metrics.update({str(n):dict(prospects={"no_rule":1},new_domains=7) for n in range(1,17)})
+    selected=policy.choose(station,"wiby",[sample]*17,set(),metrics)
+    assert selected[1].removeprefix(policy.PREFIX) in policy.EDITORIAL
