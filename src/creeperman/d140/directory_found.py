@@ -16,7 +16,7 @@ from .common import database,decode,fingerprint,require,save,sha,wire
 H = probes.H
 DB = probes.DB
 FAMILY = "editionlist"
-AUTHORITY = "Publisher-maintained, explicitly dated directory, named websites in repeated list entries"
+AUTHORITY = "Edition-specific directory, subject to original publication and scope review"
 
 
 class Rules:
@@ -89,8 +89,37 @@ def pretest(url,raw,rule,parser):
     return rows
 
 
+def publication_plan(plan,job):
+    """Bind only new approvals to the verified publisher, document and year.
+
+    The original-specific rule was reconstructed and matched against the
+    worker's native positions before compilation. The writer preserves these
+    witnesses and the numbered provider receipt in the existing award.
+    """
+    spec=plan["spec"]
+    url=job["url"]
+    year=spec["edition_year"]
+    publication=plan["entries"][0]["witness"].get("publication")
+    require(publication and publication.get("basis") and publication["host"]==urlsplit(url).hostname
+            and spec["source_url"]==url,"no verified publication")
+    for entry in plan["entries"]:
+        w=entry["witness"]
+        paid=w["original_verification"]
+        require(w.get("publication")==publication and w["recipe"]==patterns.RECIPE
+                and w["source_url"]==paid["url"]==url
+                and w["input_sha256"]==paid["sha256"]==spec["input_sha256"]
+                and paid["provider"]==job["provider"] and paid["attempt_id"]
+                and w["original_url"]==entry["selector"]["reference"]
+                and w["hostname"]==entry["selector"]["hostname"]
+                and w["edition"].split("-")[0]==str(year),"mismatched publication witness")
+    authority=f'{publication["host"]} / {publication["document"]} / {publication["basis"]} / {year}'
+    return dict(plan,spec=dict(spec,source_authority=authority))
+
+
 def enqueue(hub,queue,row,rule):
     url = row["url"]
+    require(rule["publication"]["basis"] and rule["source"]==url and
+            rule["publication"]["host"]==urlsplit(url).hostname,"unverified publication")
     item = dict(url=url,year=rule["edition"],index=url,index_sha256=rule["sha256"],rank=95)
     if rule.get("years"):
         item["years"]=rule["years"]
@@ -149,6 +178,9 @@ def process(owner,parser,context,candidates):
                 if not rule:
                     probes.update(row,"no_rule",sha(Path(patterns.__file__)))
                     continue
+                if not rule["publication"]["basis"]:
+                    probes.update(row,"no_rule",sha(Path(patterns.__file__))+":publisher_evidence_required:"+str(len(items)))
+                    continue
                 if all((e["year"],e["selector"]["hostname"]) in prior or
                        context.index.contains(e["year"],e["selector"]["hostname"]) for e in items):
                     probes.update(row,"covered",sha(Path(patterns.__file__))+":"+str(len(items)))
@@ -197,8 +229,31 @@ class NewFlow(flow.Flow):
         with portal.readonly(self.frontier) as db:
             ticket = db.execute("SELECT task_id FROM attempts WHERE attempt_id=?",(job["aid"],)).fetchone()
             require(ticket and ticket[0]==row["task"],"wrong paid original")
-        paid(self.frontier,row)
+        raw,proof=paid(self.frontier,row)
+        # Pending tasks may predate publication binding. Re-assess only the
+        # old positions on the same original. Never rewrite an adopted rule,
+        # historical approval or already durable outbox.
+        parser=review.PARSERS[FAMILY]
+        old=parser.approved[job["url"]]
+        if old.get("structure_version",1)<patterns.VERSION:
+            keys={fingerprint([r["year"],r["selector"]]) for r in parser.entries(job["url"],raw)}
+            current,rows=patterns.derive(job["url"],raw)
+            kept=[r for r in rows if fingerprint([r["year"],r["selector"]]) in keys]
+            if not kept or not current["publication"]["basis"]:
+                self.update(job,"unmatched","legacy publication or position needs corroboration")
+                return []
+            parser.approved[job["url"]]=dict(current,
+                verified_positions=[e["selector"]["position"] for e in kept],
+                verified_fingerprint=fingerprint(kept))
+            try:
+                return super().prepare(job,context)
+            finally:
+                parser.approved[job["url"]]=old
         return super().prepare(job,context)
+
+    def stage(self,job,context,packets,plans,stats,seen):
+        bound=[publication_plan(p,job) for p in plans]
+        return super().stage(job,context,packets,bound,stats,seen)
 
 
 def feed(owner=None):
@@ -226,6 +281,7 @@ def feed(owner=None):
     # Only replay the already paid source. No second path around provider clocks.
     result = owner.tick(False,True,20,config["at"],config["revision"],config["revision"])
     print(json.dumps(result),flush=True)
+    return len(candidates)==18
 
 
 def main():

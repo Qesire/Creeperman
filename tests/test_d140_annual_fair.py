@@ -44,7 +44,7 @@ def test_due_and_state_are_preserved_across_full_batches(db):
         add(db, f"url{i}.net", 1, 3)
     for i, (state, due, attempts) in enumerate([
         ("directory_wait", 0, 0), ("covered", 0, 0), ("empty", 0, 0),
-        ("pending", 101, 0), ("pending", 0, 1), ("manual", 0, 0),
+        ("pending", 101, 0), ("pending", 101, 1), ("manual", 0, 0),
     ]):
         add(db, f"excluded{i}.net", 0, 144, state=state, due=due, attempts=attempts)
     add(db, "weak.net", 0, 5)
@@ -55,6 +55,35 @@ def test_due_and_state_are_preserved_across_full_batches(db):
     assert [(i, r["hostname"]) for i, r in enumerate(rows) if not r["explicit"]] == [
         (3, "first.net"), (7, "second.net")]
     assert db.execute("SELECT sum(attempts) FROM targets").fetchone()[0] == 1
+
+
+def test_overdue_retry_has_a_bounded_turn_even_with_continuous_first_checks(db):
+    queue = SimpleNamespace(clock=lambda: 100)
+    for n in range(40):
+        add(db, f"url{n}.net", 1, 3)
+        add(db, f"first{n}.net", 0, 128)
+    add(db, "retry.net", 0, 64, attempts=1, due=99)
+    add(db, "later.net", 0, 192, attempts=1, due=101)
+    add(db, "busy.net", 0, 64, attempts=1, due=75)
+    busy = db.execute("SELECT id FROM targets WHERE hostname='busy.net'").fetchone()[0]
+    issued = []
+    for room in (3, 1, 6, 2, 1):
+        rows = annual_fair.ready(queue, db, room, active={busy})
+        issued.extend(row["hostname"] for row in rows)
+        db.executemany("UPDATE targets SET state='empty' WHERE id=?", [(row["id"],) for row in rows])
+    assert issued[3].startswith("first") and issued[7].startswith("first")
+    assert issued[11] == "retry.net"
+    assert all(name.startswith("url") for i, name in enumerate(issued) if i % 4 != 3)
+    assert db.execute("SELECT count(*) FROM targets WHERE state='pending' AND attempts>0").fetchone()[0] == 2
+
+
+def test_earliest_due_retry_can_use_an_unused_trusted_turn(db):
+    queue = SimpleNamespace(clock=lambda: 100, _trusted_turn=3)
+    add(db, "explicit.net", 1, 3)
+    add(db, "later.net", 0, 128, attempts=1, due=95)
+    add(db, "older.net", 0, 64, attempts=2, due=70)
+    add(db, "untrusted.net", 0, 3, attempts=3, due=0)
+    assert annual_fair.ready(queue, db, 1)[0]["hostname"] == "older.net"
 
 
 def test_boost_withdrawal_and_due_do_not_open_extra_lookups(db):

@@ -8,6 +8,7 @@ from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import json
+import logging
 from pathlib import Path
 import re
 import shutil
@@ -23,20 +24,38 @@ from .directory_growth import public
 H = engine.HOME
 DB = H/"candidates.sqlite"
 INDEXES = H/"paid"
+FRONTIER = Path("state/frontier/frontier.sqlite")
 DDL = """
 CREATE TABLE IF NOT EXISTS origins(domain TEXT PRIMARY KEY,host,provider UNIQUE,first_seen,search,card);
 CREATE TABLE IF NOT EXISTS prospects(url TEXT PRIMARY KEY,domain,search,card,score,at,state,due,tries,detail,updated);
 CREATE INDEX IF NOT EXISTS selectable ON prospects(state,due,score);
 CREATE TABLE IF NOT EXISTS seen_search(n INTEGER PRIMARY KEY,digest);
+CREATE TABLE IF NOT EXISTS screening(n INTEGER PRIMARY KEY,digest,version,outcomes);
 CREATE TABLE IF NOT EXISTS events(url TEXT PRIMARY KEY,at REAL,provider,search,card);
 CREATE TABLE IF NOT EXISTS rules(url TEXT PRIMARY KEY,sha,version,rule,task,created);
+CREATE TABLE IF NOT EXISTS peer_scans(parent TEXT PRIMARY KEY,version,digest,attempt,sha,reported,proposals);
+CREATE TABLE IF NOT EXISTS peer_links(url TEXT PRIMARY KEY,domain UNIQUE,parent,packet,card,
+                                      first_parent,first_packet,first_card,first_seen);
 """
 YEAR = re.compile(r"(?<![0-9])(?:199[6-9]|200[01])(?![0-9])")
-LIST = re.compile(r"links?|webliograph|web\s*sites?|bookmark|directory|resources|hotlist|guide|www sites|"
-                  r"www page|cool site|site of|awards?|web ?pick|liens|enlaces|リンク|書籤|网址|網頁",re.I)
-REJECT = re.compile(r"(?i)\b(?:shop|cart|checkout|signup|register|unsubscribe|captcha|forum|"
-                    r"payment|casino|poker|betting|proxies|proxy|porn|xxx|nudes|download|api|torrent|"
-                    r"wp-admin|accounts?|redirect|contact|upload|comment|members?|search|mailman|nsfw)\b")
+SCREEN = "publisher-fair-v7"
+LIST = re.compile(r"links?|webliograph|web\s*sites?|bookmark|director(?:y|ies|io)|resources|hotlist|guide|"
+                  r"www sites|www page|cool site|site of|awards?|web ?pick|webwatch|member sites|best sites|"
+                  r"liens|signets|annuaire|sites (?:préférés|recommandés)|verzeichnis|verweise|surftipps|"
+                  r"favoriten|enlaces|recursos|sitios|siti utili|collegamenti|risorse|ligações|internetgids|"
+                  r"new (?:web)?sites|virtual library|site du (?:jour|mois)|liste de sites|web awards|web review|"
+                  r"website der woche|internettipps|member sites|lista de sites|site[s]? recommandés|"
+                  r"favorieten|nuttige|リンク|ブックマーク|ホームページ集|サイト|관련사이트|링크|"
+                  r"書籤|书签|网址|網頁|網址|網路資源|网络资源|网站|網站|好站|站点|連結|链接",re.I)
+# Select public documents only. A discussion of payments or an account in
+# the title is not an instruction to access a transactional URL.
+ACTION = re.compile(r"(?i)(?:^|/)(?:cart|checkout|signup|register|unsubscribe|captcha|"
+                    r"payment|download|api|wp-admin|accounts?|redirect|contact|upload|"
+                    r"comment|members?|search|mailman)(?:[./_-]|$)")
+NON_HTML = re.compile(r"(?i)\.(?:css|js|rss|xml|json|tar|webp|mp4|png|avi|txt)$")
+OTHER_YEAR = re.compile(r"(?<!\d)(?:199[0-5]|20(?:0[2-9]|[1-3][0-9]))(?!\d)")
+UPDATED = re.compile(r"(?i)last (?:modified|updated|revised)|as of|stand|updated on|links (?:checked|verified)|"
+                     r"mise à jour|aktualisiert|actualizado|aggiornamento|最終更新|最后更新|最後更新")
 
 
 @lru_cache(maxsize=1)
@@ -66,61 +85,66 @@ def address(card):
     return target if public(value)==target else None
 
 
-def rank(card):
+def assess(card, row=None):
+    """One decision for projection, re-indexing and pre-probe verification."""
     url = card["url"]
     if not address(card):
-        return 0
+        return 0, "not_public_document"
     p = urlsplit(url)
     doc = card["original"]
-    if url!=doc.get("URL",doc.get("url")) or REJECT.search(url) or len(p.path)>200:
-        return 0
+    if url!=doc.get("URL",doc.get("url")):
+        return 0, "original_mismatch"
+    if ACTION.search(p.path):
+        return 0, "interactive_path"
+    if NON_HTML.search(p.path):
+        return 0, "unsupported_format"
     title = str(doc.get("Title",doc.get("title","")))[:260]
     text = " ".join(str(doc.get(k,""))[:550] for k in ("Snippet","Description","extract","snippet","content"))
-    if (re.search(r"(?<!\d)(?:199[0-5]|20(?:0[2-9]|[1-3][0-9]))(?!\d)",title) and not YEAR.search(title)):
-        return 0
-    if REJECT.search(title) or re.search(r"(?i)\.(?:css|js|rss|xml|json|tar|webp|mp4|png|avi|txt)$",p.path):
-        return 0
     item = p.path+" "+title
-    years = YEAR.search(item)
-    listing = LIST.search(item)
-    other = YEAR.search(text)
-    if not (listing and (years or other or LIST.search(p.path) and
-                           re.search(r"\.html?$",p.path,re.I)) or
-            years and LIST.search(text) and re.search(r"review|newsletter|guide|resource|directory",title,re.I)):
-        return 0
-    exact = re.search(r"(?i)\b(?:last (?:modified|updated|revised)|as of|stand|updated on)\b.{0,32}(?:199[6-9]|200[01])\b",text)
-    return 5*bool(years)+5*bool(listing)+2*bool(other)+int(bool(LIST.search(p.path)))+8*bool(exact)
+    years, other = YEAR.search(item), YEAR.search(text)
+    listing, in_path = LIST.search(item), LIST.search(p.path)
+    historic = re.search(r"(?i)\.s?html?$",p.path)
+    exact = any(YEAR.search(text[m.end():m.end()+36]) for m in UPDATED.finditer(text))
+    if ((listing and (years or other)) or
+            (years or exact) and LIST.search(text) and
+            (historic or re.search(r"review|newsletter|guide|resource|directory",title,re.I))):
+        return 5*bool(years)+5*bool(listing)+2*bool(other)+int(bool(in_path))+8*exact, "dated"
+    # Browser exports have per-link Unix times, often no visible year.
+    # A later modification timestamp affects priority, never the earlier links.
+    if re.search(r"(?i)\b(?:netscape bookmark|bookmarks (?:for|from)\b|bookmarks? file|my bookmarks\b|"
+                 r"bookmarks?\.html?\b|personal bookmarks|favoris de\b|lesezeichen von\b)",item):
+        return 9, "export_title"
+    if row and YEAR.search(row["effective_query"]) and listing and not OTHER_YEAR.search(item):
+        if re.search(r"(?i)bookmark|linkliste|linkpagina|surftipps|signets|webliograph|リンク集|书签|書籤|网址|網址|"
+                     r"hotlist|links collection|new links|links of|annuaire|useful links|web picks",item):
+            return 5, "export_or_list_hint"
+    if OTHER_YEAR.search(item+" "+text):
+        return 0, "outside_target_signal"
+    if historic and in_path:
+        return 6, "directory_file"
+    if row and YEAR.search(row["effective_query"]):
+        # A search year may justify a probe. Only the fetched page can
+        # supply the item's actual edition or date.
+        hint = UPDATED.search(text)
+        if listing and (historic or in_path or hint):
+            return 8 if hint else 5, "query_hint"
+        if historic and hint and LIST.search(text):
+            return 6, "query_hint"
+    if row and YEAR.search(row["effective_query"]):
+        if re.search(r"(?i)\b(?:site of (?:the )?(?:day|week|month)|cool sites?|best sites?|"
+                     r"(?:web|editor.s) picks?|web awards?)\b",item):
+            return 4, "dated_query_review"
+        if any(YEAR.search(text[max(0,m.start()-45):m.end()+45]) for m in LIST.finditer(text)):
+            return 3, "dated_snippet"
+    return 0, "no_date_signal" if listing else "no_directory_signal"
+
+
+def rank(card):
+    return assess(card)[0]
 
 
 def priority(card,row):
-    """A search year can buy a probe, never a host-year award."""
-    score=rank(card)
-    if score or not address(card):
-        return score
-    url=card["url"]
-    doc=card["original"]
-    if url!=doc.get("URL",doc.get("url")):
-        return 0
-    title=str(doc.get("Title",doc.get("title","")))[:260]
-    path=urlsplit(url).path
-    if REJECT.search(url+" "+title) or len(path)>200:
-        return 0
-    # The same listing evidence gets the same priority on all providers.
-    if not YEAR.search(row["effective_query"]):
-        return 0
-    snippet=str(doc.get("Snippet",doc.get("content","")))[:550]
-    if re.search(r"(?<!\d)(?:199[0-5]|20(?:0[2-9]|[1-3][0-9]))(?!\d)",title+" "+path+" "+snippet):
-        return 0
-    historic=bool(re.search(r"(?i)\.s?html?$",path))
-    titled=bool(re.search(r"(?i)\b(?:links|resources|bookmarks|hotlist|web sites|directories|linkliste|enlaces|liens)\b",title))
-    hints=bool(re.search(r"(?i)last\s+(updated|modified|revised)|links checked|links verified",snippet))
-    if titled and (historic or LIST.search(path) or hints):
-        return 8 if hints else 6
-    if historic and hints and (LIST.search(snippet) or LIST.search(title)):
-        return 6
-    if LIST.search(path+" "+title) and (historic or titled or LIST.search(path)):
-        return 5
-    return 0
+    return assess(card,row)[0]
 
 
 def prior_domains():
@@ -132,32 +156,53 @@ def prior_domains():
     return {domain(host) for host in hosts}
 
 
-def collect(db):
+def collect(db, *, reindex=False):
     initial = decode((H/"initial.json").read_bytes())
     old = prior_domains()
-    start = db.execute("SELECT coalesce(max(n)+1,0) FROM seen_search").fetchone()[0]
+    start = 0 if reindex else db.execute("SELECT coalesce(max(n)+1,0) FROM seen_search").fetchone()[0]
     count = 0
     for n,row,cards in engine.bound_cards(H,engine.INDEX,start):
         require(row["start"]>=initial["at"],"pre-campaign search")
+        outcomes = {}
+        def record(reason, position):
+            outcomes.setdefault(reason, []).append(position)
         for j,card in enumerate(cards):
-            score = priority(card,row)
+            score, reason = assess(card,row)
             if score<=0:
+                record(reason,j)
                 continue
             url = address(card)
             host = urlsplit(url).hostname
             site = domain(host)
             if not site or site in old:
+                record("prior_domain" if site else "unresolved_domain",j)
                 continue
-            count += db.execute("""INSERT INTO prospects VALUES(?,?,?,?,?,?,'new',0,0,'',?)
-                      ON CONFLICT(url) DO UPDATE SET score=excluded.score
-                      WHERE state IN ('new','retry') AND excluded.score>score""",
+            # The first qualifying card remains the identity. Only an empty
+            # score during a versioned rebuild may bind an earlier eligible
+            # card; delivered, paid and blocked states are never reissued.
+            changed = db.execute("""INSERT INTO prospects VALUES(?,?,?,?,?,?,'new',0,0,'',?)
+                      ON CONFLICT(url) DO UPDATE SET score=excluded.score,
+                      search=CASE WHEN score=0 THEN excluded.search ELSE search END,
+                      card=CASE WHEN score=0 THEN excluded.card ELSE card END,
+                      at=CASE WHEN score=0 THEN excluded.at ELSE at END
+                      WHERE state IN ('new','retry') AND search IS NOT NULL AND excluded.score>score""",
                       (url,site,n,j,score,row["at"],time.time())).rowcount
-        db.execute("INSERT INTO seen_search VALUES(?,?)",(n,row["sha256"]))
+            count += changed
+            record(reason if changed else "already_indexed", j)
+        db.execute("INSERT OR IGNORE INTO seen_search VALUES(?,?)",(n,row["sha256"]))
+        require(db.execute("SELECT digest FROM seen_search WHERE n=?",(n,)).fetchone()[0]==row["sha256"],
+                "replaced indexed search")
+        db.execute("INSERT OR REPLACE INTO screening VALUES(?,?,?,?)",(n,row["sha256"],SCREEN,wire(outcomes)))
     return count
 
 
 def check(row,*,before_probe=False):
     i = row["search"]
+    if i is None:
+        from . import directory_peers
+        with portal.readonly(DB) as db, portal.readonly(FRONTIER) as hub:
+            directory_peers.verify_link(H,engine.INDEX,db,hub,row,now=time.time(),domain=domain)
+        return
     idx,history,cards = next(engine.bound_cards(H,engine.INDEX,i))
     source = cards[row["card"]]
     require(i==idx and address(source)==row["url"] and history["at"]==row["at"]
@@ -279,18 +324,41 @@ def choose_probes(db,now):
           LIMIT 96""",(now,)).fetchall()
 
 
-def pass_once(owner=None):
+def peer_pins(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_links'").fetchone():
+        return set()
+    return {v for row in db.execute("""SELECT l.parent,l.first_parent FROM peer_links l
+        JOIN prospects p USING(url) WHERE p.state IN ('new','retry','paid','admitted','no_rule','covered')
+        OR EXISTS(SELECT 1 FROM rules r WHERE r.url=l.url)""") for v in row}
+
+
+def scan_paid():
+    peers = {}
+    if FRONTIER.is_file() and not paused():
+        from . import directory_peers
+        try:
+            with database(DB,write=True) as db, portal.readonly(FRONTIER) as hub:
+                peers = directory_peers.collect(H,engine.INDEX,db,hub,now=time.time(),domain=domain)
+        except (OSError,ValueError,KeyError,TypeError,IndexError):
+            logging.exception("Peer observations deferred")
+            peers = dict(deferred=True)
+    return peers
+
+
+def pass_once(owner=None,*,scan=True):
     require(shutil.disk_usage(H).free>4<<30,"controller reserve")
     with database(DB,schema=DDL,write=True) as db:
         db.execute("CREATE TABLE IF NOT EXISTS builds(label PRIMARY KEY,at)")
-        if db.execute("INSERT OR IGNORE INTO builds VALUES('publisher-fair-v4',?)",(time.time(),)).rowcount:
-            db.execute("UPDATE prospects SET score=0 WHERE state IN ('new','retry')")
-            # Re-index original cards after extending snippet support. Preserve
-            # their actual discovery time, even when the ranking changes.
-            db.execute("""UPDATE prospects SET state='filtered',detail='out of scope after rank change'
-                          WHERE state='retry' AND detail='ValueError:unverified source card'""")
-            db.execute("DELETE FROM seen_search")
-        added = collect(db)
+        rebuild = db.execute("INSERT OR IGNORE INTO builds VALUES(?,?)",(SCREEN,time.time())).rowcount
+        if rebuild:
+            # Revisit only ranking rejections. Policy, network and evidence
+            # decisions as well as retry deadlines keep their own lifetimes.
+            db.execute("""UPDATE prospects SET state='new',detail='' WHERE state='filtered'
+                       AND detail IN ('out of scope after rank change','no directory indication',
+                                      'ValueError:unverified source card')
+                       AND NOT EXISTS(SELECT 1 FROM rules WHERE rules.url=prospects.url)""")
+            db.execute("UPDATE prospects SET score=0 WHERE state IN ('new','retry') AND search IS NOT NULL")
+        added = collect(db,reindex=bool(rebuild))
         if db.execute("INSERT OR IGNORE INTO builds VALUES('separate-rank-and-proof-v1',?)",(time.time(),)).rowcount:
             db.execute("""UPDATE prospects SET state='paid' WHERE state='review_error'
                         AND detail='ValueError:unverified source card'""")
@@ -298,6 +366,8 @@ def pass_once(owner=None):
                     ('robots_denied','robots_disallowed','ValueError:non-public source address')""")
         db.execute("""UPDATE prospects SET state='filtered',detail='no directory indication'
                       WHERE state IN ('new','retry') AND score=0""")
+    peers = scan_paid() if scan else {}
+    with database(DB) as db:
         rows=choose_probes(db,time.time())
     if rows:
         owner = owner or Flow(H/"flow")
@@ -306,7 +376,8 @@ def pass_once(owner=None):
         hub.directory_registry.refresh(hub)
         seen,granted,staged = set(),[],{}
         for row in rows:
-            if time.monotonic()>deadline or len(granted)>=min(8,hub.limits.connections) or paused():
+            if (time.monotonic()>deadline or len(granted)>=min(8,hub.limits.connections)
+                    or paused() or (H/"DRAIN").exists()):
                 break
             if row["domain"] in seen:
                 continue
@@ -326,7 +397,7 @@ def pass_once(owner=None):
         # Shared registry is completely updated before starting independent origin readers.
         def read_one(args):
             row,provider = args
-            if paused():
+            if paused() or (H/"DRAIN").exists():
                 return
             try:
                 access(hub,row,provider)
@@ -339,7 +410,7 @@ def pass_once(owner=None):
             with ThreadPoolExecutor(max_workers=len(granted)) as pool:
                 list(pool.map(read_one,granted))
     with database(DB) as db:
-        return dict(added=added,states=dict(db.execute("SELECT state,count(*) FROM prospects GROUP BY state")))
+        return dict(added=added,peers=peers,states=dict(db.execute("SELECT state,count(*) FROM prospects GROUP BY state")))
 
 
 def paused():

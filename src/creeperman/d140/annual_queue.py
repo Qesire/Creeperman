@@ -16,7 +16,7 @@ from ..cdx import QUERY_SCOPE, annual_params
 from ..core import YEARS, bit, canonical, host, sha, url_host, weights
 from ..year_masks import accepted_masks, baseline_masks
 from . import annual_frame as frame, checkpoint, portal
-from .common import bind, database, decode, digest, integer, mkdir, require
+from .common import bind, database, decode, digest, integer, mkdir, require, wire
 
 
 DDL = """
@@ -45,6 +45,8 @@ CREATE INDEX IF NOT EXISTS issue_time ON issue_points(processed);
 CREATE TABLE IF NOT EXISTS planning_version(id INTEGER PRIMARY KEY, previous_end INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS held(
  batch TEXT, version TEXT, reason TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(batch,version));
+CREATE TABLE IF NOT EXISTS trust_events(
+ seq INTEGER PRIMARY KEY, batch TEXT NOT NULL, version TEXT NOT NULL, extra BLOB NOT NULL);
 """
 
 
@@ -73,6 +75,30 @@ def projection(root, receipts, authority, *, points=None):
 def _receipt(raw):
     result = decode(raw)
     return {k: result[k] for k in ("batch_id", "node_id", "receipt_id", "sha256")}
+
+
+def _trust_events(db, box, versions, origins, refs, repaired):
+    """Pass only observations missing from annual routing, plus repaired review IDs.
+
+    Covered or out-of-edition references may corroborate a different document.
+    They cannot create annual targets. One locator per host and original suffices.
+    The consumer removes the handoff after its own transaction commits.
+    """
+    routed = {(loc["batch"], ref["hostname"]) for ref in refs for loc in ref["origins"]}
+    extra = {bid: {} for bid in repaired}
+    for origin in origins:
+        bid, name = origin["job"], origin["hostname"]
+        if (bid, name) in routed:
+            continue
+        entries = extra.setdefault(bid, {})
+        key = (int(frame.exact_reference(origin)), -origin["parser_record_line"])
+        if name not in entries or key > entries[name][:2]:
+            entries[name] = (*key, hashlib.sha256(canonical(origin)).hexdigest())
+    for bid, entries in extra.items():
+        version = versions[bid]
+        seq = box.execute("SELECT rowid FROM reviews WHERE batch_id=? AND version=?", (bid, version)).fetchone()
+        require(seq, "missing review for trust handoff")
+        db.execute("INSERT OR REPLACE INTO trust_events VALUES(?,?,?,?)", (seq[0], bid, version, wire(entries)))
 
 
 def eligible(row):
@@ -148,21 +174,39 @@ class Queue:
                 seen = row["seq"]
             return last, seen, checkpoint._anchor(db, seen), selection
 
-    def project(self, frozen, *, limit=256, max_bytes=4 << 20):
+    def project(self, frozen, *, limit=256, max_bytes=4 << 20, replay_held=None):
+        """Project new reviews or retry exactly one repaired (batch, version).
+
+        A held retry is local and never rewinds the review cursor. The same
+        immutable receipt must still be current, even if the caller supplied a
+        version from a previous review. Repeated successful retries are idle.
+        """
         require(frozen.authority == self.authority["id"] and frozen.kind == self.kind
                 and set(frozen.index.years) == set(YEARS), "different baseline")
         # Reproject only local D140 review receipts on a route expansion.
         # Existing query results, reservations and all costs remain intact.
         with database(self.path) as db:
             bootstrap = not db.execute("SELECT 1 FROM planning_version WHERE id=2").fetchone()
-        if bootstrap:
+        if bootstrap and replay_held is None:
             with portal.readonly(self.root / "inbox.sqlite") as box, database(self.path, write=True) as db:
                 if db.execute("INSERT OR IGNORE INTO planning_version SELECT 2,last FROM progress").rowcount:
                     last, anchor = db.execute("SELECT last,anchor FROM progress").fetchone()
                     require(checkpoint._anchor(box, last) == anchor, "different receipt history")
                     db.execute("UPDATE progress SET last=0,anchor=NULL,projected=0,hit_b=0,hit_a=0")
-        last, seen, anchor, selection = self._frame(integer(limit, 1), integer(max_bytes, 1))
-        if seen == last:
+        if replay_held is not None:
+            batch, version = map(digest, replay_held)
+            with database(self.path) as db:
+                last, anchor = db.execute("SELECT last,anchor FROM progress").fetchone()
+                if not db.execute("SELECT 1 FROM held WHERE batch=? AND version=?", (batch, version)).fetchone():
+                    return dict(state="idle", reviewed=last)
+            with portal.readonly(self.root / "inbox.sqlite") as box:
+                row = box.execute("""SELECT receipt FROM incoming WHERE batch_id=? AND state='PROCESSED'
+                                  AND json_extract(result,'$.review_version')=?""", (batch, version)).fetchone()
+                require(row and checkpoint._anchor(box, last) == anchor, "held review is no longer current")
+                selection, seen = [_receipt(row[0])], last
+        else:
+            last, seen, anchor, selection = self._frame(integer(limit, 1), integer(max_bytes, 1))
+        if seen == last and not selection:
             return dict(state="idle", reviewed=seen)
         failed = []
         versions, origins, points = {}, [], []
@@ -172,7 +216,7 @@ class Queue:
             try:
                 tmp = []
                 mapped, events = projection(self.root, rows, self.authority, points=tmp)
-            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            except (ValueError, TypeError, KeyError, AttributeError, FileNotFoundError) as exc:
                 if len(rows) > 1:
                     visit(rows[:len(rows)//2])
                     visit(rows[len(rows)//2:])
@@ -193,10 +237,13 @@ class Queue:
         _, _, refs, stats = frame.reconcile(origins, versions, bm, am)
         with portal.readonly(self.root / "inbox.sqlite") as box, database(self.path, write=True) as db:
             require(anchor == checkpoint._anchor(box, seen), "review history changed during projection")
+            repaired = set()
             for bid, version in versions.items():
                 require(box.execute("""SELECT 1 FROM incoming WHERE state='PROCESSED' AND batch_id=?
                          AND json_extract(result,'$.review_version')=?""", (bid, version)).fetchone(),
                         "projected version has been superseded")
+                if db.execute("DELETE FROM held WHERE batch=? AND version=?", (bid, version)).rowcount:
+                    repaired.add(bid)
             for bid, reason in failed:
                 row = box.execute("SELECT result FROM incoming WHERE batch_id=?", (bid,)).fetchone()
                 db.execute("INSERT OR IGNORE INTO held VALUES(?,?,?,?)",
@@ -213,6 +260,7 @@ class Queue:
             refs, dated = narrow(box, versions, refs)
             new = store(db, refs, self.clock(), seen,
                         issue_years=dated | {(name, year) for _, _, name, year, _, _ in points})
+            _trust_events(db, box, versions, origins, refs, repaired)
             require(db.execute("""UPDATE progress SET last=?,anchor=?,projected=projected+?,
                 hit_b=hit_b+?,hit_a=hit_a+? WHERE id=1 AND last=?""",
                 (seen, anchor, len(versions), stats["in_baseline"], stats["already_reviewed"], last)).rowcount,
@@ -310,12 +358,24 @@ def store(db, refs, now, seen, *, issue_years=frozenset()):
                             VALUES(?,?,?,'pending',?,?,?)""", (name, year, explicit, now, seen, priority)).rowcount
         target, old, state, previous = db.execute(
             "SELECT id,explicit,state,priority FROM targets WHERE hostname=? AND year=?", (name, year)).fetchone()
-        if explicit > old or priority > previous % 8 or state in ("superseded", "origin_review", "directory_wait"):
-            db.execute("""UPDATE targets SET explicit=max(explicit,?),priority=priority-priority%8+max(priority%8,?),
-                state=CASE WHEN state IN ('superseded','origin_review','directory_wait') THEN 'pending' ELSE state END WHERE id=?""",
-                       (explicit, priority, target))
+        added = False
         for loc in ref["origins"]:
-            db.execute("INSERT OR IGNORE INTO origins VALUES(?,?,?,?,?,?)",
+            inserted = db.execute("INSERT OR IGNORE INTO origins VALUES(?,?,?,?,?,?)",
                        (target, digest(loc["batch"]), digest(loc["review"]), integer(loc["line"], 1),
-                        int(loc["literal_web"]), digest(loc["origin_sha256"])))
+                        int(loc["literal_web"]), digest(loc["origin_sha256"]))).rowcount
+            added = added or bool(inserted)
+        stronger = explicit > old or previous % 8 < 3 <= priority
+        # Replaying the same locator cannot clear a hold. Extra nearby years
+        # improve scheduling but do not make this target year's evidence better.
+        reopen = (added and state in ("superseded", "origin_review")) or (
+            state == "directory_wait" and (stronger or (added and priority >= 3)))
+        if stronger and added and state == "query_review":
+            # Only revisit a retained parser failure. Access denials, malformed
+            # redirects and completed negatives have the same network scope.
+            result = db.execute("SELECT result FROM targets WHERE id=?", (target,)).fetchone()[0]
+            reopen = bool(result and decode(result).get("reason") == "invalid_response")
+        if explicit > old or priority > previous % 8 or reopen:
+            db.execute("""UPDATE targets SET explicit=max(explicit,?),priority=priority-priority%8+max(priority%8,?),
+                        state=CASE WHEN ? THEN 'pending' ELSE state END WHERE id=?""",
+                       (explicit, priority, reopen, target))
     return new

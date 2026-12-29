@@ -25,7 +25,12 @@ _HOME = re.compile(r"https?://([a-z0-9.-]+)(?::[0-9]+)?/?", re.I | re.ASCII)
 class _Lists(_Page):
     def __init__(self, body):
         self.closed = set()
-        super().__init__(body.decode("latin1").encode())
+        # Some issues nest a redundant TITLE opener. Python versions differ
+        # on whether its text is RCDATA. Mask only this exact nested opener
+        # and preserve every byte offset, newline and original input hash.
+        markup = re.sub(br"(?i)(<title>\s*)<title>(?=[^<>]+</title>)",
+                        br"\1       ", body)
+        super().__init__(markup.decode("latin1").encode())
         self.sha256 = hashlib.sha256(body).hexdigest()
 
     def handle_endtag(self, tag):
@@ -42,9 +47,7 @@ class _Lists(_Page):
 
 def _masthead(page, year, month, dl):
     name = _MONTHS[month-1]
-    # November 1999 has a second opening TITLE inside the one title element.
-    # Normalize that literal prefix only. Still require the complete dateline.
-    title = re.sub(r"^<title>\s*", "", page.title(), count=1, flags=re.I)
+    title = page.title()
     # The earliest volumes use a short date such as Jan-96.
     if not re.fullmatch(r"AdmiNet - What(?:'s New| is new \?)(?: -)? Archives? "
                         rf"(?:{name}|{name[:3]})(?: {year}|-{year%100:02d})", title, re.I):

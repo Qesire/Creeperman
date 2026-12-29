@@ -20,6 +20,7 @@ from creeperman.d140 import annual_awards, annual_http
 from creeperman.d140.common import decode, fingerprint, require, wire
 from creeperman.d140.portal import readonly
 from creeperman.d140.directory_pattern import predates_delegation
+from creeperman.d140.directory_outcomes import quarantine
 
 
 def replay(row, queue, network, binding):
@@ -43,7 +44,7 @@ def replay(row, queue, network, binding):
     return "exact_cdx_replayed"
 
 
-def audit(state=Path("state")):
+def audit(state=Path("state"), *, station=None):
     root = state / "consumer/authority"
     pointer = decode((root / "current-reviewed.json").read_bytes())
     frozen = decode((root / "frozen.json").read_bytes())
@@ -70,9 +71,11 @@ def audit(state=Path("state")):
                LEFT JOIN source_reviewed_publication_batches j ON s.first_batch=j.batch_id""")}
         groups = defaultdict(lambda: [0,Decimal(0)])
         annual, holds, chronology = [], [], []
+        published = {}
         for row in map(json.loads, raw.splitlines()):
             host, year = row["hostname"], row["year"]
             prior, weight, revision = seen.pop((host,year))
+            published[host,year]=revision
             lane, why = _classify(row, pointer["authority"], context, policy_sha256=frozen["policy_sha256"])
             if predates_delegation(host,year):
                 chronology.append(dict(host=host,year=year,weight=weight,prior=prior,revision=revision,
@@ -80,15 +83,16 @@ def audit(state=Path("state")):
             group = groups["/".join(["prior" if prior else "increment",lane,why or "pass"])]
             group[0] += 1
             group[1] += Decimal(weight)
-            if lane == "main":
-                continue
-            holds.append([host,year,weight,int(prior),revision,why])
+            if lane != "main":
+                holds.append([host,year,weight,int(prior),revision,why])
             if prior or row.get("reviewer") != "d140-exact-archive-v2":
                 continue
             try:
                 detail = replay(row, queue, network, binding)
             except (KeyError, ValueError, TypeError, sqlite3.Error, StopIteration, IndexError) as error:
                 detail = "replay_error_" + type(error).__name__
+            if lane=="main" and detail!="exact_cdx_replayed":
+                holds.append([host,year,weight,int(prior),revision,detail])
             annual.append(dict(revision=revision, host=host, year=year, weight=weight,
                                reviewer=row.get("reviewer"), replay=detail))
         require(sum(g[0] for g in groups.values()) == pointer["host_years"], "publication count mismatch")
@@ -96,11 +100,32 @@ def audit(state=Path("state")):
                 "published keys absent from reviewed file")
         attempts = [list(r) for r in queue.execute(
             "SELECT explicit,count(*),sum(attempts>0) FROM targets WHERE priority>=8 GROUP BY explicit")]
-        return dict(at=time.time(), revision=pointer["revision"], ledger_sha256=pointer["sha256"],
+        directory_holds=[]
+        if station is not None:
+            report=station if isinstance(station,dict) else decode(Path(station).read_bytes())
+            for row in report["excluded_published"]:
+                require(published.get((row["host"],row["year"]))==row["revision"],
+                        "station and publication disagree")
+                directory_holds.append(row)
+            for row in report["credit_trace"]:
+                require(published.get((row["host"],row["year"]))==row["revision"],
+                        "station credit missing from publication")
+            # A new publication can arrive while the audit runs. Never label
+            # this pair with a different revision or an older station scan.
+            latest=ledger.execute("SELECT created FROM source_reviewed_publications WHERE revision=?",
+                                  (pointer["revision"],)).fetchone()
+            require(latest and report["at"]>=latest[0],"station scan predates latest publication")
+        require(pointer==decode((root/"current-reviewed.json").read_bytes()),"publication advanced")
+        return dict(quarantine=quarantine(holds,directory_holds,chronology),station_checked=station is not None,
+                    directory_holds=directory_holds,at=time.time(), revision=pointer["revision"], ledger_sha256=pointer["sha256"],
                     count=pointer["host_years"], policy_sha256=frozen["policy_sha256"], groups=groups,
                     annual=annual, annual_attempts=attempts, chronology=chronology, fields=["hostname","year","weight","prior",
                     "revision","reason"], candidate=holds)
 
 
 if __name__ == "__main__":
-    print(json.dumps(audit(), default=str, separators=(",",":")))
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--station",type=Path,help="current station fresh.json for submission reconciliation")
+    args=parser.parse_args()
+    print(json.dumps(audit(station=args.station), default=str, separators=(",",":")))

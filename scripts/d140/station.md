@@ -6,10 +6,10 @@
 
 当某个常驻引擎已有正式净收益时，四次查询中的一次可以使用该引擎已有实收的短查询扩展年份、月份或站点范围。该类查询标记为 `adjacent`，有独立卡片，不能继承母查询的收益。含域名、排除条件和其他操作符的查询不参与这种扩展。原有检索计时、配额和实际发布归因保持不变。
 
-1. 在源码根目录执行 `python -B scripts/d140/qualify_station.py <新回执文件>`。检查程序会核对 13 组测试、跳过项和执行前后的模块摘要。服务使用 Python 虚拟环境、Linux libpsl.so.5 及系统公共后缀表。
+1. 在源码根目录执行 `python -B scripts/d140/qualify_station.py <新回执文件>`。本轮资格检查核对 19 个测试文件、跳过项和执行前后的模块摘要。服务使用 Python 虚拟环境、Linux libpsl.so.5 及系统公共后缀表。
 2. 生产状态目录是 `private/cloud/search-factory`。首次启用时冻结初始时间、账本修订号、已有发布主机和提供方标识，分别写入 `initial.json` 的 at、revision、hosts 和 providers 字段。已有正式发布中出现的其余发布主机记录在 `earlier-publishers.json`。升级沿用这两个文件。丢失基准时先从原始记录恢复，禁止重置基准来重新计数。
 3. 使用 `directory-station.service.in` 生成单一服务单元，将 SERVICE_USER、LIVE 和 PYTHON 三个占位符替换为现有服务账号、工作目录、虚拟环境解释器的绝对路径。该单元由 systemd 管理。旧版四套 oneshot/timer 不能同时启动。
-4. 升级时让当前步骤结束并停止单个常驻进程。在同一服务账号下持有 factory、probe、search、metrics 四个 collector_lock。按资格回执的 program 逐项核对 LF 换行后的模块 SHA-256，将模块置于 `private/cloud/search-factory/lib`。将 program 字典按 Python `json.dumps(program, sort_keys=True) + "\n"` 的 UTF-8 编码原子写入 `program.json`。文件摘要应等于该回执的 pin。不要改写正式 Worker 或账本。
+4. 升级时让当前步骤结束并停止单个常驻进程。在同一服务账号下持有 station、factory、probe、search、metrics、checkpoint 六个 collector_lock。按资格回执的 program 逐项核对 LF 换行后的模块 SHA-256，将模块置于 `private/cloud/search-factory/lib`。将 program 字典按 Python `json.dumps(program, sort_keys=True) + "\n"` 的 UTF-8 编码原子写入 `program.json`。文件摘要应等于该回执的 pin。不要改写正式 Worker 或账本。
 5. 入口 `private/cloud/search-factory/directory_station.py` 使用现有基础 runtime 和 edition 模块目录，先导入经过验证的本次模块。入口逻辑如下，三个路径均由部署程序写为绝对路径。
 
 ```python
@@ -22,7 +22,7 @@ if __name__ == "__main__":
     main()
 ```
 
-6. 验证导入、释放锁、启用并启动该单元。检查 `station.json` 中 search、probe、review、measure 和 expire 的时间与结果，核对 `fresh.json` 里搜索、接入、回执及小时收益。主控的 PAUSE-directory、STOP-directory 和 4 GiB 磁盘保留线都能阻止新工作。
+6. 验证导入、释放锁、启用并启动该单元。检查 `station.json` 中 search、probe、review、peers、validation、measure、checkpoint 和 expire 的时间与结果，核对 `fresh.json` 里搜索、接入、回执及小时收益。主控的 PAUSE-directory、STOP-directory 和 4 GiB 磁盘保留线都能阻止新工作。
 
 ## 数据流和验收
 
@@ -54,3 +54,15 @@ if __name__ == "__main__":
 对实际返回零条的长查询，系统保留查询标识和已验证的原始回执。新短查询使用独立请求、原空结果的位置和摘要，不继承旧查询收益，不替代历史计划补发。短查询、翻页、计划、补发通过 mode 区分。
 
 日期复核同时保留原件中的历史地址和冲突原因。对照 [EURid 年报](https://eurid.eu/media/filer_public/3b/48/3b48644a-821a-4fdc-bd7c-48188ec1753a/annual_2006.pdf#page=5) 和 [IANA 委派记录](https://www.iana.org/domains/root/db/exchange.html)，早于 2005 年的 .eu 和早于 2014 年的 .exchange 按地址冲突隔离。冷备与原始裁决不重写。只读差集在 chronology 中单列，原冻结分类与导出时额外拦截的条目应按主机年去重。
+
+## 2026-12-29 增长分支
+
+发布用 `qualify_station.py` 将 18 个目录模块和 4 个核验依赖一起封入 22 个摘要。`activate_station.py` 接受本地私有参数，核对旧清单和资格回执后排空服务。新程序保留原先的初始时刻、已见提供方、冻结账本和网络时钟。安装与生效分别记录在 `station-releases.jsonl`。跨版本时应先核对该日志、清单与实际进程，防止拿旧快照代替新程序实测。
+
+`validation` 按实际生效时刻冻结训练资料，排除在途、旧卡、相同发布者及重复原件。原件内可重现不代表跨原件泛化通过。对从已获取的目录继续发现的链接，保留首次和采用位置，单列关联渠道，不能伪造搜索请求。原生收益可能受更早的未扫描父页影响，此时先进入待核。有关父页在有存活依赖时不参加探测原件过期清理。
+
+`fresh.json` 提供运营快照。新增发布、归因变更、程序变化或有新的完整小时时，原服务的验证线程在隔离进程执行一次只读核验。已存在的冻结 B 索引须通过验证。临时导出只在本机核对，结束自动释放。不把当前完整累计账本再当作 A 输入一次，逐键从首次发布批次判定是否为新增。任何一笔计分缺失或权重不符即不更新检查点。程序、证据集合或账本摘要对不上时，搜索继续探索，未复验收益不能用于选词。
+
+受控环境内查看 `private/cloud/search-factory/growth-checkpoint.json` 的 trace 可关联搜索卡位置、采用卡、原件摘要、领取与交付时间、批准批次、发布修订、权重。用同一目录的 `frozen-audit.json` 定位被隔离主机年。两份文件只保存最近一次检查，必须与当前指针、清单和检查时间核对。要共享统计，使用 `python scripts/d140/growth_public.py private/cloud/search-factory/growth-checkpoint.json` 生成仅含数值的汇总。不得将原始流水、私有配置和原件提交仓库。
+
+参考[增长分支实测](../../docs/operations/D141-growth-20261229/README.md)和[年度服务说明](annual_worker.md)。

@@ -1,0 +1,121 @@
+"""Bind scheduling modules to the existing annual wheel. Never launch a writer."""
+from pathlib import Path
+import base64, csv, io, re, zipfile
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def verify(condition, why):
+    if not condition:
+        raise ValueError(why)
+
+
+def sha(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def replace(path, content):
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as fd:
+        fd.write(content)
+        fd.flush()
+        os.fsync(fd.fileno())
+    os.replace(fd.name,path)
+
+
+def unit(action, role):
+    return subprocess.check_output(["sudo","-n","systemctl",action,f"creeperman-d140-{role}.service"],
+                                   timeout=72,text=True).strip()
+
+
+def activate(launcher, expected, files):
+    if set(files)=={"annual_fair","annual_service"}:
+        role="annual"
+    elif set(files)=={"annual_queue","corroboration"}:
+        role="annualplan"
+    else:
+        raise ValueError("unexpected annual modules")
+    def control(action):
+        return unit(action,role)
+    launcher=Path(launcher)
+    base=launcher.read_bytes()
+    verify(sha(base)==expected and not launcher.is_symlink(), "launcher changed")
+    verify(str(launcher.resolve()) in subprocess.check_output(
+        ["systemctl","show","-p","ExecStart",f"creeperman-d140-{role}.service"],text=True), "wrong role")
+    hashes={k:sha(v.encode()) for k,v in files.items()}
+    tag=sha(json.dumps(hashes,sort_keys=True).encode())
+    folder=launcher.parent/(role+"-"+tag[:16])
+    folder.mkdir(mode=0o700,exist_ok=True)
+    verify(folder.resolve().parent==launcher.resolve().parent and not folder.is_symlink(),"invalid path")
+    original, pin, count = re.search(rb"if check_wheel\('([^']+)','([0-9a-f]{64})'\)!=(\d+)",base).groups()
+    wheel = Path(original.decode())
+    verify(sha(wheel.read_bytes()) == pin.decode() and not wheel.is_symlink(),"base wheel changed")
+    with zipfile.ZipFile(wheel) as z:
+        members={k:z.read(k) for k in z.namelist() if not k.endswith("/")}
+    for module, source in files.items():
+        key="creeperman/d140/"+module+".py"
+        verify(key in members, "unexpected addition")
+        members[key]=source.encode()
+    index, = [k for k in members if k.endswith(".dist-info/RECORD")]
+    rows = io.StringIO()
+    writer = csv.writer(rows)
+    for key,raw in sorted(members.items()):
+        if key != index:
+            checksum = base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+            writer.writerow([key,"sha256="+checksum,len(raw)])
+    writer.writerow([index,"",""])
+    members[index]=rows.getvalue().encode()
+    runtime=folder/"runtime"
+    archive=io.BytesIO()
+    with zipfile.ZipFile(archive,"w") as z:
+        for key,raw in sorted(members.items()):
+            rel=key.split(".data/data/",1)[-1]
+            path=runtime/rel
+            verify(path.resolve().is_relative_to(runtime.resolve()) and not runtime.is_symlink(),"unsafe wheel")
+            z.writestr(zipfile.ZipInfo(key),raw,compress_type=zipfile.ZIP_DEFLATED,compresslevel=3)
+            if key == index:
+                raw = re.sub(rb"(?m)^[^/\r\n]+\.data/data/share/", b"share/", raw)
+            path.parent.mkdir(exist_ok=True,parents=True)
+            verify(not path.exists() or path.read_bytes()==raw, "immutable runtime")
+            if not path.exists():
+                replace(path,raw)
+    artifact=folder/wheel.name
+    content=archive.getvalue()
+    verify(not artifact.exists() or artifact.read_bytes()==content, "immutable wheel")
+    replace(artifact,content)
+    runtime_old=str(wheel.parent/"runtime").encode()
+    verify(base.count(runtime_old)==1, "unknown entry")
+    body=base.replace(original,str(artifact).encode()).replace(pin,sha(content).encode()).replace(
+        runtime_old,str(runtime).encode())
+    candidate=folder/"check.py"
+    replace(candidate,body)
+    subprocess.run([sys.executable,"-IB",str(candidate),"--help"],check=True,capture_output=True,timeout=20)
+    candidate.unlink()
+    verify(control("is-active")=="active", "service not active")
+    receipt=folder/"activation.json"
+    record=dict(original=expected,wheel=sha(content),previous=base.decode(),modules=hashes,verified=time.time(),launcher=sha(body))
+    replace(receipt,json.dumps(record,sort_keys=True).encode())
+    try:
+        control("stop")
+        verify(launcher.read_bytes()==base, "changed before activation")
+        replace(launcher,body)
+        control("start")
+        time.sleep(5)
+        verify(control("is-active")=="active", "annual start failed")
+        record["active"]=time.time()
+        replace(receipt,json.dumps(record,sort_keys=True).encode())
+    except BaseException:
+        if launcher.read_bytes()==body:
+            control("stop")
+            replace(launcher,base)
+        control("start")
+        raise
+    print(role,tag,sha(body),record["wheel"],record["active"])
+
+
+if __name__=="__main__":
+    activate(**json.load(sys.stdin))

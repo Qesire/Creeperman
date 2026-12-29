@@ -181,3 +181,181 @@ def test_page_cannot_repeat_across_strategies(station):
     second=dict(first,page=2,strategy="directory")
     assert engine.next_page([first,second],station,"review")==("1997 links",3)
     assert not engine.next_page([first,second],station,"directory")
+
+
+def test_compact_preserves_legacy_order_choices_and_local_target_year():
+    original = dict(mode="planner", execution={"id":"demo"}, engine="wiby", count=0,
+                    effective_query='"1999" 大學圖書館 網站指南')
+    assert engine.short_forms(original)[0] == "網站目錄 1999"
+    assert "site:links.htm 1999" in engine.short_forms(original)
+    assert engine.short_forms(dict(original,effective_query='"1998" 図書館 リンク集'))[0] == "リンク集 1998"
+    assert not engine.short_forms(dict(original,effective_query="網站目錄"))
+    assert not engine.short_forms(dict(original,effective_query="1999 links"))
+
+
+def test_search_clock_honors_http_date_and_delta(station):
+    from urllib.error import HTTPError
+    from email.utils import formatdate
+    from creeperman.d140.common import decode
+    def limited(*args):
+        raise HTTPError("https://wiby.me/",429,"slow",{"Retry-After":formatdate(12000,usegmt=True)},None)
+    assert engine.intake(station,station,demand(0),limited,clock=lambda:10)["state"] == "retry"
+    assert decode((station/"engines.json").read_bytes())["wiby"]["next"] == 12000
+    assert engine.intake(station,station,demand(0),serve,clock=lambda:11999)["state"] == "cooldown"
+    assert not rows(station)
+    assert engine._retry_after("120",10) == 120
+    assert engine._retry_after("bad",10) == 0
+
+
+def test_work_prior_is_a_disjoint_cold_tie_break_not_a_search(station):
+    from hashlib import sha256
+    from creeperman.d140 import directory_exploration as policy
+    from creeperman.d140.common import decode
+    prior = station/"work-search-prior.json"
+    old = [dict(strategy="review",query="historical experiment",attribution=dict(mature=True,
+                providers=dict(preview=dict(objects=1, delivery_s=5))))]
+    save(prior,dict(searches=old,strategy=attribution.summarize(old),
+                    schema="creeperman.work-search-prior.v1",status="sealed_historical_snapshot_not_live_journal"))
+    save(station/"fresh.json",dict(per_search={}))
+    assert policy.cold_scores(station,[dict(query="fresh",effective_query=old[0]["query"])])[0] == {}
+    assert policy.cold_scores(station,[dict(old[0],query="fresh",effective_query="fresh")])[0] == {}
+    for i in range(3):
+        engine.intake(station,station,demand(i),serve,clock=lambda:1+40*i)
+    cards=rows(station)
+    trial=cards[-1]
+    assert len(cards)==3 and trial["mode"]=="explore" and trial["strategy"]=="review"
+    assert trial["effective_query"] == "cool site 1998"
+    assert trial["execution"]["requested_query"] != trial["query"] == trial["effective_query"]
+    assert not engine.outstanding(cards)
+    assert all(r["query"]!=old[0]["query"] and "attribution" not in r for r in cards)
+    raw = decode((station/"cards"/"0002.json").read_bytes())
+    assert raw["work_prior_sha256"] == sha256(prior.read_bytes()).hexdigest()
+    # Changing the advisory file cannot change prior receipt identity.
+    save(prior,dict(searches=[]),replace=True)
+    assert rows(station)==cards
+    assert policy.cold_scores(station,cards)==({},None)
+
+
+def test_short_trials_use_novelty_duplicates_and_unattended_net_per_request(station):
+    from creeperman.d140 import directory_exploration as policy
+    live = [dict(engine="wiby",mode="explore",strategy="directory",count=10,
+                 attribution=dict(mature=True),pattern=policy.PREFIX+name)
+            for name in ("de","fr","ja")]
+    def pick():
+        return policy.choose(station,"wiby",live,set(),metrics)[1]
+    metrics = {str(i):dict(total_requests=1,new_domains=n,duplicate_urls=d,unattended_net_eed="0")
+               for i,(n,d) in enumerate(((3,7),(2,1),(1,1)))}
+    assert pick()==policy.PREFIX+"fr"
+    metrics["0"].update(unattended_net_eed="2",total_requests=15)
+    metrics["2"].update(unattended_net_eed="1")
+    assert pick()==policy.PREFIX+"ja"
+    metrics["0"]["total_requests"]=1
+    assert pick()==policy.PREFIX+"de"
+    live[0]["attribution"]["mature"]=False
+    assert pick()==policy.PREFIX+"ja"
+    save(station/"fresh.json",dict(per_search=metrics,by_search={"1":dict(net_eed="99")},
+                                  by_format={"bookmarks":dict(net_eed="99")}))
+    assert engine._gains(station)["1"]==0
+    assert engine.productive(station,"wiby",set()) is None
+
+
+def test_repeated_empty_plans_keep_execution_slots_and_explore_short_terms(station):
+    save(station/"fresh.json",dict(per_search={}))
+    native = [dict(mode="planner",engine="wiby",execution={"id":i},count=0,sha256="b"*64,
+                   effective_query=f"1999 internet newsletter guide long query {i}") for i in range(8)]
+    plan=demand(8)
+    assert engine._search_turn(station,"wiby",native,plan,set(),True)[3]=="planner"
+    assert engine._search_turn(station,"wiby",native+native[:4],plan,set(),True)[3]=="explore"
+    assert engine._search_turn(station,"wiby",native*2,plan,set(),True)[3]=="planner"
+
+
+def test_screen_project_and_reindex_preserve_original_card_and_blocked_state(station,monkeypatch):
+    from creeperman.d140 import directory_forager as probe
+    from creeperman.d140.common import decode
+    monkeypatch.setattr(probe,"H",station)
+    monkeypatch.setattr(engine,"INDEX",station)
+    monkeypatch.setattr(probe,"domain",lambda host:host)
+    monkeypatch.setattr(probe,"prior_domains",lambda:{"prior.edu"})
+    url="https://college.edu/directory/1997.htm"
+    def results(*args):
+        return [dict(URL=url,Title="Proxy links 1997"),dict(URL=url,Title="Proxy links 1997"),
+                dict(URL="https://prior.edu/links.html",Title="Old links 1997"),
+                dict(URL="https://college.edu/checkout/",Title="1997 links"),
+                dict(URL="https://college.edu/nothing",Title="News")], "c"*64
+    engine.intake(station,station,demand(0),results,clock=lambda:1)
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript(probe.DDL)
+        assert probe.collect(db)==1
+        labels=decode(db.execute("SELECT outcomes FROM screening").fetchone()[0])
+        assert labels==dict(dated=[0],already_indexed=[1],prior_domain=[2],
+                            interactive_path=[3],no_directory_signal=[4])
+        assert probe.collect(db)==0
+        db.execute("UPDATE prospects SET state='blocked',detail='robots_denied'")
+        assert probe.collect(db,reindex=True)==0
+        assert db.execute("SELECT state,detail,search,card FROM prospects").fetchall()==[("blocked","robots_denied",0,0)]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("topic",["网站目录","網站推薦","Annuaire","Verweise","Casino links","Proxy links","リンク集"])
+def test_subject_is_not_a_transaction(topic):
+    from creeperman.d140 import directory_forager as probe
+    url="https://college.edu/1997.htm"
+    card=dict(url=url,original=dict(URL=url,Title="1997 "+topic))
+    assert probe.rank(card)>0
+    for action in ("signup","unsubscribe","cart","payment","wp-admin"):
+        link="https://college.edu/"+action+"/"
+        assert probe.rank(dict(url=link,original=dict(URL=link,Title="1997 "+topic)))==0
+
+
+def test_width_learns_from_actual_origins_per_engine_and_still_explores(station):
+    from creeperman.d140 import directory_exploration as policy
+    live, metrics = [], {}
+    for name in ("wiby", "mwmbl"):
+        for width in (2,3):
+            for _ in range(8):
+                metrics[str(len(live))] = dict(new_domains=4, unattended_net_eed=(
+                    "0.1" if width==2 and name=="wiby" else "0"),
+                    prospects=dict(no_rule=width))
+                live.append(dict(engine=name,effective_query=" ".join(["test"]*width),mode="planner"))
+    for name, width in (("wiby", 2), ("mwmbl", 3)):
+        assert policy.preferred_width(name,live,metrics)==width
+        query,*_=policy.choose(station,name,live,set(),metrics)
+        assert len(query.split())==width
+    assert policy.preferred_width("wiby",live[:7],metrics) is None
+    for key in ("en/exports","en/changes"):
+        words=set(policy.variants(key))
+        assert all(f"{term} {year}" in words for year in policy.YEARS for term in policy.FAMILIES[key][1])
+
+
+def test_native_export_heading_is_a_probe_hint_only():
+    from creeperman.d140 import directory_forager as probe
+    url="https://college.edu/~faculty/index.htm"
+    card=dict(url=url,original=dict(URL=url,Title="Bookmarks for physics",Snippet="edited 2024"))
+    assert probe.assess(card)[1]=="export_title"
+    card["original"]["Title"]="Useful links"
+    assert probe.rank(card)==0
+    assert probe.assess(card,{"effective_query":"1997 useful links"})[1]=="export_or_list_hint"
+
+
+@pytest.mark.parametrize("title",["Bookmarks from Alice","My Bookmarks","Bookmarks file",
+                                  "New sites 1996","Virtual library 1997","Site du mois 1998"])
+def test_recognize_export_or_dated_titles(title):
+    from creeperman.d140 import directory_forager as probe
+    u="https://example.org/public/author.htm"
+    assert probe.rank(dict(url=u,original=dict(URL=u,Title=title)))>0
+
+
+@pytest.mark.parametrize("title,snippet,reason",[
+    ("Cool site of the day","","dated_query_review"),
+    ("Index","Internet resources, 1999","dated_snippet"),
+])
+def test_weak_signals_only_prioritize_probes(title,snippet,reason):
+    from creeperman.d140 import directory_forager as probe
+    url="https://example.org/"
+    card=dict(url=url,original=dict(URL=url,Title=title,Snippet=snippet))
+    assert probe.rank(card)==0
+    assert probe.assess(card,{"effective_query":"web picks 1997"})[1]==reason
+    card["original"]["Title"]+=" 2024"
+    assert probe.assess(card,{"effective_query":"web picks 1997"})[0]==0

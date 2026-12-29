@@ -6,10 +6,11 @@ from functools import lru_cache
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
+from . import directory_outcomes as outcomes, pacing
 
 from ..locking import collector_lock
 from . import directory_attribution as attr,directory_feedback as feedback,directory_forager as probes,portal
-from .common import database,decode,fingerprint,require,save,wire
+from .common import decode,fingerprint,require,save,sha
 
 H = probes.H
 INDEX = probes.engine.INDEX
@@ -37,59 +38,105 @@ def windows(credits,start,now):
             hands_off = hands_off+1 if Decimal(summarize(automatic)["net_eed"])>0 else 0
             peak = max(peak,streak)
         records.append(dict(start=lo,end=hi,closed=closed,all_new=summarize(rows),
-                            found_in_hour=summarize(fresh),unattended_in_hour=summarize(automatic)))
+                            found_in_hour=summarize(fresh),unattended_in_hour=summarize(automatic),
+                            delayed=summarize([c for c in rows if c["found"]<lo]),
+                            peers_in_hour=summarize([c for c in fresh if c.get("peer")]),
+                            assisted_in_hour=summarize([c for c in fresh if c["engine"] not in probes.engine.ENGINES
+                                                        and not c.get("peer")])))
     return dict(hours=records,streak=streak,automatic_streak=hands_off,peak=peak)
 
 
-def trace(now,initial):
+def trace(now,initial,*,update_history=False):
     # First search appearance is fixed across unsuccessful candidates and resubmissions.
-    first = {}
-    cards = {}
-    with database(probes.DB) as db:
+    with portal.readonly(probes.DB) as db:
         wanted={row[0] for row in db.execute("SELECT search FROM events")}
     earlier = probes.prior_domains()
-    engines = Counter()
-    for i,entry,results in probes.engine.bound_cards(H,INDEX):
-        if i in wanted:
-            cards[i]=results
-        engines[entry["engine"]]+=len(results)
-        for result in results:
-            try:
-                site=probes.domain(urlsplit(result["url"]).hostname)
-            except ValueError:
-                continue
-            key = (entry["at"],i,entry["engine"])
-            first[site]=min(first.get(site,key),key)
+    first,cards,per_search,engines = outcomes.card_totals(
+        probes.engine.bound_cards(H,INDEX),earlier,probes.domain,wanted)
     actions,accepted = [],{}
-    with database(probes.DB) as db:
+    peer_tasks,peer_links,peer_stats = {},{},{}
+    pending_parents={}
+    with portal.readonly(probes.DB) as db:
+        outcomes.cohorts(db,per_search)
         states=dict(db.execute("SELECT state,count(*) FROM prospects GROUP BY state"))
+        peer_index=None
+        from . import directory_peers
+        initialized=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_links'").fetchone())
+        if initialized:
+            peer_links={r["domain"]:dict(r) for r in db.execute("SELECT * FROM peer_links")}
+            peer_stats=dict(domains=len(peer_links),states=dict(db.execute(
+                "SELECT state,count(*) FROM prospects WHERE search IS NULL GROUP BY state")),
+                scans=db.execute("SELECT count(*) FROM peer_scans WHERE digest IS NOT NULL").fetchone()[0])
+            for site,obs in directory_peers.first_observations(db).items():
+                if site not in peer_links or obs["first_seen"] < peer_links[site]["first_seen"]:
+                    peer_links[site]=obs
+        if not initialized or db.execute("""SELECT 1 FROM prospects p LEFT JOIN peer_scans s ON s.parent=p.url AND s.version=?
+                WHERE p.search IS NOT NULL AND p.state IN ('paid','no_rule','covered','admitted')
+                AND s.digest IS NULL LIMIT 1""",(directory_peers.SCAN,)).fetchone():
+            peer_index=directory_peers.PeerSearch(H,INDEX,db,now=now,domain=probes.domain)
+            with portal.readonly(FRONTIER) as hub:
+                pending_parents=directory_peers.unscanned(db,hub,peer_index,initialized=initialized)
+        peer_stats.update(pending_publishers=len(pending_parents),pending_tasks=[])
         for r in db.execute("""SELECT e.*,o.domain,o.first_seen,r.task,r.sha,r.rule,p.at AS discovered
                  FROM events e JOIN origins o USING(provider) JOIN prospects p USING(url)
                  JOIN rules r USING(url) WHERE p.state='admitted' ORDER BY e.at"""):
             tag = r["domain"]
             if tag in earlier or r["provider"] in initial["providers"]:
                 continue
+            if r["search"] is None:
+                peer_index=peer_index or directory_peers.PeerSearch(H,INDEX,db,now=now,domain=probes.domain)
+                try:
+                    with portal.readonly(FRONTIER) as hub:
+                        link=directory_peers.verify_link(H,INDEX,db,hub,dict(r,at=r["discovered"]),
+                                                         now=now,domain=probes.domain,index=peer_index)
+                    require(initial["at"]<=link["first_seen"]<=r["discovered"]<=r["first_seen"]<=r["at"]<=now,
+                            "peer event time mismatch")
+                except (OSError,ValueError,TypeError,KeyError,IndexError):
+                    peer_stats.setdefault("unverified_tasks",[]).append(r["task"])
+                    continue
+                peer_tasks[r["task"]]=dict(r,peer=link)
+                continue
             card = cards[r["search"]][r["card"]]
             require(probes.address(card)==r["url"] and probes.domain(urlsplit(r["url"]).hostname)==tag
                     and initial["at"]<=first[tag][0]<=r["discovered"]<=r["at"]<=now,
                     "discovery identity mismatch")
+            if tag in peer_links and peer_links[tag]["first_seen"]<=first[tag][0]:
+                # A later, genuine engine hit cannot reclassify a publisher
+                # initially supplied by another directory.
+                peer_tasks[r["task"]]=dict(r,peer=peer_links[tag])
+                continue
             item = {k:r[k] for k in ("provider","search","card","url")}
             if r["url"]!=card["url"]:
                 item.update(https_probe=True,card_url=card["url"])
             actions.append(dict(at=r["at"],approved=[item]))
             accepted[r["task"]] = dict(r)
     history = INDEX/"search-history.json"
-    data = decode(history.read_bytes())
+    before = history.read_bytes()
+    data = decode(before)
     searches = data["searches"]
+    if pending_parents:
+        for task,event in accepted.items():
+            tag=event["domain"]
+            if (first[tag][2] in probes.engine.ENGINES and searches[event["search"]]["engine"] in probes.engine.ENGINES
+                    and any(site!=tag and at<=first[tag][0] for site,at in pending_parents.items())):
+                peer_stats["pending_tasks"].append(task)
+                event["peer_pending"]=True
     feedback.verified(searches,actions,H/"cards")
     with portal.readonly(FRONTIER) as src:
         result = attr.attribute(src,searches,actions,initial=initial["providers"],
                                 now=now,direct_tasks=list(accepted))
-    if searches!=result["searches"]:
+    if update_history and searches!=result["searches"]:
+        require(before==history.read_bytes(),"search history changed during attribution")
         save(history,dict(data,searches=result["searches"]),replace=True)
     sources = {k:v["objects"] for s in result["searches"] for k,v in
                s["attribution"]["providers"].items()}
+    # Only direct, native/supplemental search cards reach the search journal.
+    # The peer channel rejoins here for physical task and ledger accounting.
+    accepted.update(peer_tasks)
+    peer_stats["admissions"]=len(peer_tasks)
     stats = dict(searches=len(searches),cards=dict(engines),states=states,
+                 peer_channel=peer_stats,
+                 per_search=per_search, outstanding_plans=len(probes.engine.outstanding(searches)),
                  admissions=len(accepted),received=sum(sources.values()),providers=sum(n>0 for n in sources.values()))
     return first,accepted,searches,stats
 
@@ -108,7 +155,7 @@ def _recheck(url,source_hash,provider):
         raw,proof=directory_replay.verified_page(db,item)
     require(proof["url"]==url and proof["sha256"]==source_hash and
             proof["provider"]==provider,"different paid source for scope audit")
-    _,parsed=directory_pattern.derive(url,raw)
+    parsed=directory_pattern.qualified_entries(url,raw)
     return frozenset(_literal(e["year"],e["selector"]) for e in parsed)
 
 
@@ -124,10 +171,11 @@ def hold_reason(plan,entry,provider):
         return "current_entry_scope_not_reproduced"
 
 
-def credited(initial,first,accepted,searches,now,holds=None):
+def credited(initial,first,accepted,searches,now,holds=None,*,pending=None):
     if not accepted:
         return []
     policy=decode((AUTHORITY/"frozen.json").read_bytes())["policy_sha256"]
+    pointer=decode((AUTHORITY/"current-reviewed.json").read_bytes())
     with portal.readonly(AUTHORITY/"ledger.sqlite") as a:
         rows = list(a.execute("""SELECT c.approval,c.batch_id,s.hostname,s.year,s.weight,j.revision,p.created,
               json_extract(r.record,'$.review_policy_sha256')
@@ -136,8 +184,8 @@ def credited(initial,first,accepted,searches,now,holds=None):
                   AND r.hostname=s.hostname AND r.year=s.year
               JOIN source_reviewed_publication_batches j ON j.batch_id=c.batch_id
               JOIN source_reviewed_publications p ON p.revision=j.revision
-              WHERE s.prior=0 AND j.revision>? AND p.created BETWEEN ? AND ?
-                AND c.source LIKE 'editionlist-%'""",(initial["revision"],initial["at"],now)))
+              WHERE s.prior=0 AND j.revision>? AND j.revision<=? AND p.created BETWEEN ? AND ?
+                AND c.source LIKE 'editionlist-%'""",(initial["revision"],pointer["revision"],initial["at"],now)))
     out,used,plans = [],set(),{}
     with portal.readonly(FRONTIER) as d:
         for key,batch,host,year,weight,rev,published,bound in rows:
@@ -175,15 +223,28 @@ def credited(initial,first,accepted,searches,now,holds=None):
             if reason:
                 if holds is not None:
                     holds.append(dict(host=host,year=year,revision=rev,weight=str(weight),publisher=r["domain"],
-                                      reason=reason))
+                                      reason=reason,approval=key,batch=batch,source_sha256=plan["spec"]["input_sha256"]))
                 continue
-            discovered,source_query,source_engine = first[r["domain"]]
-            effective=searches[r["search"]]["engine"]
-            if source_engine not in probes.engine.ENGINES or effective not in probes.engine.ENGINES:
-                effective="connected"
-            out.append(dict(published=published,revision=rev,domain=r["domain"],found=discovered,
+            detail={}
+            if r.get("peer"):
+                discovered=r["peer"]["first_seen"]
+                source_query=effective=None
+                detail=dict(peer=r["peer"])
+            else:
+                discovered,source_query,source_engine = first[r["domain"]]
+                effective=searches[r["search"]]["engine"]
+                if source_engine not in probes.engine.ENGINES or effective not in probes.engine.ENGINES:
+                    effective="connected"
+            if r.get("peer_pending"):
+                if pending is None:
+                    continue
+                detail.update(peer_pending=True)
+                effective=None
+            target = pending if r.get("peer_pending") else out
+            target.append(dict(published=published,revision=rev,domain=r["domain"],found=discovered,
                        first_search=source_query,engine=effective,search=r["search"],card=r["card"],
-                       weight=str(weight),year=year,host=host))
+                       weight=str(weight),year=year,host=host,approval=key,batch=batch,
+                       task=r["task"],source_sha256=plan["spec"]["input_sha256"],**detail))
     return out
 
 
@@ -217,7 +278,7 @@ def delivery(db,approved,now,online_s=None):
             continue
         if current>window:
             count=volume=0
-        left=rule["requests"]-count
+        left=pacing.ceiling(rule,"requests")-count
         if online_s is None:
             online_s=decode(Path("frontier.json").read_bytes())["frontier"]["discovery"]["online_s"]
         hint=db.execute("""SELECT remaining FROM provider_allowance WHERE provider=?
@@ -225,7 +286,7 @@ def delivery(db,approved,now,online_s=None):
                         (name,now,now-online_s)).fetchone()
         if hint:
             left=min(left,hint[0])
-        if left<requests or size>rule["bytes"]-volume:
+        if left<requests or size>pacing.ceiling(rule,"bytes")-volume:
             blocked["requests" if left<requests else "bytes"]+=1
             continue
         if name in used:
@@ -241,37 +302,61 @@ def delivery(db,approved,now,online_s=None):
                 origin_ready=len(available),blocked=dict(blocked))
 
 
-def report():
+def report(*,persist=True):
     initial = decode((H/"initial.json").read_bytes())
     with collector_lock(H/"search",wait=True):
         now=time.time()
-        first,approved,queries,stats=trace(now,initial)
-    holds=[]
-    credits=credited(initial,first,approved,queries,now,holds)
+        first,approved,queries,stats=trace(now,initial,update_history=persist)
+    holds,pending=[],[]
+    credits=credited(initial,first,approved,queries,now,holds,pending=pending)
+    known=H/"knowledge-hosts.json"
+    prior = set()
+    if known.exists():
+        knowledge = decode(known.read_bytes())
+        require(knowledge["schema"]=="d141.historical-hosts.v1" and knowledge["sources"],
+                "unknown historical publisher index")
+        prior = {probes.domain(h) for h in knowledge["hosts"]}
+    preexisting=[c for c in credits if c["domain"] in prior]
+    credits=[c for c in credits if c["domain"] not in prior]
+    prior_only=prior-probes.prior_domains()
+    for site,(_,i,_) in first.items():
+        if site in prior_only:
+            stats["per_search"][str(i)]["new_domains"]-=1
+    timeline=windows(credits,initial["at"],now)
     with portal.readonly(FRONTIER) as db:
         direct=delivery(db,approved,now)
+        outcomes.activity(timeline["hours"],queries,stats["per_search"],approved,db,credits,
+                          probes.engine.ENGINES,now)
     by_source,by_search,by_shape = defaultdict(list),defaultdict(list),defaultdict(list)
-    types={(r["search"],r["card"]):decode(r["rule"])["shapes"] for r in approved.values()}
+    types={k:decode(r["rule"])["shapes"] for k,r in approved.items()}
     for c in credits:
         by_source[c["domain"]].append(c)
-        by_search[str(c["search"])].append(c)
-        shape=types[(c["search"],c["card"])]
+        if not c.get("peer"):
+            by_search[str(c["search"])].append(c)
+        shape=types[c["task"]]
         family=("bookmarks" if "dt/a[add_date]" in shape else
                 "calendar" if any(s.startswith("daily/") for s in shape) else "links")
         by_shape[family].append(c)
-    out=dict(at=now,baseline=initial["at"],revision=initial["revision"],**stats,net=summarize(credits),
+    out=dict(at=now,program=sha(H/"program.json"),knowledge_sha256=sha(known) if known.exists() else None,
+             previous_knowledge=summarize(preexisting),baseline=initial["at"],revision=initial["revision"],**stats,net=summarize(credits),
              autonomous=summarize([c for c in credits if c["engine"] in probes.engine.ENGINES]),
-             excluded_published=holds,delivery=direct,
+             peer_credits=summarize([c for c in credits if c.get("peer")]),
+             peer_pending=summarize(pending),peer_pending_trace=pending,
+             excluded_published=holds,delivery=direct,credit_trace=credits,
              by_publisher={k:summarize(rows) for k,rows in by_source.items()},
              by_search={k:summarize(rows) for k,rows in by_search.items()},
              by_format={k:summarize(rows) for k,rows in by_shape.items()},
              rolling_hour=summarize([c for c in credits if c["published"]>now-3600]),
-             **windows(credits,initial["at"],now))
-    save(H/"fresh.json",out,replace=True)
-    print(json.dumps(dict(stats,net=out["net"],closed_streak=out["streak"])),flush=True)
+             unattended_by_format={k:summarize([c for c in rows if c["engine"] in probes.engine.ENGINES])
+                                   for k,rows in by_shape.items()},
+             **timeline)
+    if persist:
+        save(H/"fresh.json",out,replace=True)
+    print(json.dumps(dict(searches=len(queries),net=out["net"],automatic_streak=out["automatic_streak"],
+                          outstanding=stats["outstanding_plans"])),flush=True)
     return out
 
 
 def main():
     with collector_lock(H/"metrics"):
-        report()
+        report(persist=True)

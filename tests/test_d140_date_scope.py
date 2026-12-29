@@ -27,7 +27,7 @@ def verify(monkeypatch):
         if not entries:
             assert rule is None
             return []
-        assert rule["structure_version"]==3 and rule["validation"]=="single_document_native_replay"
+        assert rule["structure_version"]==5 and rule["validation"]=="single_document_native_replay"
         assert len(entries)==rule["train"]+rule["holdout"]
         for e in entries:
             _entry(e)
@@ -113,7 +113,8 @@ def test_only_edited_bookmark_has_migration_risk(verify):
 
 def test_legacy_and_v2_exact_replay_is_separate_from_new_selection():
     raw=(HEAD+items()+"<p>"+DATE+"</p>").encode()
-    for kwargs in [dict(legacy=True),dict(structure_version=2),{}]:
+    for kwargs in [dict(legacy=True),dict(structure_version=2),dict(structure_version=3),
+                   dict(structure_version=4),{}]:
         rule,rows=pattern.derive(URL,raw,**kwargs)
         assert len(rows)==8 and pattern.matches(URL,raw,rule)==rows
         with pytest.raises(ValueError):
@@ -122,3 +123,153 @@ def test_legacy_and_v2_exact_replay_is_separate_from_new_selection():
     v2,old=pattern.derive(URL,unrelated,structure_version=2)
     assert len(pattern.matches(URL,unrelated,v2))==len(old)==8
     assert not pattern.derive(URL,unrelated)[1]
+
+
+@pytest.mark.parametrize("first,second",[
+    ("<section><h2>Garden links</h2><p>"+DATE+"</p>","</section><section>"),
+    ("<article><p>"+DATE+"</p>","</article><article>"),
+    ("<h2>Garden links</h2><p>Links list "+DATE+"</p>","<h2>Lab news</h2>"),
+])
+def test_publisher_date_cannot_jump_a_region(verify,first,second):
+    body=HEAD+first+items(1)+second+items(1).replace("garden0","other")
+    assert [v["selector"]["hostname"] for v in verify(body)]==["garden0.org"]
+    v3,rows=pattern.derive(URL,body.encode(),structure_version=3)
+    assert len(rows)==2 and pattern.matches(URL,body.encode(),v3)==rows
+
+
+@pytest.mark.parametrize("note",["Moved to a new address","expired domain","site moved here","已迁至新网址"])
+def test_preserve_adjacent_unchanged_site(verify,note):
+    body=HEAD+"<p>"+DATE+"</p>"+items(2).replace("Garden 0</a>","Garden 0</a> ("+note+")")
+    assert [r["selector"]["hostname"] for r in verify(body)]==["garden1.org"]
+    assert len(verify(HEAD+"<p>"+DATE+"</p>"+items(1,path="/advertising/media.html")))==1
+
+
+@pytest.mark.parametrize("name,stamp",[
+    ("植物学网站目录","最后更新：1999年8月27日"),
+    ("植物リンク集","最終更新日：1999年8月27日"),
+    ("植物學連結","最後更新：1999年"),
+    ("Botany Links","Links checked: 1999"),
+    ("Botany Links","Last updated 1999"),
+])
+def test_year_precision_and_language(verify,name,stamp):
+    body=f"<title>{name}</title><h1>{name}</h1><p>{stamp}</p>"+items(2)
+    rows=verify(body)
+    assert len(rows)==2 and all(v["year"]==1999 for v in rows)
+    assert stamp in rows[0]["witness"]["date_basis"]
+    assert pattern.qualified_entries(URL,body.encode())==rows
+
+
+@pytest.mark.parametrize("stamp",["Last updated 1999-2001","Links checked: 1999 or 1998",
+                                  "最后更新：1999年2月29日","Last updated 3 April 1999–1998"])
+def test_invalid_year_only_and_date_ranges(verify,stamp):
+    assert not verify(HEAD+"<p>"+stamp+"</p>"+items(2))
+
+
+def test_authority_requires_a_dated_publication(verify):
+    generic="<title>Links</title><h1>Links</h1><p>"+DATE+"</p>"+items(1)
+    assert verify(generic) and not pattern.qualified_entries(URL,generic.encode())
+    signed='<meta name="publisher" content="Botany Society">'
+    assert not pattern.qualified_entries(URL,(signed+items(1)).encode())
+    body=(signed+generic).encode()
+    rule,rows=pattern.derive(URL,body)
+    assert pattern.qualified_entries(URL,body)==rows
+    assert rows[0]["witness"]["publication"]["issuer"]["name"]=="Botany Society"
+    changed=dict(rule,publication=dict(rule["publication"],host="other.org"))
+    with pytest.raises(ValueError):
+        pattern.matches(URL,body,changed)
+    with pytest.raises(ValueError):
+        pattern.matches(URL,body.replace(b"Botany",b"Another"),rule)
+
+
+def test_named_native_link_graph_only_dates_its_own_anchors(verify):
+    body="""<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<!-- This is an automatically generated file. -->
+<TITLE>Bookmarks for Research Society</TITLE>
+<H1>Bookmarks for Research Society</H1>
+<DL><p>
+<DT><H3 ADD_DATE="899388863">My web resources</H3>
+<DT><A HREF="https://folder.org/">Folder date only</A>
+<DT><A HREF="http://first.edu/" ADD_DATE="899388863">First school</A>
+<DT><A HREF="http://other.org/" ADD_DATE="899388863" LAST_VISIT="1500000000">Research group</A>
+<DT><A HREF="http://new.org/" ADD_DATE="899388863" LAST_MODIFIED="1500000000">Migrated group</A>
+</DL>"""
+    rows=verify(body)
+    assert pattern.qualified_entries(URL,body.encode())==rows
+    assert [(r["year"],r["selector"]["hostname"]) for r in rows]==[(1998,"first.edu"),(1998,"other.org")]
+    assert all(r["witness"]["publication"]["basis"]=="named_native_bookmark_graph" for r in rows)
+    assert rows[1]["witness"]["same_second"]==3
+    assert rows[1]["witness"]["visit_seconds"]=="1500000000"
+    assert rows[0]["witness"]["add_seconds"]=="899388863"
+    for altered in [body.replace(" for Research Society",""),body.replace("automatically","manually"),
+                    body.replace("<DL>","<UL>"),body.replace("Society</H1>","Board</H1>")]:
+        assert not pattern.qualified_entries(URL,altered.encode())
+
+
+def test_new_approval_carries_edition_and_paid_publication(verify):
+    row,=verify(HEAD+items(1)+"<p>"+DATE+"</p>")
+    assert row["witness"]["publication"]["basis"]=="named_directory_masthead"
+    sha=row["witness"]["input_sha256"]
+    proof=dict(provider="registered",attempt_id="probe",url=URL,sha256=sha)
+    entry=dict(row,witness=dict(row["witness"],original_verification=proof))
+    spec=dict(source_url=URL,input_sha256=sha,edition_year=1999)
+    plan=dict(spec=spec,entries=[entry])
+    job=dict(provider="registered",url=URL)
+    bound=found.publication_plan(plan,job)
+    assert bound["spec"]["source_authority"]=="publisher.edu / Botany Links / named_directory_masthead / 1999"
+    assert "source_authority" not in spec
+    for change in [dict(url="https://publisher.edu/other"),dict(provider="another"),
+                   dict(sha256="f"*64),dict(attempt_id="")]:
+        altered=dict(entry,witness=dict(entry["witness"],original_verification=dict(proof,**change)))
+        with pytest.raises(ValueError):
+            found.publication_plan(dict(plan,entries=[altered]),job)
+    with pytest.raises(ValueError):
+        found.publication_plan(dict(plan,spec=dict(spec,edition_year=2000)),job)
+
+
+def test_native_header_may_follow_editor_metadata(verify):
+    declaration="<!DOCTYPE NETSCAPE-Bookmark-file-1>"
+    header="""<html><!-- This is an automatically generated file. -->
+<head><title>Station's Bookmarks</title><meta name="generator" content="editor">"""
+    rows="""</head><body><dl><dt><h3 ADD_DATE="899388863">Science</h3>
+<dt><a href="https://undated.org/">No date</a>
+<dt><a href="https://museum.org/" ADD_DATE="926067592">Museum</a></dl></body></html>"""
+    body=header+declaration+rows
+    entry,=verify(body)
+    assert entry["year"]==1999 and entry["selector"]["hostname"]=="museum.org"
+    assert entry["witness"]["publication"]["basis"]=="attributed_native_bookmarks"
+    assert entry["selector"]["position"]==[4,4]
+    assert not pattern.derive(URL,body.encode(),structure_version=4)[1]
+    for changed in [header+"<!-- "+declaration+" -->"+rows,header+declaration*2+rows,
+                    header+rows.replace("<dl>",declaration+"<dl>"),
+                    body.replace("automatically generated","manually created")]:
+        assert not pattern.qualified_entries(URL,changed.encode())
+
+
+def test_full_catalog_heading_requires_explicit_scope_before_lists(verify):
+    stamp="<h5>Last updated and all links verified: January 20, 1999</h5>"
+    chapters="<h3>Gardens</h3>"+items(1)+"<h3>Zoos</h3>"+items(1).replace("garden0","zoo")
+    assert len(verify(HEAD+stamp+chapters))==2
+    assert not verify(HEAD+stamp.replace("all links","other links")+chapters)
+    assert not verify(HEAD+chapters+stamp)
+    assert not verify(HEAD+"<article>"+stamp+"</article>"+chapters)
+
+
+def test_editorial_footer_and_contact_are_not_site_entries(verify):
+    content="<title>Links</title><h1>Links</h1><h2>Gardens</h2>"+items(2)
+    address='<address>Last updated Dec. 15, 1999 <a href="mailto:editor@publisher.edu">Editor</a></address>'
+    rows=verify(content+address)
+    assert len(rows)==2 and rows[0]["witness"]["publication"]["issuer"]["field"]=="publication_contact"
+    assert pattern.qualified_entries(URL,(content+address).encode())==rows
+    assert not verify(content+address+items(1))
+    assert not verify(content+address.replace("mailto:editor@publisher.edu","https://example.org/"))
+    assert not verify(content+"<section>"+address+"</section>")
+    assert not verify(content+address.replace("Last updated","Office hours last updated"))
+
+
+def test_layout_table_explicit_page_date_is_distinct_from_row_date(verify):
+    stamp="<table><tr><td><p>This page was last updated on March 4, 2000</p></td></tr></table>"
+    body="<title>Society's links</title>"+items(2)+stamp
+    assert len(verify(body))==2
+    assert not verify(body.replace("This page was ",""))
+    assert not verify(body.replace("<table>","<article><table>").replace("</table>","</table></article>"))
+    assert not verify(body.replace("This page","This entry"))

@@ -8,7 +8,7 @@ from .. import annual, cdx
 from ..core import bit
 from ..runtime_resources import available_memory
 from ..year_masks import accepted_mask
-from . import annual_http, annual_queue, annual_signals, portal, probe, resources
+from . import annual_fair, annual_http, annual_queue, annual_signals, portal, probe, resources
 from .common import MIB, database, decode, require, wire
 
 
@@ -98,6 +98,7 @@ class Service:
         self.queue, self.frozen = prepare(controller, stack)
         self.permission = controller.status.parent / "annual-window.json"
         self.validate()
+        annual_fair.prepare_retries(self.queue.path)
         cfg = decode((controller.fcfg.parent / "discovery.json").read_bytes())
         self.writer_status = controller.status / "writer.json"
         self.window = annual_http.Window(controller.node.path(controller.cfg["annual"]), self.queue.authority["id"],
@@ -139,9 +140,9 @@ class Service:
                    max(0, service["width"]-len(active)), service["free"])
         started = 0
         if room and until <= now:
-            for row in self.queue.ready(room + len(active)):
-                if row["id"] in active:
-                    continue
+            with database(self.queue.path) as db:
+                offers = annual_fair.ready(self.queue, db, 1 if once else room, active=active)
+            for row in offers:
                 if self.frozen.index.contains(row["year"], row["hostname"]):
                     raise ValueError("annual target present in B")
                 self.frozen.index.verify_sources()

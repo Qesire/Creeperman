@@ -1,7 +1,7 @@
 """A second distinct observation settles a trusted lead, without a network request.
 
-This is an incremental index of the exact B/A-screened follow-up pointers. It
-reads neither OCR text nor job payloads. A host is credited when two different
+This is an incremental index of reviewed, exact-host observations. It reads
+neither OCR text nor job payloads. A host is credited when two different
 originals were observed at different times. An annual lead needs an actual
 edition context: the six search hypotheses are not six observations. Only A
 can publish competition EED. Joining its published revision removes conversions
@@ -13,7 +13,9 @@ import math
 import sqlite3
 import time
 from collections import defaultdict
+from itertools import chain, islice
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..core import YEARS
 from . import checkpoint, portal
@@ -27,6 +29,12 @@ INSERT OR IGNORE INTO cursor VALUES(1,0,NULL,0,0);
 CREATE TABLE IF NOT EXISTS documents(
     seq INTEGER PRIMARY KEY, batch TEXT NOT NULL UNIQUE, version TEXT NOT NULL, observed REAL NOT NULL,
     original TEXT NOT NULL, identity_key TEXT NOT NULL, edition TEXT, year INTEGER, series TEXT);
+CREATE TABLE IF NOT EXISTS discovery_windows(
+    seq INTEGER PRIMARY KEY REFERENCES documents ON DELETE CASCADE,
+    issued REAL NOT NULL, source TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS discovery_cursor(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), seq INTEGER NOT NULL);
+INSERT OR IGNORE INTO discovery_cursor VALUES(1,0);
 CREATE TABLE IF NOT EXISTS occurrences(
     host TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES documents ON DELETE CASCADE,
     year INTEGER NOT NULL, target INTEGER NOT NULL, literal INTEGER NOT NULL,
@@ -50,15 +58,13 @@ def location(path):
     return Path(path).with_name("corroboration.sqlite")
 
 
-def _header(entry, received):
-    """Dates on media are hints about the context only. Never use file clocks."""
+def _header(entry):
+    """reported_at is only an upper bound. A later Inbox receipt cannot date a discovery."""
     item = decode(entry)
     task = item["task"]
-    observation = item.get("reported_at")
-    if observation is None:
-        observation = received
+    observation = item.get("reported_at") or 0
     require(type(observation) in (float, int) and math.isfinite(observation)
-            and observation > 0, "missing discovery time")
+            and observation >= 0, "invalid report clock")
     content = digest(item["manifest"]["binding"]["input"]["sha256"])
     identity = digest(task["object_identity"])
     issue = task.get("edition") or {}
@@ -75,8 +81,31 @@ def _header(entry, received):
     return observation, content, identity, issue.get("id") or None, year, issue.get("series")
 
 
+def _window(front, row):
+    """Bound real extraction by a single Frontier clock, using indexed receipt lookups."""
+    event = front.execute("""SELECT a.issued,a.reported,t.description,b.manifest
+            FROM batches b JOIN attempts a ON a.attempt_id=b.attempt_id AND a.task_id=b.task_id
+            JOIN tasks t ON t.task_id=b.task_id WHERE b.batch_id=? AND b.lost IS NULL
+            AND a.reported=b.reported AND a.reported=? AND a.issued>0 AND a.issued<=a.reported""",
+            (row["batch"], row["observed"])).fetchone()
+    if not event:
+        return None
+    task, manifest = decode(event["description"]), decode(event["manifest"])
+    issue = task.get("edition") or {}
+    if (task["object_identity"] != row["identity_key"] or manifest["batch_id"] != row["batch"]
+            or issue.get("series") != row["series"] or (issue.get("id") or None) != row["edition"]
+            or manifest["binding"]["input"]["sha256"] != row["original"]):
+        return None
+    # Archive hosts can hold many different periodicals. A new issue from
+    # the same series is useful evidence, but not an independent publisher.
+    source = (("series:" + row["series"].casefold()) if row["series"]
+              else urlsplit(task["source_url"]).hostname)
+    return (row["seq"], event["issued"], source) if source else None
+
+
 def independent(left, right):
-    return (left["observed"] != right["observed"]
+    return ((left["observed"] < right["issued"] or right["observed"] < left["issued"])
+            and left["source"] != right["source"]
             and left["original"] != right["original"]
             and left["identity_key"] != right["identity_key"]
             and not (left["edition"] and left["edition"] == right["edition"]))
@@ -85,6 +114,8 @@ def independent(left, right):
 def _pair(rows):
     # Input ordered by discovery. Prefer a pair of literal Web references on
     # ties. Retrying an original or splitting its records cannot mint credit.
+    if len(rows) < 2 or all(row["source"] == rows[0]["source"] for row in rows):
+        return None
     for j in range(1, len(rows)):
         for i in range(j):
             if independent(rows[i], rows[j]):
@@ -123,6 +154,7 @@ class Pool:
     def __init__(self, queue):
         self.queue = queue
         self.path = location(queue.path)
+        self.frontier = getattr(queue, "frontier", queue.root.parent / "frontier/frontier.sqlite")
         with database(self.path, write=True, schema=DDL) as db:
             bind(db, "trusted-leads-v1", [queue.authority, queue.kind, list(YEARS)])
 
@@ -134,23 +166,33 @@ class Pool:
             last, tag = box.execute("SELECT last,anchor FROM follow.progress").fetchone()
             require(last >= start and checkpoint._anchor(box, start) == anchor
                     and checkpoint._anchor(box, last) == tag, "changed annual projection")
-            if start == last:
-                return start, anchor, last, []
-            rows = box.execute("""SELECT r.rowid,r.batch_id,r.version,
+            # A successful held replay can arrive after either cursor. Read
+            # its exact original sequence without moving the normal cursor back.
+            replay = box.execute("""SELECT seq,batch,version,extra,1 FROM follow.trust_events
+                WHERE seq<=? ORDER BY seq LIMIT ?""", (start, min(16, take)))
+            rows = box.execute("""SELECT r.rowid,r.batch_id,r.version,e.extra,
                 EXISTS (SELECT 1 FROM follow.origins AS o WHERE o.batch=r.batch_id
                     AND o.version=r.version)
-                FROM reviews r WHERE r.rowid>? AND r.rowid<=?
-                ORDER BY r.rowid LIMIT ?""", (start, last, take)).fetchall()
+                FROM reviews r LEFT JOIN follow.trust_events e ON e.seq=r.rowid
+                    AND e.batch=r.batch_id AND e.version=r.version
+                WHERE r.rowid>? AND r.rowid<=?
+                ORDER BY r.rowid LIMIT ?""", (start, last, take))
             docs, count = [], 0
-            for seq, batch, version, used in rows:
+            for seq, batch, version, extra, used in islice(chain(replay, rows), take):
                 doc, refs = None, {}
-                if used:
-                    item = box.execute("""SELECT i.entry,i.received
+                if used or extra is not None:
+                    item = box.execute("""SELECT i.entry
                         FROM reviews r JOIN incoming i USING(batch_id)
-                        WHERE r.rowid=? AND i.state='PROCESSED' AND i.result=r.result""", (seq,)).fetchone()
+                        WHERE r.rowid=? AND r.batch_id=? AND r.version=?
+                        AND i.state='PROCESSED' AND i.result=r.result""", (seq,batch,version)).fetchone()
                     if item:
                         doc = _header(*item)
                         year = doc[4]
+                        if extra is not None:
+                            # Year and target zero keep a host-only observation
+                            # from granting a query, an annual boost or an award.
+                            refs = {name: (0, literal, line, 0, sign)
+                                    for name, (literal,line,sign) in decode(extra).items()}
                         for name, y, target, literal, line, sign in box.execute("""
                             SELECT t.hostname,t.year,o.target,o.literal,o.line,o.sha256
                             FROM follow.origins o JOIN follow.targets t ON t.id=o.target
@@ -160,34 +202,69 @@ class Pool:
                             candidate = (y if y == year else 0, literal, -line, -target, sign)
                             if name not in refs or refs[name] < candidate:
                                 refs[name] = candidate
-                docs.append((seq, batch, version, doc, refs))
+                docs.append((seq, batch, version, doc, refs, extra))
                 count += len(refs)
                 if count >= 4096:
                     break
-            end = docs[-1][0]
+            end = max(start, docs[-1][0]) if docs else start
             return end, checkpoint._anchor(box, end), last, docs
 
     def ingest(self, take=1024):
         with database(self.path) as db:
             start, anchor = db.execute("SELECT seq,anchor FROM cursor").fetchone()
+            checked = db.execute("SELECT seq FROM discovery_cursor").fetchone()[0]
         end, mark, last, docs = self._read(start, anchor, integer(take, 1))
         if docs:
+            late = [dict(seq=seq, batch=batch, observed=doc[0], original=doc[1], identity_key=doc[2],
+                         edition=doc[3], series=doc[5])
+                    for seq,batch,_,doc,refs,_ in docs if seq <= checked and doc and refs]
+            reverified = {}
+            if late:
+                with portal.readonly(self.frontier) as front:
+                    reverified = {row["seq"]: _window(front,row) for row in late}
             with database(self.path, write=True) as db:
-                for seq, batch, version, doc, refs in docs:
+                for seq, batch, version, doc, refs, _ in docs:
                     previous = db.execute("SELECT seq FROM documents WHERE batch=?", (batch,)).fetchone()
                     if previous:
+                        if previous[0] > seq:
+                            continue  # a newer version already displaced this repaired review
                         db.execute("INSERT OR IGNORE INTO dirty SELECT host FROM occurrences WHERE seq=?",
                                    (previous[0],))
                         db.execute("DELETE FROM documents WHERE seq=?", (previous[0],))
                     if doc and refs:
                         db.execute("INSERT INTO documents VALUES(?,?,?,?,?,?,?,?,?)", (seq,batch,version,*doc))
+                        if reverified.get(seq):
+                            db.execute("INSERT INTO discovery_windows VALUES(?,?,?)", reverified[seq])
                         db.executemany("INSERT INTO occurrences VALUES(?,?,?,?,?,?,?)", (
                             (host,seq,y,-target,literal,-line,sign) for host, (y,literal,line,target,sign)
                             in refs.items()))
                         db.executemany("INSERT OR IGNORE INTO dirty VALUES(?)", ((n,) for n in refs))
                 require(db.execute("""UPDATE cursor SET seq=?,anchor=?,touched=?,horizon=?
                     WHERE seq=?""", (end,mark,time.time(),last,start)).rowcount, "concurrent pool cursor")
+            done = [(seq,batch,version,extra) for seq,batch,version,_,_,extra in docs if extra is not None]
+            if done:
+                with database(self.queue.path, write=True) as db:
+                    db.executemany("""DELETE FROM trust_events
+                                   WHERE seq=? AND batch=? AND version=? AND extra=?""", done)
         return end, last, len(docs)
+
+    def verify_windows(self, take=256):
+        """Upgrade old and new observations in order. Missing proof never mints trust."""
+        with database(self.path) as db:
+            last = db.execute("SELECT seq FROM discovery_cursor").fetchone()[0]
+            rows = db.execute("SELECT * FROM documents WHERE seq>? ORDER BY seq LIMIT ?",
+                              (last, integer(take, 1))).fetchall()
+        if not rows:
+            return 0, 0
+        with portal.readonly(self.frontier) as front:
+            windows = [w for row in rows if (w := _window(front, row))]
+        with database(self.path, write=True) as db:
+            require(db.execute("UPDATE discovery_cursor SET seq=? WHERE seq=?",
+                               (rows[-1]["seq"], last)).rowcount, "concurrent discovery window verification")
+            db.executemany("INSERT INTO discovery_windows VALUES(?,?,?)", windows)
+            db.execute("""INSERT OR IGNORE INTO dirty SELECT host FROM occurrences
+                          WHERE seq>? AND seq<=?""", (last, rows[-1]["seq"]))
+        return len(rows), len(windows)
 
     def settle(self, take=2048):
         """Replace every affected host and its reversible queue boosts atomically."""
@@ -195,8 +272,9 @@ class Pool:
             names = db.execute("SELECT host FROM dirty ORDER BY host LIMIT ?", (integer(take,1),)).fetchall()
             for (host,) in names:
                 rows = db.execute("""SELECT o.seq,o.year,o.target,o.literal,
-                    d.observed,d.original,d.identity_key,d.edition
+                    d.observed,d.original,d.identity_key,d.edition,w.issued,w.source
                     FROM occurrences o JOIN documents d USING(seq)
+                    JOIN discovery_windows w USING(seq)
                     WHERE o.host=? ORDER BY observed,literal DESC,o.seq""", (host,)).fetchall()
                 old = dict(db.execute("SELECT target,grade FROM boosts WHERE host=?", (host,)))
                 db.execute("DELETE FROM credits WHERE host=?", (host,))
@@ -236,9 +314,11 @@ class Pool:
 
     def tick(self, *, take=1024, names=2048, boost=True):
         seq, horizon, n = self.ingest(take)
+        checked, verified = self.verify_windows(min(take, 256))
         settled = self.settle(names)
         promoted = self.prioritize() if boost else 0
-        return dict(seq=seq, horizon=horizon, reviews=n, settled=settled, priority=promoted)
+        return dict(seq=seq, horizon=horizon, reviews=n, settled=settled, priority=promoted,
+                    windows_checked=checked, windows_verified=verified)
 
 
 def snapshot(path, ledger, revision, *, now=None):

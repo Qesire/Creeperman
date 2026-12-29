@@ -128,6 +128,10 @@ def main(argv=None):
     ce.add_argument("--input", type=Path, action="append", required=True)
     ce.add_argument("--baseline-index", type=Path)
     ce.add_argument("--accepted", type=Path, help="current cumulative reviewed ledger for B/A comparison")
+    ce.add_argument("--db", "--catalog", type=Path, help="read-only result catalog for replay decisions")
+    ce.add_argument("--store", type=Path, help="existing local object store for replay decisions")
+    ce.add_argument("--quarantine", "--quarantine-path", type=Path,
+                    help="frozen reconciliation report for this single input ledger")
     ce.add_argument("--review-config", type=Path,
                     help="original source-review config used for these decisions; reuses its dated TLD policy "
                          "and leaves decisions with a missing or different full policy fingerprint as candidates")
@@ -255,7 +259,8 @@ def main(argv=None):
         from .competition_export import export
         print(json.dumps(export(a.input, a.baseline, a.audit, a.model, a.out,
                                 baseline_index=a.baseline_index, accepted=a.accepted,
-                                review_config=a.review_config), ensure_ascii=False))
+                                review_config=a.review_config, db_path=a.db, store=a.store,
+                                quarantine_path=a.quarantine), ensure_ascii=False))
     elif a.cmd=="settle":
         from .settle import settle
         print(json.dumps(settle(a.baseline,a.audit,a.model,a.decisions,a.out,

@@ -1,7 +1,14 @@
 """Scheduling hints never replace either an edition decision or a CDX witness."""
 import re
 
-from .common import decode
+from .common import database, decode
+
+
+def prepare_retries(path):
+    """A small index shared by workers with either queue implementation."""
+    with database(path) as db:
+        db.execute("""CREATE INDEX IF NOT EXISTS trusted_retry ON targets(due,id)
+                      WHERE state='pending' AND explicit=0 AND priority>=8 AND attempts>0""")
 
 
 def directory_year(task):
@@ -27,11 +34,18 @@ def narrow(box, versions, refs):
     return chosen, same
 
 
-def ready(queue, db, limit):
-    """Keep explicit references first, with one slot in four for trusted hypotheses."""
+def ready(queue, db, limit, *, active=()):
+    """One slot in four for trusted hypotheses, rotating in overdue retries.
+
+    Count offered slots, not calls or currently leased requests. Two of every
+    three trusted slots prefer a first attempt. Lend unused slots either way.
+    """
     now = queue.clock()
     turn = getattr(queue, "_fresh_turn", 0)
     offset = getattr(queue, "_trusted_turn", 0)
+    trusted_turn = getattr(queue, "_trusted_round", 0)
+    active = tuple(active)
+    exclude = f"AND id NOT IN ({','.join('?' for _ in active)})" if active else ""
     lanes = [
         ("", "explicit DESC,priority DESC,due,id"),
         ("AND explicit=1 AND attempts=0 AND priority BETWEEN 3 AND 5", "priority DESC,id DESC"),
@@ -39,17 +53,24 @@ def ready(queue, db, limit):
     ]
     def rows(where, rank):
         return db.execute(f"""SELECT * FROM targets WHERE state='pending' AND due<=?
-                           {where} ORDER BY {rank} LIMIT ?""", (now, limit))
+                           {exclude} {where} ORDER BY {rank} LIMIT ?""", (now, *active, limit))
     # Base priority is at most five. Only the reversible corroboration
     # boost sets higher bits. Reuse ranked_targets with explicit fixed.
-    trusted = None
+    trusted = {}
     cursors, selected = {}, {}
     while len(selected) < limit:
         if (offset + len(selected)) % 4 == 3:
-            if trusted is None:
-                trusted = rows("AND explicit=0 AND priority>=8 AND attempts=0", "priority DESC,due,id")
-            row = next((r for r in trusted if r["id"] not in selected), None)
+            prefer_retry = trusted_turn == 2
+            for retry in (prefer_retry, not prefer_retry):
+                if retry not in trusted:
+                    trusted[retry] = (rows("AND explicit=0 AND priority>=8 AND attempts>0", "due,id")
+                                      if retry else
+                                      rows("AND explicit=0 AND priority>=8 AND attempts=0", "priority DESC,due,id"))
+                row = next((r for r in trusted[retry] if r["id"] not in selected), None)
+                if row is not None:
+                    break
             if row is not None:
+                trusted_turn = (trusted_turn + 1) % 3
                 selected[row["id"]] = dict(row)
                 continue
         lane = turn % len(lanes)
@@ -65,14 +86,14 @@ def ready(queue, db, limit):
     # Keep ordering stable when replaying such a read.
     if len(selected) == limit:
         queue._fresh_turn = (getattr(queue, "_fresh_turn", 0) + 1) % len(lanes)
-        queue._trusted_turn = (offset + 1) % 4
+        queue._trusted_turn = (offset + len(selected)) % 4
+        queue._trusted_round = trusted_turn
     return list(selected.values())
 
 
 def reconcile_ledger(root, path):
     """Recognize accepted host-years via the annual service's exact A predicate."""
     from . import portal
-    from .common import database
     with portal.readonly(root / "authority/ledger.sqlite") as ledger:
         if not ledger.in_transaction:
             ledger.execute("BEGIN")

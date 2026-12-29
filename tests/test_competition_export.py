@@ -1,6 +1,7 @@
 """The working export must retain the reviewer's dated hostname policy."""
 import json
 from pathlib import Path
+import sqlite3
 
 import pytest
 
@@ -200,3 +201,163 @@ def test_changed_review_assets_prevent_export_publication(tmp_path, monkeypatch,
         competition_export.export([ledger], *(Path(config[key]) for key in ("baseline", "audit", "model")),
                                   out, review_config=config_path)
     assert not out.exists()
+
+
+@pytest.fixture
+def retained_replay(tmp_path, inputs, monkeypatch):
+    """Produce actual immutable job/input/result/manifest objects with an offline collector."""
+    from creeperman import catalog
+    from creeperman.execute import execute
+    from creeperman.online import ArchiveCollector
+    from creeperman.online_plans import publish
+    from creeperman.store import Store
+    base, audit, model, _, _, ledger, decision = inputs
+    authority = decision("new.com", 1999)["authority"]
+    store = Store(str(tmp_path / "store"))
+    db = tmp_path / "catalog.sqlite"
+    collector = ArchiveCollector(tmp_path / "archive.sqlite", 3, "OfflineFixture", "ia")
+    target = dict(hostname="new.com", original="http://new.com/page.htm", timestamp="19990101000000")
+
+    def fetch(url, params):
+        return dict(state="received", requests=1, http_status=200, truncated=False, requested_url=url,
+                    headers={"memento-datetime":"Fri, 01 Jan 1999 00:00:00 GMT",
+                             "link":'<http://new.com/page.htm>; rel="original"',
+                             "content-type":"text/html"}), b"<title>Fixture test page</title>"
+
+    monkeypatch.setattr(collector, "fetch", fetch)
+    ref = execute(store, publish(store,"ia","replay",[target],authority,"fixture"), "ia", collector)
+    catalog.ingest(store, db, [ref])
+    pending = tmp_path / "pending.jsonl"
+    catalog.review_export(db, pending, authority)
+    (_, row), = jsonl(pending)
+    row.update(evidence_type="archive_replay", reviewer="fixture", evidence_id="fixture-witness",
+               rule_version="fixture", reason="synthetic replay", validation_status="verified_web_year")
+    ledger.write_bytes(canonical(row))
+    return base, audit, model, ledger, db, store, row, ref
+
+
+def test_replay_export_requires_originals_and_keeps_verified_catalog_read_only(tmp_path, retained_replay, capsys):
+    base, audit, model, ledger, db, store, row, ref = retained_replay
+    before = sha(db), sha(ledger)
+    for n, extra in enumerate(({}, dict(db_path=db), dict(store=store),
+                               dict(db_path=db, store=tmp_path/"missing"))):
+        out = tmp_path / f"unverified-{n}"
+        report = competition_export.export([ledger],base,audit,model,out,**extra)
+        assert report["route_counts"] == {"candidate":1}
+        assert next(jsonl(out/"candidate/records.jsonl"))[1]["reason"] == "archive_replay_assets_required"
+    assert not (tmp_path/"missing").exists()
+    out = tmp_path / "verified"
+    main(["competition-export","--input",str(ledger),"--baseline",str(base),"--audit",str(audit),
+          "--model",str(model),"--db",str(db),"--store",store.root,"--out",str(out)])
+    assert json.loads(capsys.readouterr().out)["route_counts"] == {"main":1}
+    assert (out/"main/1999.txt").read_text() == "new.com\n"
+    assert (sha(db),sha(ledger)) == before
+
+
+@pytest.mark.parametrize("change", [
+    {"manifest_hash":"fake"}, {"manifest_hash":"0"*64}, {"ordinal":0}, {"ordinal":True},
+    {"ordinal":2}, {"ordinal":"1"}, {"ordinal":2**63}, {"year":2000},
+    {"hostname":"www.new.com","original_url":"http://www.new.com/page.htm"},
+    {"original_url":"http://new.com/other.htm"}, {"timestamp":"19991231000000"},
+    {"provider":"arquivo"}, {"response_ref":{"bytes":0,"sha256":"a"*64}},
+    {"review_evidence_type":"historical_graph"}, {"archive_filename":"AWP-Roteiro-20090510220431-00003.arc.gz"},
+    {"job_id":"different"}, {"job_ref":{"sha256":"c"*64,"bytes":30}}, {"source_pointer":{"item":"changed"}},
+    {"evidence_id":{"forged":"id"}}, {"evidence_id":True}, {"reviewer":" "},
+])
+def test_replay_cannot_borrow_another_decision_identity(tmp_path, retained_replay, change):
+    base, audit, model, ledger, db, store, row, _ = retained_replay
+    ledger.write_bytes(canonical({**row, **change}))
+    out = tmp_path / "unbound"
+    report = competition_export.export([ledger],base,audit,model,out,db_path=db,store=store)
+    assert report["route_counts"] == {"candidate":1}
+    assert (out/"main/1999.txt").read_text() == ""
+    assert next(jsonl(out/"candidate/records.jsonl"))[1]["record"] == {**row, **change}
+
+
+@pytest.mark.parametrize("asset", ["manifest","job","input","result","body","catalog_record","catalog_manifest"])
+def test_replay_rejects_changed_catalog_or_immutable_objects(tmp_path, retained_replay, asset):
+    base, audit, model, ledger, db, store, row, ref = retained_replay
+    manifest = store.get_json(ref)
+    refs = {"manifest":ref, "job":manifest["job_ref"], "input":store.get_json(manifest["job_ref"])["input"],
+            "result":manifest["result"], "body":row["response_ref"]}
+    if asset in refs:
+        path = store.path / store.key(refs[asset])
+        raw = path.read_bytes()
+        path.write_bytes(b"!" + raw[1:])  # Same length, different content.
+    else:
+        with sqlite3.connect(db) as writable:
+            if asset=="catalog_record":
+                writable.execute("UPDATE results SET record=json_set(record,'$.record_line',2)")
+            else:
+                writable.execute("UPDATE manifests SET manifest=json_set(manifest,'$.job_id','other')")
+        writable.close()
+    out = tmp_path/"damaged"
+    report = competition_export.export([ledger],base,audit,model,out,db_path=db,store=store)
+    assert report["route_counts"] == {"candidate":1}
+
+
+@pytest.mark.parametrize("field", ["request_input","memento-datetime","link","requested_url","state","record_line"])
+def test_even_matching_new_catalog_and_store_must_bind_the_actual_replay(tmp_path, retained_replay, field):
+    base, audit, model, ledger, db, store, row, ref = retained_replay
+    manifest = store.get_json(ref)
+    result = store.get_json(manifest["result"])
+    if field == "request_input":
+        result[field]["original"] = "http://new.com/other.htm"
+    elif field in {"link","memento-datetime"}:
+        result["headers"][field] = ('<http://new.com/unrelated.htm>; rel="original"'
+                                     if field=="link" else "Sat, 02 Jan 1999 00:00:00 GMT")
+    else:
+        result[field] = {"requested_url":"http://new.com/", "state":"cached_payload_discovery",
+                         "record_line":True}[field]
+    manifest["result"] = store.put_json(result)
+    key = store.put_json(manifest)["sha256"]
+    with sqlite3.connect(db) as writable:
+        writable.execute("UPDATE manifests SET hash=?,manifest=?", (key,canonical(manifest).decode()))
+        writable.execute("UPDATE results SET manifest_hash=?,record=?", (key,canonical(result).decode()))
+    writable.close()
+    ledger.write_bytes(canonical({**row, "manifest_hash":key}))
+    out = tmp_path/"untrusted"
+    report = competition_export.export([ledger],base,audit,model,out,db_path=db,store=store)
+    assert report["route_counts"] == {"candidate":1}
+
+
+def test_frozen_quarantine_is_bound_to_one_ledger_and_exact_host_year(tmp_path, inputs, capsys):
+    base, audit, model, _, _, ledger, decision = inputs
+    rows = [decision("new.com",1999), decision("www.new.com",1999), decision("new.com",1998)]
+    ledger.write_bytes(b"".join(map(canonical, rows)))
+    held = tmp_path / "holds.json"
+    held.write_bytes(canonical(dict(ledger_sha256=sha(ledger),quarantine=[
+        dict(host="new.com",year=1999,reasons=["date_scope"]),
+        dict(host="new.com",year=1999,reasons=["date_scope","original_mismatch"])])))
+    out = tmp_path / "frozen"
+    main(["competition-export","--input",str(ledger),"--baseline",str(base),"--audit",str(audit),
+          "--model",str(model),"--out",str(out),"--quarantine",str(held)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["quarantine_sha256"] == sha(held) and report["quarantine_keys"] == 1
+    assert report["route_counts"] == {"candidate":1,"main":2}
+    assert (out/"main/1999.txt").read_text() == "www.new.com\n"
+    assert (out/"main/1998.txt").read_text() == "new.com\n"
+    record = next(jsonl(out/"candidate/records.jsonl"))[1]
+    assert record["quarantine_reasons"] == ["date_scope","original_mismatch"]
+    assert record["record"] == rows[0] and record["reason"] == "frozen_reconciliation_quarantine"
+    extra = tmp_path/"extra.jsonl"
+    extra.write_bytes(canonical(rows[1]))
+    for files in ([extra],[ledger,extra]):
+        with pytest.raises(ValueError,match="quarantine ledger mismatch"):
+            competition_export.export(files,base,audit,model,tmp_path/"stale",quarantine_path=held)
+        assert not (tmp_path/"stale").exists()
+
+
+def test_quarantine_cannot_change_during_publication(tmp_path, inputs, monkeypatch):
+    base, audit, model, _, _, ledger, decision = inputs
+    ledger.write_bytes(canonical(decision("new.com",1999)))
+    held = tmp_path/"holds.json"
+    held.write_bytes(canonical(dict(ledger_sha256=sha(ledger),quarantine=[])))
+    classify = competition_export._classify
+    def change(*args, **kwargs):
+        held.write_bytes(held.read_bytes()+b"\n")
+        return classify(*args, **kwargs)
+    monkeypatch.setattr(competition_export, "_classify", change)
+    with pytest.raises(ValueError,match="quarantine report changed"):
+        competition_export.export([ledger],base,audit,model,tmp_path/"stale",quarantine_path=held)
+    assert not (tmp_path/"stale").exists()

@@ -30,15 +30,21 @@ BLOCK = re.compile(r"(?i)\b(?:advertis\w*|sponsor\w*|archive copy|page not found
 NAV = re.compile(r"(?i)^(?:home|main|about|email|contact|privacy|next|prev\w*|more|here|click here|"
                  r"back\b.*|return\b.*|top|go|link|site|web ?site|this page|more info|banner|download)$")
 ALLOWED = {"com","edu","net","org","gov","int","mil","arpa"}
+VERSION = 5
+_STAMP_V4 = re.compile(STAMP.pattern+r"|(?:最后更新|最後更新|最終更新(?:日)?|更新日期)\s*[:：]?\s*")
+_MOVED = re.compile(r"(?i)\b(?:(?:has |have |now )?(?:moved|relocated|migrated) (?:to|from|here)|"
+                    r"new (?:web )?(?:address|url|domain)|(?:address|url|domain) (?:has )?changed)\b"
+                    r"|迁至|遷至|迁移至|移転先|新网址|新網址")
 
 
-def stamp(text,*,legacy=False,scoped=False):
+def stamp(text,*,legacy=False,scoped=False,version=3):
+    marker = _STAMP_V4 if version>=4 else STAMP
     # Ignore weekday prefixes only if the weekday matches the actual date.
     weekday = re.compile(r"(?i)\b(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|"
                          r"fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?,?\s+")
     if not legacy:
         text = re.sub(r"(?i)(\blast (?:updated?|modified|revised))\s+on\s*:",r"\1:",text)
-        for mark in list(STAMP.finditer(text))[::-1]:
+        for mark in list(marker.finditer(text))[::-1]:
             w=weekday.match(text,mark.end())
             if not w:
                 continue
@@ -66,14 +72,29 @@ def stamp(text,*,legacy=False,scoped=False):
             else:
                 return
     text = re.sub(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\b",r"\1",text)
-    marks = [m for m in STAMP.finditer(text)
+    marks = [m for m in marker.finditer(text)
              if re.match(r"(?i)(?:[0-9]|[a-z]{3,9}[ ,.-]+[0-9])",text[m.end():])]
     if not marks or (not scoped and len(marks)>3):
         return
     years,locations = set(),[]
     for mark in marks:
+        if version>=4:
+            # Preserve the published precision. Never use the beginning of a
+            # range, an impossible calendar date, or part of a longer number.
+            precise=re.fullmatch(r"(199[6-9]|200[01])(?:年(?:(\d{1,2})月(?:(\d{1,2})日)?)?)?[\s.)。]*",
+                                 text[mark.end():])
+            if precise:
+                try:
+                    datetime(int(precise[1]),int(precise[2] or 1),int(precise[3] or 1))
+                except ValueError:
+                    return
+                years.add(int(precise[1]))
+                locations.append(text[mark.start():].strip())
+                continue
         match = DATE.match(text,mark.end())
         if not match:
+            return
+        if version>=4 and re.match(r"(?i)\s*(?:[–—-]|to\b|through\b)\s*(?:\d|[a-z]{3,9}\s+\d)",text[match.end():]):
             return
         clean = re.sub(r"[-./,\s]+"," ",match[0]).strip()
         for fmt in ("%d %B %Y","%d %b %Y","%b %d %Y","%B %d %Y","%B %Y","%b %Y",
@@ -91,17 +112,40 @@ def stamp(text,*,legacy=False,scoped=False):
         return next(iter(years))," / ".join(locations)
 
 
+class _Original(_Page):
+    """Track native file declarations as HTML tokens, never text in an example."""
+    def __init__(self,raw):
+        self.declarations=[]
+        self.generator=None
+        self.publication_contact=None
+        super().__init__(raw)
+
+    def handle_decl(self,decl):
+        self.declarations.append((decl.lower(),self.getpos()))
+
+    def handle_comment(self,text):
+        if re.match(r"(?i)^\s*This is an automatically generated file\b",text):
+            self.generator=self.getpos()
+
+    def generated_bookmarks(self):
+        if len(self.declarations)!=1 or not self.generator:
+            return False
+        decl,pos=self.declarations[0]
+        first=next((t.pos for t in self.tags if t.tag in ("body","a","dl","dt")),None)
+        return bool(first and decl=="doctype netscape-bookmark-file-1" and max(self.generator,pos)<first)
+
+
 def content(raw):
     try:
         text = raw.decode("utf8")
     except UnicodeDecodeError:
         text = raw.decode("latin1")
-    page = _Page(text.encode())
+    page = _Original(text.encode())
     page.sha256 = hashlib.sha256(raw).hexdigest()
     return text,page
 
 
-def dated_section(url,page,title,*,scoped=False):
+def dated_section(url,page,title,*,scoped=False,version=3):
     """Infer a month/list rule from the publisher's title, h1 and actual daily list headers."""
     matched=re.fullmatch(r"New links in ([A-Za-z]+) (199[6-9]|200[01])",title,re.I)
     if not matched or [page.text(h).casefold() for h in page.find("h1")]!=[title.casefold()]:
@@ -151,7 +195,11 @@ def dated_section(url,page,title,*,scoped=False):
         href=link.attrs.get("href") or ""
         label=page.text(link)
         if scoped:
-            hostname=_website(link,label,host,edition.year)
+            hostname=_website(link,label,host,edition.year,version=version)
+            if version>=4:
+                end=min(tag.text_end,page.tags[link.end].text_start) if link.end<len(page.tags) else tag.text_end
+                if _MOVED.search(_norm(" ".join(page.parts[link.text_end:end]))):
+                    continue
             if (not hostname or hostname in domains or
                 re.match(r"(?i)(image|gif|photo|paper|pdf|here|schedule|announcement|flyer|call for papers)\b",label)):
                 continue
@@ -187,7 +235,7 @@ def dated_section(url,page,title,*,scoped=False):
             items.append(item)
             typed.append(prefix.casefold())
     if scoped:
-        return _scoped_rule(url,page,title,[("daily/ul/li/"+p+"a",v) for p,v in zip(typed,items)],days)
+        return _scoped_rule(url,page,title,[("daily/ul/li/"+p+"a",v) for p,v in zip(typed,items)],days,version)
     # A single day's named section still has a holdout when its type is
     # repeated on independent targets and multiple dates validate the calendar.
     frequency = Counter(typed)
@@ -236,13 +284,16 @@ def consistent_edition(text,year,locator):
     return True
 
 
-def bookmark_list(url,page,title,*,scoped=False):
+def bookmark_list(url,page,title,*,scoped=False,version=3):
     """Use the publisher's per-item ADD_DATE, never the export time or folder date."""
     from datetime import timezone,timedelta
     host=urlsplit(url).hostname.removeprefix("www.")
     items=[]
     seen=set()
     anchors=page.find("a")
+    batches=Counter(a.attrs.get("add_date") for a in anchors)
+    collections=iter(page.find("dl"))
+    group=next(collections,None)
     # Migrated browser files sometimes retain a 1990s ADD_DATE after an
     # address was edited much later. Check the anchor's own chronology.
     def era(tag,name):
@@ -255,6 +306,11 @@ def bookmark_list(url,page,title,*,scoped=False):
     for anchor in anchors:
         if anchor.start==0 or page.tags[anchor.start-1].tag!="dt":
             continue
+        if version>=4:
+            while group and group.end<=anchor.start:
+                group=next(collections,None)
+            if not group or group.start>=anchor.start-1:
+                continue
         parent=page.tags[anchor.start-1]
         if _norm("".join(page.parts[parent.text_start:anchor.text_start])):
             continue
@@ -278,7 +334,7 @@ def bookmark_list(url,page,title,*,scoped=False):
                 or (stamp+timedelta(hours=14)).year!=year):
             continue
         if scoped:
-            dst=_website(anchor,label,host,year)
+            dst=_website(anchor,label,host,year,version=version)
             if not dst or (year,dst) in seen or changed>year:
                 continue
             item=_entry(page,url,anchor,RECIPE,year,listing=label,edition=stamp.date().isoformat(),
@@ -286,6 +342,11 @@ def bookmark_list(url,page,title,*,scoped=False):
                         date_basis=title[:100]+" / ADD_DATE="+raw+" at "+anchor.at+" / "+stamp.isoformat(),
                         last_modified=changed,last_visit=visited)
             if item:
+                if version>=4:
+                    # A shared timestamp can indicate an import. It documents
+                    # a listed edge, never multiple independent discoveries.
+                    item["witness"].update(add_seconds=raw,same_second=batches[raw],
+                        modified_seconds=anchor.attrs.get("last_modified"),visit_seconds=anchor.attrs.get("last_visit"))
                 items.append(item)
                 seen.add((year,dst))
             continue
@@ -308,7 +369,7 @@ def bookmark_list(url,page,title,*,scoped=False):
             items.append(item)
             seen.add((year,dst))
     if scoped:
-        return _scoped_rule(url,page,title,[("dt/a[add_date]",v) for v in items],"Per-bookmark ADD_DATE (UTC)")
+        return _scoped_rule(url,page,title,[("dt/a[add_date]",v) for v in items],"Per-bookmark ADD_DATE (UTC)",version)
     if len(items)<2:
         return None,[]
     years=sorted({item["year"] for item in items})
@@ -323,13 +384,15 @@ _HEADINGS={"h1","h2","h3","h4","h5","h6"}
 _RECORDS={"li","dt","dd","tr"}
 _BLOCKS=_HEADINGS | _RECORDS | {"p","div","br","hr","address","section","article","ul","ol","dl","td","title","body","table"}
 _LIST_HEADING=re.compile(r"(?i)\bsites?\b|链接|連結|网站|網站|目录|目錄|リンク")
+_LIST_V4=re.compile(_LIST_HEADING.pattern+r"|网址|網址|书签|書籤|ブックマーク|ウェブサイト|網頁|网页|資源集"
+                    r"|\b(?:annuaires?|signets|marcadores|favoritos|lesezeichen|weblinks|segnalibri)\b")
 _TARGET_YEAR=re.compile(r"(?<!\d)(?:199[6-9]|20[0-3]\d)(?!\d)")
 _REWRITE=re.compile(r"(?i)(?:^|/)(?:redir(?:ect)?|click(?:thru)?|tracking|out|goto)(?:[./?]|$)|"
                     r"[?&](?:url|redirect|dest(?:ination)?|next|target|goto)=|https?(?:%3a|:)(?:%2f|/){2}")
 _ASSET=re.compile(r"(?i)\.(?:pdf|rtf|docx?|xlsx?|zip|gif|png|jpe?g|svg|mp[34]|exe|gz|txt|avi|wav|css|js)$")
 
 
-def _website(link,label,site,year):
+def _website(link,label,site,year,*,version=3):
     """Retain literal navigational addresses, including interior web pages."""
     href=link.attrs.get("href") or ""
     if (not href.lower().startswith(("https://","http://")) or not 2<=len(label)<=160
@@ -337,7 +400,8 @@ def _website(link,label,site,year):
         or label.casefold().startswith(("http:","https:","www."))
         or set(link.attrs).intersection(("onclick","download","hidden","private"))
         or "sponsored" in (link.attrs.get("rel") or "").lower().split()
-        or BLOCK.search(label+" "+href) or any(int(y)>year for y in _TARGET_YEAR.findall(label))
+        or BLOCK.search(label if version>=4 else label+" "+href)
+        or version>=4 and _MOVED.search(label) or any(int(y)>year for y in _TARGET_YEAR.findall(label))
         or re.search(r"(?i)\[\s*(?:n/?a|unavailable|dead|defunct|offline|closed)\s*\]",label)):
         return None
     try:
@@ -355,7 +419,77 @@ def _website(link,label,site,year):
         return None
 
 
-def _scoped_rule(url,page,title,choices,date_basis):
+def _contact(t):
+    return t.tag=="a" and re.fullmatch(r"(?i)mailto:[^@\s?]+@[^@\s?]+",t.attrs.get("href") or "")
+
+
+def _publication(url,page,title,shapes,version):
+    """Describe a specific, dated publication, never a whole origin or suffix.
+
+    Call only for an original already containing dated website entries. Named
+    responsibility is useful for these directories, but no byline, search
+    result or host name qualifies an ordinary prose link on its own.
+    """
+    masthead=next((h for h in page.tags if h.tag in ("h1","h2","title") and page.text(h)==title),None)
+    heading=next((h for h in page.tags if h.tag in ("h1","h2") and
+                  (DIRECTORY.search(page.text(h)) or _LIST_V4.search(page.text(h)))),None)
+    issuer=None
+    for t in page.tags:
+        name=(t.attrs.get("name") or "").lower()
+        if t.tag=="meta" and name in {"publisher","dc.publisher","dc.creator","author"}:
+            value=_norm(t.attrs.get("content") or "")
+        elif t.tag in ("p","address","small","div") and t.text_end-t.text_start<=8:
+            byline=re.fullmatch(r"(?i)(?:(?:edited|compiled|maintained|published|curated|created) by|"
+                                r"(?:editor|publisher|maintainer|author)\s*:)\s*(.{2,160})",page.text(t))
+            if not byline:
+                continue
+            value=byline[1]
+        else:
+            continue
+        if 2<=len(value)<=160 and re.search(r"[^\W\d_]",value):
+            issuer=dict(name=value,at=t.at,field=name if t.tag=="meta" else t.tag)
+            break
+    def distinctive(label):
+        text=DIRECTORY.sub(" ",_LIST_V4.sub(" ",label.casefold()))
+        return set(re.findall(r"[^\W\d_]{2,}",text))-{
+            "the","and","of","for","my","our","other","useful","new","web","internet","directory","list"}
+    if version>=5 and not issuer:
+        # A dated publication footer carries the location of a contact, not
+        # the personal address. A contact in an ordinary entry is unrelated.
+        if page.publication_contact:
+            issuer=dict(field="publication_contact",at=page.publication_contact)
+        elif masthead and re.search(r"(?i)\b\w{2,}['’]s\b",title):
+            issuer=dict(field="named_masthead",at=masthead.at)
+    basis=None
+    kind="dated_site_directory"
+    if "dt/a[add_date]" in shapes:
+        kind="native_bookmark_export"
+        if issuer:
+            basis="attributed_native_bookmarks"
+        elif (page.generated and heading and heading.tag=="h1" and masthead and masthead.tag=="title"
+              and title.casefold()==page.text(heading).casefold() and distinctive(title)):
+            # The native export names its collection twice. Its generated
+            # schema and the retained DT/A record establish a dated link
+            # graph edge, not a target capture or a claim of continuous use.
+            basis="named_native_bookmark_graph"
+    elif all(s.startswith("daily/") for s in shapes):
+        # dated_section has already matched title, H1, month and calendar.
+        kind="daily_website_index"
+        basis="daily_edition_masthead"
+    elif issuer:
+        basis="attributed_directory"
+    elif heading and masthead and masthead.tag=="title":
+        # Two published masthead fields identify the same named series.
+        # Generic repetitions such as "Links" / "My Links" convey no identity.
+        if distinctive(title) & distinctive(page.text(heading)):
+            basis="named_directory_masthead"
+    return dict(host=urlsplit(url).hostname,document=title[:180],kind=kind,
+                at=masthead.at if masthead else None,issuer=issuer,basis=basis,
+                heading=dict(text=page.text(heading)[:180],at=heading.at) if heading else None,
+                scope="listed website at exact position and cited edition only")
+
+
+def _scoped_rule(url,page,title,choices,date_basis,version):
     if not choices:
         return None,[]
     items=[v for k,v in choices]
@@ -364,25 +498,34 @@ def _scoped_rule(url,page,title,choices,date_basis):
     # come from this document and never qualify a template for other pages.
     counts=Counter(k for k,v in choices)
     split=sum(n//2 for n in counts.values())
+    if version>=4:
+        publication=_publication(url,page,title,counts,version)
+        for entry in items:
+            entry["witness"]["publication"]=publication
     rule=dict(recipe=RECIPE,source=url,sha256=page.sha256,title=title[:180],
               edition=years[0],date_basis=date_basis,shapes=sorted(counts),
               selectors=fingerprint(items),train=len(items)-split,holdout=split,
-              structure_version=3,validation="single_document_native_replay")
+              structure_version=version,validation="single_document_native_replay")
+    if version>=4:
+        rule["publication"]=publication
     if len(years)>1 or "dt/a[add_date]" in counts:
         rule["years"]=years
     return rule,items
 
 
-def _scope_map(page,title,section):
+def _scope_map(page,title,section,version):
     """Bind date claims before selecting targets. No dates cross a list item or sibling heading."""
     # Use text boundaries, not lines. A one-line document can contain an
     # entire collection. Omitted </li> end tags are common before HTML 4.
     edges={0,len(page.parts)}
     parts=list(page.parts)
+    last_target=-1
     for t in page.tags:
         if t.tag in _BLOCKS:
             edges.update((t.text_start,t.text_end))
         if t.tag=="a":
+            if (t.attrs.get("href") or "").lower().startswith(("http://","https://")):
+                last_target=t.start
             # A listed site's own title is never the publisher's date.
             for i in range(t.text_start,t.text_end):
                 parts[i]=""
@@ -396,6 +539,7 @@ def _scope_map(page,title,section):
     current=None
     record=None
     stack=[]
+    regions=[]
     cursor=0
     edges=sorted(edges)
     for lo,hi in zip(edges,edges[1:]):
@@ -403,6 +547,13 @@ def _scope_map(page,title,section):
         while cursor<len(page.tags) and page.tags[cursor].text_start<hi:
             t=page.tags[cursor]
             cursor+=1
+            if version>=4:
+                while regions and regions[-1].end<=t.start:
+                    regions.pop()
+                    current=record=None
+                if t.tag in ("section","article"):
+                    regions.append(t)
+                    current=record=None
             if t.tag in _HEADINGS:
                 current=t if t.tag!="h1" else None
                 record=None
@@ -416,6 +567,9 @@ def _scope_map(page,title,section):
                 here.append(t)
         while stack and stack[-1].text_end<=lo:
             stack.pop()
+        while regions and regions[-1].text_end<=lo:
+            regions.pop()
+            current=record=None
         if record and record.text_end<=lo:
             record=None
         block=stack[-1] if stack else None
@@ -423,13 +577,14 @@ def _scope_map(page,title,section):
         # Dates in a row or in an anchor-bearing paragraph are local. A
         # standalone row may be the only item in a publisher's list.
         owner=record or (here[0] if here else None)
-        scope=owner if owner else current
+        chapter=current or (regions[-1] if regions else None)
+        scope=owner or chapter
         key=scope.start if scope else None
         for link in here:
-            by_anchor[link.start]=(key,current.start if current else None)
+            by_anchor[link.start]=(key,chapter.start if chapter else None)
             row_links[key]+=1
         subjects.setdefault(key,[]).append(text)
-        if owner and BLOCK.search(text):
+        if owner and (BLOCK.search(text) or version>=4 and _MOVED.search(text)):
             invalid.add(key)
         if not text or (block and block.tag=="title"):
             continue
@@ -438,27 +593,48 @@ def _scope_map(page,title,section):
             label=heading or title
             text=re.sub(r"^"+re.escape(label)+r"[\s,:.-]+(?=(?:updated|modified|revised)\b)",
                         "Last ",text,flags=re.I)
-        marker=STAMP.search(text)
+        marker=(_STAMP_V4 if version>=4 else STAMP).search(text)
         if not marker:
             continue
         prefix=text[:marker.start()].strip(" ;,.():-–—|")
         precise=bool(re.fullmatch(r"(?i)(?:this |the )?(?:web ?page|page|directory|links? (?:page|list)|bookmark list)(?: was)?",prefix))
-        if owner:
+        document_date=False
+        contact=None
+        if version>=5 and not regions and all(_contact(a) for a in here):
+            # An explicit page dateline in a layout table is separate from
+            # a row-specific date. A heading referring to *all* links may
+            # introduce a catalog only before its first listing.
+            page_marker=re.fullmatch(r"(?i)(?:this |the )?(?:web ?page|page)(?: was)?",prefix)
+            header=(not by_anchor and not prefix and block and block.tag in _HEADINGS and
+                    re.match(r"(?i)(?:last updated and )?all links (?:verified|checked|updated)\b",text))
+            if not record and not prefix and len(here)==1 and any(
+                    t.tag=="address" and t.start>last_target>=0 for t in stack):
+                contact=here[0].at
+            document_date=(not record or record.tag=="tr" and page_marker) and (page_marker or contact or header)
+        if document_date:
+            key=None
+            owner=None
+        elif owner:
             if prefix and not re.fullmatch(r"(?i)(?:this [\w -]{1,36} only|(?:this )?(?:entry|site|listing)(?: was)?)",prefix):
                 continue
         elif precise:
-            key=None
+            # "Links list" under a dated chapter refers to this chapter.
+            # Only a direct page declaration may reach sibling sections.
+            if version<4 or version==4 and re.fullmatch(r"(?i)(?:this |the )?(?:web ?page|page)(?: was)?",prefix):
+                key=None
         elif prefix and prefix.casefold() not in (title.casefold(),(heading or "").casefold()):
             continue
-        elif current and not (DIRECTORY.search(heading) or _LIST_HEADING.search(heading)
+        elif current and not (DIRECTORY.search(heading) or (_LIST_V4 if version>=4 else _LIST_HEADING).search(heading)
                 or section and section[0]<=current.start<section[1] and
                 re.fullmatch(r"[A-Z][.)]\s+.{3,115}",heading)):
             continue
-        found=stamp(text,scoped=True)
+        found=stamp(text,scoped=True,version=version)
         if not found:
             invalid.add(key)
             continue
         year,basis=found
+        if contact:
+            page.publication_contact=contact
         kind="entry" if owner else "section" if key is not None else "page"
         location=(block or scope)
         at=location.tag+" "+location.at if location else "document text "+str(lo)
@@ -500,8 +676,8 @@ def _scope_map(page,title,section):
     return by_anchor
 
 
-def _scoped_entries(url,page,title,section):
-    mapped=_scope_map(page,title,section)
+def _scoped_entries(url,page,title,section,version):
+    mapped=_scope_map(page,title,section,version)
     site=urlsplit(url).hostname.removeprefix("www.")
     seen=set()
     choices=[]
@@ -516,7 +692,7 @@ def _scoped_entries(url,page,title,section):
             continue
         year,locator=mapped[link.start]
         label=page.text(link)
-        host=_website(link,label,site,year)
+        host=_website(link,label,site,year,version=version)
         if not host or (year,host) in seen:
             continue
         i=link.start-1
@@ -537,11 +713,11 @@ def _scoped_entries(url,page,title,section):
         if value:
             seen.add((year,host))
             choices.append((parent.tag,value))
-    return _scoped_rule(url,page,title,choices,"Scoped publisher date in each witness")
+    return _scoped_rule(url,page,title,choices,"Scoped publisher date in each witness",version)
 
 
-def derive(url,raw,*,legacy=False,structure_version=3):
-    scoped=not legacy and structure_version==3
+def derive(url,raw,*,legacy=False,structure_version=VERSION):
+    scoped=not legacy and structure_version in (3,4,5)
     if not raw or len(raw)>(900000 if legacy else 4*2**20) or b"\x00" in raw:
         return None,[]
     text,page = content(raw)
@@ -552,7 +728,7 @@ def derive(url,raw,*,legacy=False,structure_version=3):
     section=None
     def directory_name(h):
         return (DIRECTORY.search(h) and 4<=len(h)<=180 or
-                scoped and _LIST_HEADING.search(h) and 2<=len(h)<=180)
+                scoped and (_LIST_V4 if structure_version>=4 else _LIST_HEADING).search(h) and 2<=len(h)<=180)
     if not title or not any(directory_name(h) for h in headings):
         # A document title may be an opaque export ID. A precise, visible
         # section title only dates the list within its own heading range.
@@ -583,19 +759,28 @@ def derive(url,raw,*,legacy=False,structure_version=3):
     if bases and (len(bases)!=1 or not str(bases[0]).startswith(("http://","https://"))
                   or urlsplit(bases[0]).path!=urlsplit(url).path):
         return None,[]
+    if scoped and structure_version>=5 and page.generated_bookmarks() and not BLOCK.search(title):
+        # Some editors insert HEAD metadata before the native declaration.
+        # Neither a later folder date nor a DOCTYPE in the body is evidence.
+        page.generated=True
+        return bookmark_list(url,page,title,scoped=True,version=structure_version)
     if (not legacy and not BLOCK.search(title)
             and re.match(r"(?i)^\s*<!DOCTYPE\s+NETSCAPE-Bookmark-file-1\s*>",text)):
-        return bookmark_list(url,page,title,scoped=scoped)
+        if scoped and structure_version>=5 and len(page.declarations)!=1:
+            return None,[]
+        page.generated=bool(re.match(r"(?is)^\s*<!DOCTYPE\s+NETSCAPE-Bookmark-file-1\s*>\s*"
+                                     r"<!--\s*This is an automatically generated file\b",text))
+        return bookmark_list(url,page,title,scoped=scoped,version=structure_version)
     visible = _norm(" ".join(page.parts))
-    if (any(BLOCK.search(h) for h in headings) or re.search(
+    if (any(BLOCK.search(h) for h in headings) or (not scoped or structure_version<4) and re.search(
             r"(?i)\b(?:domain (?:is )?for sale|expired domain|page not found|error 404)\b",visible)
             or not scoped and re.search(r"(?i)\bsponsored links\b",visible)):
         return None,[]
     # Other templates need a publisher-level edition or daily heading.
     if re.match(r"(?i)^new links in ",title):
-        return dated_section(url,page,title,scoped=scoped)
+        return dated_section(url,page,title,scoped=scoped,version=structure_version)
     if scoped:
-        return _scoped_entries(url,page,title,section)
+        return _scoped_entries(url,page,title,section,structure_version)
     # The directory title may be repeated beside its date in an early
     # masthead. Do not borrow an update from the title of a listed site.
     if not legacy and DIRECTORY.search(title):
@@ -745,3 +930,12 @@ def matches(url,body,rule):
                           structure_version=rule.get("structure_version",1))
     require(current and current==rule,"source, date or list structure changed")
     return rows
+
+
+def qualified_entries(url,raw):
+    """Current source-level review for preflight and audit. Still needs native and B/A checks."""
+    rule,rows=derive(url,raw)
+    if not rule or not rule["publication"]["basis"]:
+        return []
+    return [r for r in rows if not identity_conflict(r)
+            and not predates_delegation(r["selector"]["hostname"],r["year"])]

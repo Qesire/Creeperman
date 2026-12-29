@@ -31,7 +31,7 @@ def _source_excluded(row):
     return False
 
 
-def _classify(row, authority, tlds, *, policy_sha256=None):
+def _classify(row, authority, tlds, *, policy_sha256=None, replay=None):
     if _source_excluded(row):
         return "excluded", "common_crawl_corpus_excluded"
     hostname, year = row.get("hostname"), row.get("year")
@@ -61,7 +61,16 @@ def _classify(row, authority, tlds, *, policy_sha256=None):
     if year is None or not all(row.get(k) for k in ("reviewer", "rule_version", "reason", "evidence_id")):
         return "candidate", "incomplete_review_decision"
     if row.get("evidence_type") == "archive_replay":
-        located = bool(row.get("manifest_hash") and row.get("ordinal") is not None)
+        from .competition_replay import valid_locator
+        if not valid_locator(row):
+            return "candidate", "invalid_archive_replay_locator"
+        if replay is None:
+            return "candidate", "archive_replay_assets_required"
+        if policy_sha256 is not None and tlds.rule_version and row["rule_version"] != tlds.rule_version:
+            return "candidate", "review_rule_version_mismatch"
+        if reason := replay.reason(row):
+            return ("excluded" if reason == "common_crawl_corpus_excluded" else "candidate"), reason
+        located = True
     else:
         located = (row.get("evidence_type") in {"historical_directory", "historical_graph",
                     "original_archive_record", "reviewed_original_material"}
@@ -72,7 +81,32 @@ def _classify(row, authority, tlds, *, policy_sha256=None):
     return ("main" if year in YEARS else "extended"), None
 
 
-def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted=None, review_config=None):
+def _quarantine(path, fingerprints):
+    """A frozen reconciliation covers exactly one immutable ledger, never a blend."""
+    if path is None:
+        return None, {}
+    from .d140.common import decode
+    digest = sha(path)
+    report = decode(path.read_bytes())
+    if len(fingerprints) != 1 or report.get("ledger_sha256") != next(iter(fingerprints.values())):
+        raise ValueError("quarantine ledger mismatch")
+    held = {}
+    if not isinstance(report.get("quarantine"), list):
+        raise ValueError("invalid quarantine list")
+    for item in report["quarantine"]:
+        if not isinstance(item, dict):
+            raise ValueError("invalid quarantine row")
+        hostname, year, reasons = item.get("host"), item.get("year"), item.get("reasons")
+        if (not isinstance(hostname, str) or host(hostname, candidate=False) != hostname
+                or type(year) is not int or not 1 <= year <= 9999 or not isinstance(reasons, list)
+                or not reasons or not all(isinstance(s, str) and s.strip() for s in reasons)):
+            raise ValueError("invalid quarantine identity or reasons")
+        held.setdefault((hostname, year), set()).update(reasons)
+    return digest, held
+
+
+def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted=None, review_config=None,
+           db_path=None, store=None, quarantine_path=None):
     """Export reviewed records outside frozen B and retain every routing decision.
 
     Extension years have no comparison baseline in this interface. Their distinct
@@ -82,8 +116,11 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
     When supplied, every decision must carry the matching full review-policy
     fingerprint. Missing or different bindings remain in the candidate lane;
     default exports still support legacy decisions without that fingerprint.
+    Archive replay decisions always require the catalog and original objects.
+    A quarantine report applies only to its exact input ledger.
     """
     from .d140.directory_pattern import predates_delegation
+    from .competition_replay import ReplayAudit
     if out.exists():
         raise FileExistsError(out)
     authority, baseline_rows = audit_binding(audit, model)
@@ -104,6 +141,8 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
     accepted_sha = sha(accepted) if accepted is not None else None
     if not fingerprints:
         raise ValueError("at least one input is required")
+    quarantine_path = Path(quarantine_path) if quarantine_path is not None else None
+    quarantine_sha, held = _quarantine(quarantine_path, fingerprints)
     out.parent.mkdir(parents=True, exist_ok=True)
     counts, overlaps, accepted_overlaps = Counter(), Counter(), Counter()
     cache = baseline_index if baseline_index is not None else out.parent / ".creeperman-cache" / "baseline"
@@ -118,7 +157,9 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
         stage = Path(tmp) / "export"
         for directory in ("main", "extended_years", "candidate", "evidence"):
             (stage / directory).mkdir(parents=True)
-        with closing(sqlite3.connect(Path(tmp) / "keys.sqlite")) as db, BaselineIndex(baseline, baseline_rows, cache) as index:
+        with closing(sqlite3.connect(Path(tmp) / "keys.sqlite")) as db, BaselineIndex(
+                baseline, baseline_rows, cache) as index, closing(
+                ReplayAudit(Path(tmp) / "replayed.sqlite", db_path, store)) as replay:
             db.execute("CREATE TABLE keys (year INTEGER, host TEXT, PRIMARY KEY(year,host)) WITHOUT ROWID")
             db.execute("CREATE INDEX keys_host ON keys(host)")
             db.execute("CREATE TABLE accepted (year INTEGER, host TEXT, PRIMARY KEY(host,year)) WITHOUT ROWID")
@@ -147,7 +188,10 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
                         if not isinstance(row, dict):
                             raise ValueError(f"input {seq} line {line} is not an object")
                         lane, reason = _classify(row, authority["id"], tlds,
-                            policy_sha256=tlds.policy_sha256 if review_config is not None else None)
+                            policy_sha256=tlds.policy_sha256 if review_config is not None else None, replay=replay)
+                        holds = held.get((row.get("hostname"), row.get("year"))) if held and lane!="excluded" else None
+                        if holds and lane in {"main", "extended"}:
+                            lane, reason = "candidate", "frozen_reconciliation_quarantine"
                         # Keep frozen policy replay comparable. A chronological
                         # conflict affects the derived submission, never its input.
                         if lane in {"main","extended"} and predates_delegation(row["hostname"],row["year"]):
@@ -163,7 +207,8 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
                         if lane in {"main", "extended"}:
                             db.execute("INSERT OR IGNORE INTO keys VALUES (?,?)", (row["year"], row["hostname"]))
                         raw = canonical({"input": seq, "input_sha256": fingerprint, "input_line": line,
-                                         "lane": lane, "reason": reason, "record": row})
+                                         "lane": lane, "reason": reason, "record": row,
+                                         **({"quarantine_reasons": sorted(holds)} if holds else {})})
                         evidence.write(raw)
                         if lane == "extended":
                             extended.write(raw)
@@ -202,6 +247,8 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
         if (any(sha(path) != digest for path, digest in fingerprints.items())
                 or accepted is not None and sha(accepted) != accepted_sha):
             raise ValueError("input ledger changed during export")
+        if quarantine_path is not None and sha(quarantine_path) != quarantine_sha:
+            raise ValueError("quarantine report changed during export")
         if audit_binding(audit, model)[0] != authority:
             raise ValueError("competition authority changed during export")
         if not tlds.unchanged() or config_path is not None and sha(config_path) != config_sha256:
@@ -212,6 +259,7 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
                   "review_policy_sha256": tlds.policy_sha256, "review_config_sha256": config_sha256,
                   "hostname_policy_diagnostics": tlds.diagnostics,
                   "route_counts": dict(counts), "by_year": by_year,
+                  "quarantine_sha256": quarantine_sha, "quarantine_keys": len(held),
                   "accepted_sha256": accepted_sha,
                   "candidate_hostnames": {key: candidate_counts[key] for key in (
                       "listed", "known_in_core_baseline", "known_in_reviewed_input_or_accepted")},

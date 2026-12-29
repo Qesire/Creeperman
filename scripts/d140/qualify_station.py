@@ -10,9 +10,14 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 ROOT=Path(__file__).resolve().parents[2]
-MODULES=("directory_station","directory_fresh","directory_forager","directory_found","directory_engine",
+AUXILIARY={"growth_checkpoint":"scripts/d140/growth_checkpoint.py",
+           "frozen_reconciliation":"scripts/d140/frozen_reconciliation.py",
+           "competition_export":"src/creeperman/competition_export.py",
+           "competition_replay":"src/creeperman/competition_replay.py"}
+MODULES=("directory_checkpoint","directory_station","directory_fresh","directory_forager","directory_found","directory_engine",
+         "directory_validation","directory_peers","directory_outcomes","directory_exploration","directory_search","publisher_directories","adminet_directory",
          "directory_pattern","historical_review","directory_feedback","directory_attribution","directory_edition_flow")
-TESTS=("factory","date_scope","search_delivery","directory_attribution","edition_flow","directory_rulebook","directory_growth",
+TESTS=("directory_checkpoint","directory_validation","directory_peers","outcomes","adminet_directory","factory","date_scope","search_delivery","directory_attribution","edition_flow","directory_rulebook","directory_growth",
        "directory_feed","directory_registry","directory_stock","directory_watch","edition_awards","edition_hour")
 
 
@@ -21,7 +26,7 @@ def normalized(path):
 
 
 def proof(files):
-    return ({m:normalized(ROOT/"src/creeperman/d140"/(m+".py")) for m in MODULES},
+    return ({m:normalized(ROOT/"src/creeperman/d140"/(m+".py")) for m in MODULES} | {k:normalized(ROOT/v) for k,v in AUXILIARY.items()},
             {f:normalized(ROOT/f) for f in files})
 
 
@@ -32,6 +37,7 @@ def main():
     if args.receipt.exists():
         raise FileExistsError("Use a new qualification receipt")
     files=["tests/test_d140_"+name+".py" for name in TESTS]
+    files.append("tests/test_competition_export.py")
     before=proof(files)
     env=dict(os.environ,PYTHONDONTWRITEBYTECODE="1",
              PYTHONPATH=os.pathsep.join(filter(None,(str(ROOT/"src"),os.environ.get("PYTHONPATH")))))
@@ -39,7 +45,7 @@ def main():
     with TemporaryDirectory() as tmp:
         report=Path(tmp)/"cases.xml"
         subprocess.run([sys.executable,"-B","-m","pytest","-q","--disable-warnings",
-                        "--junitxml",str(report),"-p","no:cacheprovider",*files],cwd=ROOT,env=env,check=True)
+                        "--junitxml",str(report),"--basetemp",str(Path(tmp)/"suite"),"-p","no:cacheprovider",*files],cwd=ROOT,env=env,check=True)
         tests=ElementTree.parse(report).findall(".//testcase")
         if (any(t.find(tag) is not None for t in tests for tag in ("skipped","error","failure"))
             or not all(any(t.get("classname","").endswith(Path(f).stem) for t in tests) for f in files)

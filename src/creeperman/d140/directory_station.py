@@ -18,6 +18,8 @@ def idle_cleanup(now):
                 WHERE state IN ('no_rule','filtered','previous','covered') AND updated<?
                 AND NOT EXISTS(SELECT 1 FROM rules WHERE rules.url=prospects.url)
                 ORDER BY updated LIMIT 256""",(now-2*86400,)))
+        pins = probe.peer_pins(db)
+        discard = [r for r in discard if r[0] not in pins]
     deadline=time.monotonic()+8
     for url, in discard:
         if time.monotonic()>=deadline:
@@ -37,16 +39,44 @@ def process(owner,operation):
         engine.main()
     elif operation=="probe":
         with collector_lock(probe.H/"probe"):
-            print("probe",probe.pass_once(owner),flush=True)
+            print("probe",probe.pass_once(owner,scan=False),flush=True)
+    elif operation=="peers":
+        with collector_lock(probe.H/"probe"):
+            result=probe.scan_paid()
+            print("peers",result,flush=True)
+            return bool(result.get("pending"))
     elif operation=="review":
         with collector_lock(probe.H/"factory"):
-            found.feed(owner)
+            return found.feed(owner)
     elif operation=="measure":
         fresh.main()
+    elif operation=="checkpoint":
+        from . import directory_checkpoint
+        directory_checkpoint.run(probe.H)
+    elif operation=="validation":
+        from . import directory_validation
+        decision=directory_validation.station_tick(probe.H,limit=3,wall_seconds=4.0)
+        save(probe.H/"validation.json",decision,replace=True)
     elif operation=="expire":
         idle_cleanup(time.time())
     else:
         raise ValueError("unknown action")
+
+
+def next_search_delay(home, now, limit):
+    """Wake on the first available authorized clock. Intake rechecks every limit."""
+    path=home/"engines.json"
+    if not path.is_file():
+        return limit
+    limits=decode(path.read_bytes())
+    month=time.strftime("%Y-%m", time.gmtime(now))
+    due=[]
+    for name in engine.ENGINES:
+        row=limits.get(name,{})
+        if name=="mwmbl" and row.get("month")==month and row.get("count",0)>=900:
+            continue
+        due.append(row.get("next",0)-now)
+    return min(limit,max(3,min(due,default=limit)))
 
 
 def main():
@@ -55,7 +85,7 @@ def main():
     require(expected and all(k.isidentifier() and sha(Path(__file__).parent/(k+".py"))==digest
                              for k,digest in expected.items()),"unqualified edition factory")
     owner = found.NewFlow()
-    intervals={"review":30,"measure":90,"search":27,"probe":23,"expire":600}
+    intervals={"review":30,"measure":90,"search":27,"probe":23,"peers":60,"validation":60,"expire":600}
     due=dict.fromkeys(intervals,0)
     import threading
     stats={}
@@ -64,8 +94,8 @@ def main():
     def step(operation):
         before=time.monotonic()
         try:
-            process(owner,operation)
-            result=dict(at=time.time(),elapsed=round(time.monotonic()-before,2),ok=True)
+            backlog = bool(process(owner,operation))
+            result=dict(at=time.time(),elapsed=round(time.monotonic()-before,2),ok=True,backlog=backlog)
         except Exception as error:
             traceback.print_exc()
             result=dict(at=time.time(),error=type(error).__name__,ok=False)
@@ -74,20 +104,32 @@ def main():
         with guard:
             stats[operation]=result
             save(home/"station.json",stats,replace=True)
+        return result.get("backlog",False)
     def search_loop():
         # Never borrow the Frontier owner for search. Only this thread consumes
         # the planner and the search file lock serializes receipt attribution.
         while not stop.is_set():
+            delay=intervals["search"]
             try:
                 if not (home/"DRAIN").exists() and not probe.paused() and shutil.disk_usage(home).free>4<<30:
                     step("search")
+                    delay=next_search_delay(home,time.time(),delay)
             except Exception:
                 traceback.print_exc()
-            stop.wait(intervals["search"])
+            stop.wait(delay)
+    def verify_loop():
+        while not stop.wait(60):
+            try:
+                if not (home/"DRAIN").exists() and not probe.paused() and shutil.disk_usage(home).free>4<<30:
+                    step("checkpoint")
+            except Exception:
+                traceback.print_exc()
     due.pop("search")
     with collector_lock(home/"station"):
         thread=threading.Thread(target=search_loop,name="directory-search",daemon=True)
+        verification=threading.Thread(target=verify_loop,name="directory-verifier",daemon=True)
         thread.start()
+        verification.start()
         try:
             while True:
                 if (home/"DRAIN").exists():
@@ -102,8 +144,10 @@ def main():
                 if due[operation]>before:
                     time.sleep(min(10,due[operation]-before))
                     continue
-                step(operation)
-                due[operation]=time.monotonic()+intervals[operation]
+                busy=step(operation)
+                delay=8 if operation in ("review","peers") and busy else intervals[operation]
+                due[operation]=time.monotonic()+delay
         finally:
             stop.set()
             thread.join(timeout=25)
+            verification.join(timeout=40)
