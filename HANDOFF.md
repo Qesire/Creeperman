@@ -4,6 +4,8 @@
 
 封版取数为北京时间 2026-12-29 20:18:06，账本修订 3131。以下数字和角色状态均以该时点或注明的更早时点为准。封版后常驻服务按原窗口运行，接手时请重新读取状态。
 
+> **推送后发现一项 Windows 兼容性问题。** 见下方 [AdmiNet 标题解析复验](#adminet-标题解析复验)。请与 D01、G02 一起跟进，原始 63 项清单保持封版时的内容。
+
 | 接手需要 | 入口 |
 |---|---|
 | 逐项状态、证据、缺口及验收条件 | [完整清单](docs/handoff/D141-temp-20261229.1/D141-issues.md) · [CSV 含原审计定位](docs/handoff/D141-temp-20261229.1/D141-issues.csv) |
@@ -55,6 +57,18 @@ PY
 ```
 
 封版时常驻资格测试 13 组 261 项，回归 42 组 658 项，二者有重叠。将新回执的 `pin`、`program` 和 `suites` 与清单内 `qualification` 对照。离线测试只核验代码行为。生产验收还须依据实际发布回执。
+
+## AdmiNet 标题解析复验
+
+推送后在隔离检出中用 Windows Python 3.11.18 重跑，261 项资格测试与 658 项回归均通过，资格摘要与封版一致。[GitHub Actions 运行记录](https://github.com/Qesire/Creeperman/actions/runs/52521608439) 对应提交 [9202e1d](https://github.com/Qesire/Creeperman/commit/9202e1db15313a1df8e3637d23c7e64d2c2cdb6d)。Linux 和 Temporal 通过。[Windows 全量检查](https://github.com/Qesire/Creeperman/actions/runs/52521608439/job/162492173689) 使用 Python 3.11.9，8,304 项通过、49 项跳过、1 项失败。
+
+```bash
+python -B -m pytest -q tests/test_d140_adminet_directory.py::test_redundant_title_opener_preserves_exact_issue_date
+```
+
+失败点在 [测试第 53 行](tests/test_d140_adminet_directory.py#L53)。含重复起始标题的样本要求提取 1 条版次为 `2000-04-30` 的记录，Windows CI 返回 0 条。[标题读取](src/creeperman/d140/publisher_directories.py) 要求恰好一个标题元素，随后 [AdmiNet 版头校验](src/creeperman/d140/adminet_directory.py#L43) 才去除文本开头的冗余标记。
+
+本地 3.11.18 按默认方式读到 1 个标题元素和 1 条记录。仅在隔离进程中将 `title` 从解析器的 `RCDATA_CONTENT_ELEMENTS` 移除后，同一输入得到 2 个标题元素、空标题和 0 条记录。这个对照可复现漏提，尚未直接记录失败运行器的解析事件。请在两个解释器上分别核对标题数量、文本和原始字节摘要，并保留年份冲突及夹杂正文时拒绝授年的负例。此次交接只记录问题，未修改解析器或降低测试要求。
 
 ## 状态与操作边界
 
