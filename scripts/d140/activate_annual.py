@@ -32,13 +32,26 @@ def unit(action, role):
                                    timeout=72,text=True).strip()
 
 
+def periodical_reader(installed, source):
+    # Use only the tested reader function, never replace other role-specific
+    # parser logic or change a producer or its advertised version.
+    verify(sha(installed)=="c5cc79fe5720bdba2ab6e0dcc387c180315f691b6437b1b0e75de09f6c364fdb",
+           "unknown settlement package")
+    def split(text):
+        prefix, fn = text.split("def edition_v3(task):")
+        fn, rest = fn.split("def compatible(task):")
+        return prefix, fn, rest
+    before, _, after = split(installed.decode())
+    return before+"def edition_v3(task):"+split(source)[1]+"def compatible(task):"+after
+
+
 def activate(launcher, expected, files, *, audit=None):
     if set(files)=={"annual_fair","annual_service"}:
         role="annual"
     elif set(files) in ({"annual_queue","corroboration"},{"annual_fair"}):
         role="annualplan"
-    elif set(files)=={"source_review","source_directory_rules","d140/printed_sites",
-                      "d140/directory_pattern","d140/publisher_directories","d140/edition_awards"}:
+    elif set(files) in ({"d140/native"}, {"source_review","source_directory_rules","d140/printed_sites",
+                      "d140/directory_pattern","d140/publisher_directories","d140/edition_awards"}):
         role="writer"
         verify(audit and audit["checked"] > 0 and audit["entries"] > 0
                and audit["hashes"]=={k:sha(v.encode()) for k,v in files.items()}, "missing packet replay")
@@ -102,9 +115,11 @@ def activate(launcher, expected, files, *, audit=None):
         body=body.replace(b"!="+count+b":raise", b"!="+str(total).encode()+b":raise")
     candidate=folder/"check.py"
     replace(candidate,body)
-    subprocess.run([sys.executable,"-IB",str(candidate),"--help"],check=True,capture_output=True,timeout=20)
+    subprocess.run([sys.executable,"-IB",str(candidate),"--help"],check=True,capture_output=True,timeout=75)
     candidate.unlink()
-    verify(control("is-active")=="active", "service not active")
+    state=subprocess.check_output(["systemctl","show","-p","ActiveState","--value",
+                                  f"creeperman-d140-{role}.service"],text=True).strip()
+    verify(state=="active" or set(files)=={"d140/native"} and state=="activating", "service not active")
     receipt=folder/"activation.json"
     record=dict(original=expected,wheel=sha(content),previous=base.decode(),modules=hashes,verified=time.time(),launcher=sha(body))
     if role=="writer":

@@ -370,7 +370,7 @@ def test_weak_signals_only_prioritize_probes(title,snippet,reason):
     assert probe.rank(card)==0
     assert probe.assess(card,{"effective_query":"web picks 1997"})[1]==reason
     card["original"]["Title"]+=" 2024"
-    assert probe.assess(card,{"effective_query":"web picks 1997"})[0]==0
+    assert probe.assess(card,{"effective_query":"web picks 1997"})[0] == (1 if snippet else 0)
 
 
 def test_zero_debt_slows_without_retiring_plans_and_resets_on_admission(station):
@@ -474,3 +474,102 @@ def test_recent_terminal_misses_retire_stale_exploitation_before_rollup_maturity
     metrics.update({str(n):dict(prospects={"no_rule":1},new_domains=7) for n in range(1,17)})
     selected=policy.choose(station,"wiby",[sample]*17,set(),metrics)
     assert selected[1].removeprefix(policy.PREFIX) in policy.EDITORIAL
+
+
+@pytest.mark.parametrize("url,fields",[
+    ("https://college.edu/archive",dict(Title="Spring 1999")),
+    ("https://college.edu/archive",dict(Snippet="Autumn 1996")),
+    ("https://college.edu/2001/issue",dict(title="March")),
+    ("https://fair1997.edu/index.htm",dict(title="Arts")),
+    ("https://college.edu/archive",dict(title="2024 edition",description="Original 1998")),
+    ("https://college.edu/archive",dict(content="記録　2000年")),
+])
+def test_search_card_year_does_not_need_keywords_or_date_in_query(url,fields):
+    from creeperman.d140 import directory_forager as probe
+    card=dict(url=url,original=dict(URL=url,**fields))
+    assert probe.assess(card,dict(effective_query="spring")) == (1,"card_year")
+    assert probe.assess(card,dict(effective_query="1998 collection")) == (1,"card_year")
+    assert probe.rank(card) == 0  # Parent links and historical peer replay are not search cards.
+
+
+def test_year_fallback_preserves_exact_documents_and_scope():
+    from creeperman.d140 import directory_forager as probe
+    row = dict(effective_query="1999 report")
+    u = "https://college.edu/archive"
+    for url in (u+"/checkout",u+"/mailman",u+"/download",u+".pdf",u+".png",u+"?token=123"):
+        assert not probe.priority(dict(url=url,original=dict(URL=url,Title="1999")),row)
+    assert not probe.priority(dict(url=u,original=dict(URL=u+"/other",Title="1999")),row)
+    for title in ("Annual report","1995","2002","ID 419997"):
+        assert not probe.priority(dict(url=u,original=dict(URL=u,Title=title)),row)
+
+
+def test_year_card_reindex_upgrade_and_domain_order(station,monkeypatch):
+    from contextlib import closing
+    from creeperman.d140 import directory_forager as probe
+    monkeypatch.setattr(probe,"H",station)
+    monkeypatch.setattr(engine,"INDEX",station)
+    monkeypatch.setattr(probe,"domain",lambda h:"" if h=="unresolved.edu" else h)
+    monkeypatch.setattr(probe,"prior_domains",lambda:{"prior.edu"})
+    url="https://college.edu/archive"
+    cards=[dict(URL=url,Title="Spring 1999"),dict(URL="https://prior.edu/archive",Title="1999"),
+           dict(URL="https://unresolved.edu/archive",Title="1999")]
+    def serve_cards(*_):
+        return cards, "c"*64
+    engine.intake(station,station,demand(0),serve_cards,clock=lambda:1)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory=sqlite3.Row
+        db.executescript(probe.DDL)
+        assert probe.collect(db)==1
+        only,=probe.choose_probes(db,10)
+        assert only["score"]==1 and only["url"]==url
+        probe.check(only,before_probe=True)
+        db.execute("UPDATE prospects SET state='retry',due=100,tries=2")
+        cards[:]=[dict(URL=url,Title="Botany links 1999"),
+                  dict(URL="https://later.org/1998/info",Title="Guidebook"),
+                  dict(URL="https://college.edu/other",Title="1999")]
+        engine.intake(station,station,demand(1),serve_cards,clock=lambda:50)
+        probe.collect(db)
+        row=db.execute("SELECT * FROM prospects WHERE url=?",(url,)).fetchone()
+        assert (row["search"],row["card"],row["due"],row["tries"])==(1,0,100,2)
+        assert row["score"]>1 and row["state"]=="retry"
+        probe.check(row,before_probe=True)
+        db.execute("UPDATE prospects SET score=0")
+        probe.collect(db,reindex=True)
+        assert db.execute("SELECT search FROM prospects WHERE url=?",(url,)).fetchone()[0]==1
+        assert len(probe.choose_probes(db,110))==2
+        db.execute("UPDATE prospects SET state='blocked',detail='robots_denied' WHERE url=?",(url,))
+        assert probe.collect(db,reindex=True)==0
+        assert db.execute("SELECT state FROM prospects WHERE url=?",(url,)).fetchone()[0]=="blocked"
+
+
+def test_year_floor_cannot_take_both_recent_publisher_slots():
+    from contextlib import closing
+    from creeperman.d140 import directory_forager as probe
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory=sqlite3.Row
+        db.executescript(probe.DDL)
+        db.executemany("INSERT INTO prospects VALUES(?,?,0,0,?,?,'new',0,0,'',0)", [
+            ("u1","newest",1,9),("u2","recent",1,8),("u3","proven",10,2),("u4","proven",1,10)])
+        assert [r["url"] for r in probe.choose_probes(db,10)] == ["u1","u3","u2"]
+
+
+def test_dry_width_requires_real_empty_first_pages_on_same_engine(station):
+    from creeperman.d140 import directory_exploration as policy
+    live,metrics=[],{}
+    for i in range(8):
+        for width,count,engine,page in ((5,0,"wiby",1),(2,5,"wiby",1),(3,8,"wiby",2),(4,8,"mwmbl",1)):
+            metrics[str(len(live))]=dict(new_domains=count)
+            live.append(dict(engine=engine,effective_query=" ".join(["test"]*width),mode="planner",
+                             page=page,count=count))
+    assert policy.preferred_width("wiby",live,metrics)==2
+    assert policy.preferred_width("mwmbl",live,metrics) is None
+    assert policy.preferred_width("wiby",live[:26],metrics) is None
+    live[0]["count"]=1
+    assert policy.preferred_width("wiby",live,metrics) is None
+    live[0]["count"]=0
+    metrics["0"]["unattended_net_eed"]="0.0001"
+    assert policy.preferred_width("wiby",live,metrics)==5
+    metrics["0"].clear()
+    live.append(dict(engine="wiby",mode="explore",pattern=policy.PREFIX+"en/bookmarks"))
+    query,*_=policy.choose(station,"wiby",live,set(),metrics)
+    assert len(query.split())==2

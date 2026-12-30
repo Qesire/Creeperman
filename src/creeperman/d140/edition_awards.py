@@ -83,9 +83,18 @@ def decisions(item, plan, context, freeze):
             and parser["result"] == plan["parser"], "foreign directory parser or review")
     spec = {**plan["spec"], "entry_selectors": [e["selector"] for e in entries.values()]}
     selected = []
-    compiled = source_directory_rules.build_rule(item, spec, selected_rows=selected,
-                                                  row_cache=item.get("_directory_rows"))
+    cache = item.get("_directory_rows")
+    if spec.get("entry_relation") == "printed_website_address" and cache is None:
+        cache = {}
+    compiled = source_directory_rules.build_rule(item, spec, selected_rows=selected, row_cache=cache)
     counts = compiled["counts"]
+    if spec.get("entry_relation") == "printed_website_address":
+        from .printed_sites import embedded_offsets
+        # All rows, even when B/A or the proposed selectors omit the outer URI.
+        records = (cache[i][1].get("record", {}) for i in range(1, counts["parser_records"] + 1))
+        blocked = embedded_offsets(task, records)
+        require(not any(row["record"]["ocr"]["byte_offset"] in blocked for _, _, row in selected),
+                "printed address embedded in another URI")
     require(counts["unmatched_selectors"] == 0 and counts["selected_records"] == len(entries)
             and counts["rule_selectors"] == len(entries), "directory selector missing, ambiguous or ineligible")
     rule = source_review._prepared_rule(task, compiled["rule"])

@@ -30,6 +30,16 @@ def install(auto, expected, launcher, writer_sha, home):
     check(home.is_dir() and (home/"flow.sqlite").is_file() and not home.is_symlink())
     check(subprocess.check_output(["systemctl","is-active","creeperman-d140-writer.service"],text=True).strip()=="active")
     old=auto.read_bytes()
+    note=home/"printed-activation.json"
+    previous=None
+    if note.exists():
+        # Rotate the existing child rather than appending a second timer hook.
+        check(note.is_file() and not note.is_symlink())
+        previous=note.read_bytes()
+        pin=json.loads(previous)
+        check(pin["launcher"]==expected and pin["writer"]!=writer_sha)
+        old=pin["previous"].encode()
+        check(hashlib.sha256(old).hexdigest()==pin["expected"] and auto.read_bytes().startswith(old))
     check(b"directory_edition_flow import main" in old and b"printed_sites" not in old)
     wheel=launcher.parent
     activation,=[x for x in wheel.glob("writer-*/activation.json") if json.loads(
@@ -49,7 +59,7 @@ if check_wheel({str(artifact.resolve())!r},{record["wheel"]!r}) != {modules}:
 from creeperman.d140.printed_sites import run
 '''
     reader=init+f'print(run(Path({str(home)!r})),flush=True)\n'
-    subprocess.run([sys.executable,"-IB", "-c",init],check=True,timeout=25)
+    subprocess.run([sys.executable,"-IB", "-c",init],check=True,timeout=75)
     addition=f'''
 if __name__=="__main__" and "--commit" in sys.argv and not any(Path(p).exists() for p in
         ("PAUSE-edition-flow","STOP-directory","PAUSE-directory")):
@@ -58,17 +68,27 @@ if __name__=="__main__" and "--commit" in sys.argv and not any(Path(p).exists() 
 '''
     body=old+addition.encode()
     compile(body,str(auto),"exec")
-    note=home/"printed-activation.json"
-    check(not note.exists())
-    with note.open("x",encoding="utf8") as file:
-        json.dump(dict(previous=old.decode(),expected=expected,writer=writer_sha,wheel=record["wheel"],
-                       launcher=hashlib.sha256(body).hexdigest()), file, sort_keys=True)
-    with tempfile.NamedTemporaryFile(dir=auto.parent, delete=False) as out:
-        out.write(body)
-        out.flush()
-        os.fsync(out.fileno())
+    info=json.dumps(dict(previous=old.decode(),expected=hashlib.sha256(old).hexdigest(),
+                         writer=writer_sha,wheel=record["wheel"],launcher=hashlib.sha256(body).hexdigest()),
+                    sort_keys=True).encode()
+    def replace(path,content):
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            out.write(content)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(out.name,path)
     check(sha(auto)==expected and sha(launcher)==writer_sha)
-    os.replace(out.name,auto)
+    check(note.read_bytes()==previous if previous is not None else not note.exists())
+    replace(note,info)
+    try:
+        replace(auto,body)
+    except BaseException:
+        if sha(auto)==expected:
+            if previous is not None:
+                replace(note,previous)
+            else:
+                note.unlink()
+        raise
     print("edition timer",sha(auto),record["wheel"])
 
 

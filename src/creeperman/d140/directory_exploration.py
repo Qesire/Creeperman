@@ -173,7 +173,7 @@ def due(engine, rows, metrics, modes, base, *, first):
 
 
 def preferred_width(engine, rows, metrics):
-    """Choose a width only when actual admissions or net receipts support it."""
+    """Keep paid evidence first. Use first-domain counts only against empty widths."""
     trials = defaultdict(list)
     for i, row in enumerate(rows):
         if row.get("engine") != engine or not row.get("effective_query") or row.get("page",1)!=1:
@@ -182,7 +182,21 @@ def preferred_width(engine, rows, metrics):
         if item is not None:
             trials[len(row["effective_query"].split())].append((row,item))
     rates = {w:_rates(x) for w,x in trials.items() if len(x)>=8}
-    return max((w for w in rates if rates[w]>(0,0,0)),key=rates.get,default=None)
+    paid = max((w for w in rates if rates[w]>(0,0,0)),key=rates.get,default=None)
+    if paid is not None:
+        return paid
+    # No qualifying issue on this engine yet. Only prefer a narrower
+    # alternative if a longer width returned eight empty first pages.
+    dry = max((w for w in rates if all(r.get("count")==0 for r,_ in trials[w][-8:])), default=0)
+    fresh = {}
+    for w in rates:
+        if w >= dry:
+            continue
+        recent = trials[w][-8:]
+        domains = sum(m.get("new_domains",0) for _,m in recent)
+        if domains:
+            fresh[w] = domains / sum(1+m.get("total_requests",0) for _,m in recent)
+    return max(fresh, key=fresh.get, default=None)
 
 
 def identity(query):
@@ -219,8 +233,10 @@ def choose(home, engine, rows, prior, metrics):
         merit = _rates(samples[name][-16:])
         if breadth:
             return (-counts[name],name in EDITORIAL,historical)
-        fit = bool(width and any(len(q.split())==width for q in variants(name)))
-        return (merit,name in EDITORIAL,-counts[name],fit,historical)
+        fit = bool(width and any(len(q.split())==width and identity(q) not in seen
+                                 and re.search(r"\b(?:199[6-9]|200[01])\b",q)
+                                 for q in variants(name)))
+        return (merit,fit,name in EDITORIAL,-counts[name],historical)
 
     seen = {identity(q) for q in prior if q}
     for family in sorted(FAMILIES,key=rank,reverse=True):

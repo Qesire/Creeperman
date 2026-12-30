@@ -97,7 +97,15 @@ def edition_v2(task):
 def edition_v3(task):
     from .edition_upgrade import PRIOR
     pin = task.get("parser_version")
-    return pin not in (PRIOR, EDITION_V1, EDITION_V2) and pin == version("periodical")
+    if pin in (PRIOR, EDITION_V1, EDITION_V2):
+        return False
+    current = version("periodical")
+    # The older settlement package reads V3 records from the fleet. Only
+    # select the wire grammar. compatible() still requires an exact pin,
+    # so the cross-version reader must validate every individual record.
+    return pin == current or (
+        current == "313671c7fee7ddcb60a9501406b75c5fa0dbd7eb9b1f04ad2bc4e05b2c8bc1f4"
+        and pin == "9891bcc89781ba7e0153b8bceb749329e753aec5cd9a50dbe1c625affc8066f2")
 
 
 def compatible(task):

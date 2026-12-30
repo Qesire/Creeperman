@@ -32,7 +32,7 @@ BLOCK = re.compile(r"(?i)\b(?:advertis\w*|sponsor\w*|archive copy|page not found
 NAV = re.compile(r"(?i)^(?:home|main|about|email|contact|privacy|next|prev\w*|more|here|click here|"
                  r"back\b.*|return\b.*|top|go|link|site|web ?site|this page|more info|banner|download)$")
 ALLOWED = {"com","edu","net","org","gov","int","mil","arpa"}
-VERSION = 6
+VERSION = 9
 _STAMP_V4 = re.compile(STAMP.pattern+r"|(?:最后更新|最後更新|最終更新(?:日)?|更新日期)\s*[:：]?\s*")
 _MOVED = re.compile(r"(?i)\b(?:(?:has |have |now )?(?:moved|relocated|migrated) (?:to|from|here)|"
                     r"new (?:web )?(?:address|url|domain)|(?:address|url|domain) (?:has )?changed)\b"
@@ -135,6 +135,42 @@ class _Original(_Page):
         decl,pos=self.declarations[0]
         first=next((t.pos for t in self.tags if t.tag in ("body","a","dl","dt")),None)
         return bool(first and decl=="doctype netscape-bookmark-file-1" and max(self.generator,pos)<first)
+
+
+# Candidate positions come from the authenticated bytes, before any template,
+# publication or annual eligibility decision. Never take their Cartesian product.
+_TOKENS=re.compile(rb"(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s<>\"']+|[a-z0-9_.@-]+")
+_YEAR_MARK=re.compile(rb"(?<!\d)(?:19|20)\d\d(?!\d)")
+
+
+def observations(raw):
+    """Positions are zero-based byte offsets. A mention is not a dated record."""
+    from ..core import host
+    names,years={},{}
+    for mark in _YEAR_MARK.finditer(raw):
+        years.setdefault(int(mark[0]),[]).append(mark.start())
+    for m in _TOKENS.finditer(raw):
+        token=m[0]
+        if b"." not in token:
+            continue
+        start=m.start()
+        if b"//" in token:
+            scheme,tail=token.split(b"//",1)
+            authority=re.split(rb"[/#?]",tail,1)[0]
+            bare=authority.rsplit(b"@",1)[-1]
+            name=bare.split(b":",1)[0]
+            start+=len(scheme)+2+len(authority)-len(bare)
+            kind="address" if scheme.lower() in (b"http:",b"https:",b"") else "other"
+        else:
+            name=token.rsplit(b"@",1)[-1]
+            start+=len(token)-len(name)
+            kind="mail" if b"@" in token else "printed" if re.match(rb"(?i)www\d*\.",name) else "name"
+        try:
+            name=host(name.removesuffix(b".").decode("ascii"),candidate=False)
+        except (ValueError,UnicodeError):
+            continue
+        names.setdefault(name,[]).append((start,kind))
+    return names,years
 
 
 def content(raw):
@@ -546,6 +582,12 @@ def _publication(url,page,title,shapes,version):
         # Generic repetitions such as "Links" / "My Links" convey no identity.
         if distinctive(title) & distinctive(page.text(heading)):
             basis="named_directory_masthead"
+    if (version>=9 and not basis and kind=="dated_site_directory" and masthead
+            and distinctive(title) and (DIRECTORY.search(title) or _LIST_V4.search(title))
+            and any(s in {"li","dt","dd","td","tr"} for s in shapes)):
+        # The published name of this dated directory and its actual list
+        # identify the work. Repeating the name in a second field adds nothing.
+        basis="named_dated_directory"
     return dict(host=urlsplit(url).hostname,document=title[:180],kind=kind,
                 at=masthead.at if masthead else None,issuer=issuer,basis=basis,
                 heading=dict(text=page.text(heading)[:180],at=heading.at) if heading else None,
@@ -574,6 +616,54 @@ def _scoped_rule(url,page,title,choices,date_basis,version):
     if len(years)>1 or "dt/a[add_date]" in counts:
         rule["years"]=years
     return rule,items
+
+
+def _edition_year(text):
+    """Only an edition of this directory, never the year of a linked subject."""
+    years=re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)",text)
+    if len(years)!=1 or not (DIRECTORY.search(text) or _LIST_V4.search(text)):
+        return None
+    # Keep the printed precision. A title is allowed to name either a whole
+    # edition or the edition of the current heading only.
+    year=years[0]
+    before,after=text.split(year)
+    if (re.search(r"(?i)\b(?:about|for|to|of|from|since|through|until|reviews?)\s+(?:the\s+)?$",before)
+            or re.search(r"\d\s*[-–—/]\s*$",before) or re.match(r"\s*[-–—/]\s*\d",after)):
+        return None
+    if (re.fullmatch(r"(?i)\s*(?:edition|issue)[\s.)]*",after) and
+            any(m.end()==len(before.rstrip(" (·:—–-,")) for p in (DIRECTORY,_LIST_V4)
+                for m in p.finditer(before)) or
+            not after.strip(" .)") and re.search(r"(?i)\b(?:edition|issue)\s*[:-]?\s*$",before)
+            or re.match(r"^\s*年\s*(?:版|第\s*\d+\s*期)",after)
+            or not before.strip() and re.match(r"(?i)^\s+(?:edition|issue)\b",after)):
+        return int(year)
+
+
+def _footer_date(page,parts):
+    """A publisher's dated closing notice is outside the last listing and its section."""
+    last=max((t.start for t in page.tags if t.tag in _RECORDS|_HEADINGS),default=-1)
+    seen=set()
+    for block in page.tags[last+1:]:
+        if block.tag not in ("p","address"):
+            continue
+        notice=_norm(" ".join(parts[block.text_start:block.text_end]))
+        if (not re.search(r"(?i)©|\(c\)|\bcopyright\b|\b(?:edited|compiled|maintained|published) by\b",notice)
+                or re.search(r"(?i)\b(?:this |the )?(?:entry|item|section|listing|chapter) (?:only|was|last)\b",notice)):
+            continue
+        if any(p.end>block.start and p.tag in _RECORDS|{"article","section","a"}
+               for p in page.tags[:block.start]):
+            continue
+        for tag in page.within(block):
+            if tag.text_end<=tag.text_start or tag.tag=="a":
+                continue
+            value=_norm(" ".join(parts[tag.text_start:tag.text_end]))
+            if not _STAMP_V4.match(value) or page.find("a",tag):
+                continue
+            first=next(i for i in range(tag.text_start,tag.text_end) if parts[i].strip())
+            parsed=stamp(value,scoped=True,version=7)
+            if first not in seen and parsed and consistent_edition(notice,*parsed):
+                seen.add(first)
+                yield block.start,(parsed[0],parsed[1],"page footer at "+tag.at)
 
 
 def _scope_map(page,title,section,version):
@@ -702,6 +792,31 @@ def _scope_map(page,title,section,version):
         location=(block or scope)
         at=location.tag+" "+location.at if location else "document text "+str(lo)
         stamps.setdefault(key,[]).append((year,basis,kind+" at "+at))
+    if version>=8:
+        for head in page.tags:
+            if head.tag not in _HEADINGS|{"title"} or page.find("a",head):
+                continue
+            text=page.text(head)
+            edition=_edition_year(text)
+            if edition is None:
+                continue
+            key=None if head.tag in ("title","h1") else head.start
+            if key is None:
+                # A nested article heading or an entry title cannot date siblings.
+                if section or head.tag=="h1" and len(page.find("h1"))!=1:
+                    continue
+                if any(t.end>head.start and t.tag in _RECORDS|{"section","article","a"}
+                       for t in page.tags[:head.start]):
+                    continue
+            if edition not in YEARS:
+                invalid.add(key)
+                continue
+            stamps.setdefault(key,[]).append((edition,text,"edition at "+head.at))
+    footer=len(page.tags)
+    if version>=7:
+        for start,claim in _footer_date(page,parts):
+            footer=min(start,footer)
+            stamps.setdefault(None,[]).append(claim)
     valid={}
     for key,n in row_links.items():
         if n>1 and key in stamps:
@@ -714,7 +829,7 @@ def _scope_map(page,title,section,version):
             continue
         year=claims[0][0]
         locator=" / ".join(c[1] for c in claims)
-        if not consistent_edition(" ".join(subjects[key]),year,locator):
+        if not consistent_edition(" ".join(subjects.get(key,())),year,locator):
             invalid.add(key)
             continue
         valid[key]=(year,claims[0][2]+" / "+claims[0][1])
@@ -727,7 +842,7 @@ def _scope_map(page,title,section,version):
     for start,(local,chapter) in by_anchor.items():
         chain=(local,chapter,None)
         chosen=next((k for k in chain if k in valid or k in invalid),None)
-        if chosen in invalid or chosen not in valid:
+        if start>=footer or chosen in invalid or chosen not in valid:
             by_anchor[start]=None
             continue
         year,locator=valid[chosen]
@@ -746,7 +861,13 @@ def _scoped_entries(url,page,title,section,version):
     choices=[]
     suspect=False
     # Position-bound structural selection, independent of physical wrapping.
+    rows=[]
     for link in page.tags:
+        if version>=9:
+            while rows and rows[-1].end<=link.start:
+                rows.pop()
+            if link.tag in _RECORDS|{"td"}:
+                rows.append(link)
         if link.tag in _HEADINGS:
             suspect=bool((_MOVED if version>=6 else BLOCK).search(page.text(link)))
         if link.tag!="a" or suspect or not mapped.get(link.start):
@@ -761,11 +882,16 @@ def _scoped_entries(url,page,title,section,version):
         i=link.start-1
         while i>=0 and page.tags[i].tag in ("b","i","font","strong","em","span"):
             i-=1
-        if i<0 or page.tags[i].tag not in ("li","dt","dd","td","p","br","ul","ol","dl"):
-            continue
-        parent=page.tags[i]
-        if _norm("".join(page.parts[parent.text_start:link.text_start])):
-            continue
+        if rows:
+            # Numbering, annotations and a preceding link do not change the
+            # target of another exact address in the same dated record.
+            parent=rows[-1]
+        else:
+            if i<0 or page.tags[i].tag not in ("li","dt","dd","td","p","br","ul","ol","dl"):
+                continue
+            parent=page.tags[i]
+            if _norm("".join(page.parts[parent.text_start:link.text_start])):
+                continue
         # A nested image, secondary link or script is not a plain, visible name.
         if any(child.tag not in ("b","i","font","strong","em","span")
                for child in page.tags[link.start+1:link.end]):
@@ -780,7 +906,7 @@ def _scoped_entries(url,page,title,section,version):
 
 
 def derive(url,raw,*,legacy=False,structure_version=VERSION):
-    scoped=not legacy and structure_version in (3,4,5,6)
+    scoped=not legacy and structure_version in (3,4,5,6,7,8,9)
     if not raw or len(raw)>(900000 if legacy else 4*2**20) or b"\x00" in raw:
         return None,[]
     text,page = content(raw)
@@ -799,6 +925,13 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION):
         # section title only dates the list within its own heading range.
         candidates=[h for h in page.find("h2") if directory_name(page.text(h))
                     and (scoped and structure_version>=6 or not BLOCK.search(page.text(h)))]
+        if scoped and structure_version>=9 and len(candidates)!=1 and not native:
+            # An attributed, dated list may have an arbitrary title or no
+            # title. The source receipt and the entry positions still bind it.
+            rule,items=_scoped_entries(url,page,title,None,structure_version)
+            if not rule or not rule["publication"]["basis"]:
+                return None,[]
+            return rule,items
         if legacy or len(candidates)!=1:
             return None,[]
         first=candidates[0]

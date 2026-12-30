@@ -4,6 +4,7 @@ import json
 from contextlib import closing,contextmanager,ExitStack
 from pathlib import Path
 import time
+import zlib
 from urllib.parse import urlsplit
 
 from .. import source_review, source_execution
@@ -160,6 +161,19 @@ def closing_context(owner):
         yield get
 
 
+def observe(url,raw,proof):
+    """One compact index for the existing paid original, independent of approval."""
+    require(proof["url"]==url and hashlib.sha256(raw).hexdigest()==proof["sha256"],"foreign observation")
+    hosts,years=patterns.observations(raw)
+    indexes=zlib.compress(wire(dict(hosts=hosts,years={str(y):v for y,v in years.items()})))
+    with database(DB,write=True) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS original_mentions(
+                   url TEXT PRIMARY KEY, input_sha256 TEXT, attempt TEXT, hosts INTEGER,
+                   years INTEGER, positions BLOB)""")
+        db.execute("""INSERT OR REPLACE INTO original_mentions VALUES(?,?,?,?,?,?)""",
+                   (url,proof["sha256"],proof["attempt_id"],len(hosts),len(years),indexes))
+
+
 def process(owner,parser,context,candidates):
     node = cli.Node("frontier.json")
     with portal.readonly(owner.ledger) as db:
@@ -174,6 +188,7 @@ def process(owner,parser,context,candidates):
                     probes.update(row,"previous","publisher present before search")
                     continue
                 raw,proof = paid(owner.frontier,row)
+                observe(url,raw,proof)
                 rule,items = patterns.derive(url,raw)
                 if not rule:
                     probes.update(row,"no_rule",sha(Path(patterns.__file__)))

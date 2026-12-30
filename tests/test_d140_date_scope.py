@@ -388,3 +388,121 @@ def test_v6_malformed_ambiguous_or_migrated_record_is_local(current,bad):
     page=HEAD+"<p>"+DATE+"</p><ul><li>"+bad+'</li><li><a href="https://kept.org/">7</a></li></ul>'
     row,=current(page)
     assert row["selector"]["hostname"]=="kept.org"
+
+
+FOOTER_BODY="""<title>Beacon Web Sites</title><h1>Beacon Web Sites</h1>
+<h3>North</h3><dl><dt><a href="https://alpha.example/">Alpha</a></dt></dl>
+<h3>South</h3><dl><dt><a href="https://beta.example/">Beta</a></dt></dl>"""
+FOOT="""<p>Copyright 1998 Beacon <a href="mailto:test@example.invalid">Editor</a>
+<font><strong>Last updated May 8, 1998</strong></font></p>
+<p><a href="https://support.example/">Technical support</a></p>"""
+
+
+def parse_footer(text,version=7):
+    return pattern.derive(URL,text.encode(),structure_version=version)
+
+
+def test_closing_notice_dates_list_not_trailing_navigation():
+    rule,rows=parse_footer(FOOTER_BODY+FOOT)
+    assert rule and rule["publication"]["basis"]
+    assert [(v["year"],v["witness"]["listing"]) for v in rows]==[(1998,"Alpha"),(1998,"Beta")]
+    assert all("footer at" in v["witness"]["date_basis"] for v in rows)
+    assert pattern.matches(URL,(FOOTER_BODY+FOOT).encode(),rule)==rows
+    assert not parse_footer(FOOTER_BODY+FOOT,6)[1]
+
+
+def test_single_statement_not_duplicated_by_nested_markup():
+    page=pattern._Original((FOOTER_BODY+FOOT).encode())
+    assert len(list(pattern._footer_date(page,page.parts)))==1
+
+
+@pytest.mark.parametrize("foot",[
+    FOOT.replace("Copyright 1998 Beacon",""),
+    FOOT.replace("1998 Beacon","2001 Beacon"),
+    FOOT.replace("May 8", "February 31"),
+    FOOT.replace("<font>","This section only <font>"),
+    FOOT.replace("<font>",'<a href="https://editor.example/"><font>').replace("</font>","</font></a>"),
+    "<article>"+FOOT+"</article>",
+    FOOT+"<h3>Further listings</h3>",
+    FOOT.replace("Last updated","Created in"),
+])
+def test_no_inference_from_a_local_unbound_or_conflicting_claim(foot):
+    assert not parse_footer(FOOTER_BODY+foot)[1]
+
+
+@pytest.mark.parametrize("title",["Beacon Web Directory — 1999 edition","Beacon Web Links (Issue 1999)",
+                                   "1999年版植物网站目录","植物网站目录 1999年第3期"])
+def test_published_edition_dates_its_website_list(verify,title):
+    body=f"<title>{title}</title><h1>{title}</h1>"+items(2)
+    rows=verify(body,8)
+    assert [v["year"] for v in rows]==[1999,1999]
+    assert all("edition at" in v["witness"]["date_basis"] for v in rows)
+    assert pattern.qualified_entries(URL,body.encode())==rows
+    assert not verify(body,7)
+
+
+def test_only_dated_section_inherits_its_edition(verify):
+    body=HEAD+"<h2>Garden Links — 1999 edition</h2>"+items(1)+(
+        "<h2>News</h2>"+items(1).replace("garden0","news")+
+        "<h2>Other links 2000 edition</h2>"+items(1).replace("garden0","other"))
+    rows=verify(body,8)
+    assert [(v["year"],v["selector"]["hostname"]) for v in rows]==[(1999,"garden0.org"),(2000,"other.org")]
+
+
+@pytest.mark.parametrize("name",["Links about the 1999 edition","Beacon Web Directory 1999/00 edition",
+    "Beacon Web Directory 1999–2001 edition","Beacon Web Links 1999","Beacon Links since 1999",
+    "Beacon Web Directory © 1999","Beacon Web Directory 2021 edition"])
+def test_edition_not_topic_or_range(verify,name):
+    assert not verify(f"<title>{name}</title><h1>{name}</h1>"+items(2),8)
+
+
+@pytest.mark.parametrize("doc",[
+    "<title>Garden Links</title><article><h1>Garden Links 1999 edition</h1></article>",
+    "<title>Garden Links</title><h1>Garden Links 1999 edition</h1><h1>Other links</h1>",
+    "<title>Links to a book 1999 edition</title><h1>Links to a book 1999 edition</h1>",
+    "<title>Garden Links issue #1999</title><h1>Garden Links issue #1999</h1>",
+    "<title>Garden Links 1999 edition</title><h1>Garden Links 2000 edition</h1>"])
+def test_publication_date_does_not_jump_articles_or_edition_conflicts(verify,doc):
+    assert not verify(doc+items(1),8)
+
+
+def test_observe_before_title_or_date_qualification(tmp_path,monkeypatch):
+    import hashlib,zlib
+    from creeperman.d140.common import database,decode
+    monkeypatch.setattr(found,"DB",tmp_path/"cards.sqlite")
+    raw=("正文 Website: https://X.Example.org:8080/a/www.false.org/1998 "
+         "1999 www2.second.org user@third.org unnamed.org").encode()
+    proof=dict(url=URL,sha256=hashlib.sha256(raw).hexdigest(),attempt_id="physical")
+    for _ in range(2):
+        found.observe(URL,raw,proof)
+    with database(found.DB) as db:
+        row,=db.execute("SELECT * FROM original_mentions").fetchall()
+        assert row["input_sha256"]==proof["sha256"] and row["attempt"]=="physical"
+        data=decode(zlib.decompress(row["positions"]))
+        names,years=data["hosts"],data["years"]
+    assert set(names)=={"x.example.org","www2.second.org","third.org","unnamed.org"}
+    assert names["x.example.org"]==[[raw.index(b"X.Example.org"),"address"]]
+    assert names["third.org"][0][1]=="mail" and set(years)=={"1998","1999"}
+    assert not pattern.qualified_entries(URL,raw)
+    with pytest.raises(ValueError,match="foreign observation"):
+        found.observe(URL,raw+b"!",proof)
+    assert pattern.observations(b"www.solo.org")[1]=={}
+    assert pattern.observations(b"1999 edition")[0]=={}
+
+
+def test_single_masthead_and_multiple_addresses_per_dated_row(verify):
+    doc='<title>Beacon Web Directory</title><p>Last updated 1999</p><ul><li>Sponsored links 1. '+(
+        '<a href="https://alpha.org/">Alpha</a> and <a href="http://second.net/x">Beta</a></li></ul>')
+    assert not verify(doc,8)
+    result=verify(doc,9)
+    assert [r["selector"]["hostname"] for r in result]==["alpha.org","second.net"]
+    assert pattern.qualified_entries(URL,doc.encode())==result
+
+
+def test_no_title_vocabulary_needed_for_attributed_dated_list(verify):
+    publication='<meta name="publisher" content="Botany Society"><p>Last updated 1999</p>'
+    body=publication+items(1)
+    assert len(verify(body,9))==1
+    assert len(pattern.qualified_entries(URL,body.encode()))==1
+    assert not pattern.qualified_entries(URL,items(1).encode())
+    assert not pattern.qualified_entries(URL,body.replace("1999","2023").encode())

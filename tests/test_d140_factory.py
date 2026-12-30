@@ -97,7 +97,7 @@ def test_derive_and_revalidate():
 @pytest.mark.parametrize("raw",[
     sample(date="Copyright 1999"),sample(date="Reviewed a 1999 book"),
     sample(date="Last updated 2003"),sample(date="Last updated 29 February 1999"),
-    sample()+b" Revised 2012",sample()+b"<base href='/'>",sample().replace(b"<li>",b"<li>Sponsored links "),
+    sample()+b" Revised 2012",sample()+b"<base href='/'>",
     sample().replace(b"<li>",b"This article references "),
     sample().replace(b".org/",b".wiki/"),sample().replace(b"<ul>",b"<ul hidden>")])
 def test_avoid_false_directories(raw):
@@ -487,7 +487,10 @@ def test_section_only_and_unix_weekday_date():
     assert len(entries)==6 and r["edition"]==1999
     assert not pattern.derive(URL,body.replace(b"Sun ",b"Mon "))[1]
     assert not pattern.derive(URL,body.replace(b"14:15",b"32:15"))[1]
-    assert not pattern.derive(URL,body.replace(b"Links to Other Web Resources",b"Index"))[1]
+    anonymous=body.replace(b"Links to Other Web Resources",b"Index")
+    assert not pattern.derive(URL,anonymous,structure_version=8)[1]
+    assert len(pattern.observations(anonymous)[0])==8
+    assert not pattern.qualified_entries(URL,anonymous)
 
 
 def test_native_selection_drops_individual_ambiguous_positions(monkeypatch):

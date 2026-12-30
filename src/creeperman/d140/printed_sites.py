@@ -77,6 +77,53 @@ def witness(task, record):
                 entry_relation="printed_website_address", raw_token=o["raw_token"])
 
 
+# Only search for conflicting byte ranges in retained text. The original
+# authority itself is never excluded, including a bare www / www2 address.
+_URI = re.compile(rb"""(?i)(?<![a-z0-9_.@-])(?:[a-z][a-z0-9+.-]*://|www[0-9]*\.[a-z0-9.-]+(?=[/:?#]))[^\s<>"'\x80-\xff]+""")
+
+
+def embedded_offsets(task, records, *, body=None):
+    """Find retained Web tokens inside another URI in this authenticated file.
+
+    An optional original is for offline audit. Neither a digest of surrounding
+    text nor the absence of literal_url is evidence of an FTP prefix.
+    """
+    from bisect import bisect_left, bisect_right
+    from hashlib import sha256
+    from urllib.parse import unquote, urlsplit
+
+    filename = unquote(urlsplit(task["source_url"]).path.rsplit("/", 1)[-1])
+    fields = [o for r in records if (o := r.get("ocr")) and o.get("source_file") == filename
+              and o.get("source_url") == task["source_url"] and o.get("sha256") == task["input"]["sha256"]]
+    tokens = {o["byte_offset"]: o["raw_token"].encode("ascii") for o in fields
+              if o.get("role") == "literal_web_address" and not o.get("repair")}
+    ordered, blocked = sorted(tokens), set()
+
+    def scan(base, raw):
+        for uri in _URI.finditer(raw):
+            # The same spelling elsewhere is a different observation.
+            left = bisect_right(ordered, base + uri.start())
+            right = bisect_left(ordered, base + uri.end())
+            for offset in ordered[left:right]:
+                if raw.startswith(tokens[offset], offset - base, uri.end()):
+                    blocked.add(offset)
+
+    if body is not None:
+        require(len(body) == task["input"]["bytes"] and sha256(body).hexdigest() == task["input"]["sha256"],
+                "wrong original OCR for interval audit")
+        scan(0, body)
+        return blocked
+    for o in fields:
+        if url := o.get("literal_url"):
+            scan(o["byte_offset"], url.encode("utf-8"))
+        if context := o.get("entry_context"):
+            span = re.fullmatch(re.escape(filename) + r":byte:(\d+)-(\d+)", o.get("entry_context_locator", ""))
+            raw = context.encode("utf-8")
+            if span and int(span[1]) + len(raw) == int(span[2]) <= task["input"]["bytes"]:
+                scan(int(span[1]), raw)
+    return blocked
+
+
 def compile_plan(item, context, frozen, prior):
     """Use one existing processed segment and make one immutable T2 request."""
     from .. import source_review
@@ -88,10 +135,13 @@ def compile_plan(item, context, frozen, prior):
     require(item["job_state"] == "parsed" and item["job"] == task["d140"]["manifest"]["batch_id"]
             and task["d140"]["task"]["format"] == "periodical", "wrong issue receipt")
     records, positions = issue_growth_review._rows(item, edition)
+    blocked = embedded_offsets(task, records)
     entries, seen = [], set()
     year = edition["year"]
     context.index.verify_sources()
     for record in records:
+        if record["ocr"]["byte_offset"] in blocked:
+            continue
         name = record["hostname"]
         key = year, name
         if key in seen or key in prior or context.index.contains(*key) or source_review._integrity(name, year, context):
@@ -136,8 +186,13 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
           approval TEXT, pending BLOB, PRIMARY KEY(batch,version,recipe));
     """) as db:
         waiting = db.execute("SELECT approval,pending FROM printed WHERE pending IS NOT NULL").fetchall()
-        done = {(b,v) for b,v in db.execute("SELECT batch,version FROM printed WHERE recipe=? AND next>?",
-                                           (RECIPE,time.time()))}
+        now = time.time()
+        receipts = edition_awards.paths(inbox)
+        # A mixed batch can resume only after its own approval has settled.
+        # Missing, interrupted or held approvals must never be reissued.
+        done = {(b,v) for b,v,due,key in db.execute(
+                "SELECT batch,version,next,approval FROM printed WHERE recipe=?", (RECIPE,))
+                if due > now or (key and not (receipts/key/"settled.json").is_file())}
     def flush(key, plan):
         require(fingerprint(plan) == key and plan["freeze"] == frozen
                 and sha(inbox.root/"authority/frozen.json") == frozen, "changed edition outbox")
@@ -153,12 +208,16 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
     result = dict(remaining=len(todo), checked=0, entries=0, approvals=0, retried=len(waiting), errors={})
     if not todo:
         return result
-    with portal.readonly(inbox.root/"authority/ledger.sqlite") as db:
-        prior = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen")))
     pending = list(edition_awards._pending(inbox,approved))
+    reserved = set()
     for path in pending:
         proposal=edition_awards._read_request(path)
-        prior.update((proposal["spec"]["edition_year"], e["selector"]["hostname"]) for e in proposal["entries"])
+        spec = proposal["spec"]
+        reserved.update((year, e["selector"]["hostname"]) for year in spec.get("issue_years", [spec["edition_year"]])
+                        for e in proposal["entries"])
+    # Observe A after the outbox: a concurrent settlement cannot vanish from both.
+    with portal.readonly(inbox.root/"authority/ledger.sqlite") as db:
+        prior = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen")))
     for b,v in todo[:max(0,limit-len(pending))]:
         if result["checked"] and time.monotonic()-started >= seconds:
             break
@@ -167,6 +226,15 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
             plan=compile_plan(item,context,frozen,prior)
             status="submitted" if plan else "covered_or_unproven"
             due=1e30
+            if plan and reserved:
+                year = plan["spec"]["edition_year"]
+                keep = [e for e in plan["entries"] if (year, e["selector"]["hostname"]) not in reserved]
+                if len(keep) != len(plan["entries"]):
+                    # Pending is temporary. Another request may be held rather than credited.
+                    status, due = "awaiting_approval", 0
+                    plan = dict(plan, entries=keep) if keep else None
+                    if plan:
+                        edition_awards.decisions(item, plan, context, frozen)
         except (ValueError,KeyError,TypeError,OSError,AttributeError,IndexError) as exc:
             status=type(exc).__name__
             result["errors"][status]=result["errors"].get(status,0)+1
@@ -180,7 +248,7 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
                        (b,v,RECIPE,status,due,count,key,wire(plan) if plan else None))
         if plan:
             flush(key,plan)
-            prior.update((plan["spec"]["edition_year"],e["selector"]["hostname"]) for e in plan["entries"])
+            reserved.update((plan["spec"]["edition_year"],e["selector"]["hostname"]) for e in plan["entries"])
             result["approvals"]+=1
             result["entries"]+=count
     result["remaining"]-=result["checked"]

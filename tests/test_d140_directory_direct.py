@@ -69,13 +69,13 @@ def test_per_year_cost_and_filters(monkeypatch):
     monkeypatch.setattr(de, "_stream", lambda _: ([], refs))
     monkeypatch.setattr(historical_review, "proposals", lambda *_: proposals)
     monkeypatch.setattr(de.edition_awards, "decisions", lambda item, plan, *args: plan["entries"])
-    clock = iter([0, .018, .019, .021, .022, .023])
-    monkeypatch.setattr(de, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    clock = iter([0, 18_000_000, 19_000_000, 21_000_000, 22_000_000, 23_000_000])
+    monkeypatch.setattr(de, "time", SimpleNamespace(perf_counter_ns=lambda: next(clock)))
     plans, stats = de.compile_plans([item], b"x", context, pin, {(1998, "prior.org")},
                                     reviewer="test", receipt=receipt)
     assert stats == dict(matched=6, proposed=2, duplicate=1, baseline=1, accepted=1, ambiguous=1)
     assert [p["spec"]["edition_year"] for p in plans] == [1998, 1999]
-    assert all(9 <= p["review_cost"]["wall_millis"] <= 12 for p in plans)
+    assert [p["review_cost"]["wall_millis"] for p in plans] == [11, 10]
 
 
 def test_replay_needs_exact_receipt_and_on_time_response():

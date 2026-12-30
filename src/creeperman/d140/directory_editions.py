@@ -67,7 +67,8 @@ def _stream(packets):
 
 def compile_plans(packets, body, context, frozen, prior, *, reviewer, receipt, calendar=None):
     """Return previews. Never install a rule, enqueue approvals or mutate A."""
-    started = time.monotonic()
+    # On Windows a short review can fit inside one GetTickCount64 tick.
+    started = time.perf_counter_ns()
     require(packets and reviewer.strip() and context.index and context.binding, "unbound edition review")
     task = packets[0]["task"]
     source = dict(task["d140"]["task"], input=task["input"])
@@ -167,14 +168,14 @@ def compile_plans(packets, body, context, frozen, prior, *, reviewer, receipt, c
             result.append(plan)
     # Each approval is independently charged by discovery_policy. Split the
     # measured shared scan once, then measure each plan's qualification.
-    shared = (time.monotonic() - started) / max(1, len(result))
+    shared_ns = (time.perf_counter_ns() - started) / max(1, len(result))
     for plan in result:
         item = next(item for item in packets if item["job"] == plan["batch"])
-        tick = time.monotonic()
+        tick = time.perf_counter_ns()
         edition_awards.decisions(item, plan, context, frozen)
-        elapsed = shared + (time.monotonic() - tick)
-        require(elapsed > 0, "unmeasured directory review")
-        plan["review_cost"]["wall_millis"] = ceil(elapsed * 1000)
+        elapsed_ns = shared_ns + (time.perf_counter_ns() - tick)
+        require(elapsed_ns > 0, "unmeasured directory review")
+        plan["review_cost"]["wall_millis"] = ceil(elapsed_ns / 1_000_000)
         decisions = edition_awards.decisions(item, plan, context, frozen)
         require(len(decisions) == len(plan["entries"]), "incomplete directory decisions")
         stats["proposed"] += len(decisions)

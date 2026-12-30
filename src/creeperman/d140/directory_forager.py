@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS peer_links(url TEXT PRIMARY KEY,domain UNIQUE,parent,
                                       first_parent,first_packet,first_card,first_seen);
 """
 YEAR = re.compile(r"(?<![0-9])(?:199[6-9]|200[01])(?![0-9])")
-SCREEN = "publisher-fair-v8"
+SCREEN = "publisher-fair-v9"
 LIST = re.compile(r"links?|webliograph|web\s*sites?|bookmark|director(?:y|ies|io)|resources|hotlist|guide|"
                   r"www sites|www page|cool site|site of|awards?|web ?pick|webwatch|member sites|best sites|"
                   r"liens|signets|annuaire|sites (?:préférés|recommandés)|verzeichnis|verweise|surftipps|"
@@ -118,12 +118,20 @@ def assess(card, row=None):
         if re.search(r"(?i)bookmark|linkliste|linkpagina|surftipps|signets|webliograph|リンク集|书签|書籤|网址|網址|"
                      r"hotlist|links collection|new links|links of|annuaire|useful links|web picks",item):
             return 5, "export_or_list_hint"
+    # Only a bound search card gets the last probe tier. Its year is
+    # neither a query inference nor a date for any website on the page.
+    weak = None
+    if row is not None:
+        fields = ("Title","title","Snippet","snippet","Description","description",
+                  "extract","content","Summary","summary")
+        if YEAR.search(url) or any(isinstance(doc.get(k),str) and YEAR.search(doc[k]) for k in fields):
+            weak = (1, "card_year")
     if OTHER_YEAR.search(item+" "+text):
         # A later snippet cannot disprove individually dated listings. Keep
         # this a low-priority search hint, never a dating rule for a child.
         if row and YEAR.search(row["effective_query"]) and listing and (historic or in_path):
             return 2, "mixed_date_list"
-        return 0, "outside_target_signal"
+        return weak or (0, "outside_target_signal")
     if historic and in_path:
         return 6, "directory_file"
     if row and YEAR.search(row["effective_query"]):
@@ -140,7 +148,7 @@ def assess(card, row=None):
             return 4, "dated_query_review"
         if any(YEAR.search(text[max(0,m.start()-45):m.end()+45]) for m in LIST.finditer(text)):
             return 3, "dated_snippet"
-    return 0, "no_date_signal" if listing else "no_directory_signal"
+    return weak or (0, "no_date_signal" if listing else "no_directory_signal")
 
 
 def rank(card):
@@ -181,14 +189,13 @@ def collect(db, *, reindex=False):
             if not site or site in old:
                 record("prior_domain" if site else "unresolved_domain",j)
                 continue
-            # The first qualifying card remains the identity. Only an empty
-            # score during a versioned rebuild may bind an earlier eligible
-            # card; delivered, paid and blocked states are never reissued.
+            # A year-only hint may yield to the first stronger source card.
+            # Never replace a strong binding, peer or completed decision.
             changed = db.execute("""INSERT INTO prospects VALUES(?,?,?,?,?,?,'new',0,0,'',?)
                       ON CONFLICT(url) DO UPDATE SET score=excluded.score,
-                      search=CASE WHEN score=0 THEN excluded.search ELSE search END,
-                      card=CASE WHEN score=0 THEN excluded.card ELSE card END,
-                      at=CASE WHEN score=0 THEN excluded.at ELSE at END
+                      search=CASE WHEN score<=1 THEN excluded.search ELSE search END,
+                      card=CASE WHEN score<=1 THEN excluded.card ELSE card END,
+                      at=CASE WHEN score<=1 THEN excluded.at ELSE at END
                       WHERE state IN ('new','retry') AND search IS NOT NULL AND excluded.score>score""",
                       (url,site,n,j,score,row["at"],time.time())).rowcount
             count += changed
@@ -327,7 +334,8 @@ def choose_probes(db,now):
              SELECT *,row_number() OVER (ORDER BY unseen DESC,at DESC,score DESC,url) AS age_rank
              FROM ranked WHERE pos=1
           )
-          SELECT * FROM origins_queue ORDER BY (age_rank<=2) DESC,score DESC,unseen DESC,tries,at DESC,url
+          SELECT * FROM origins_queue ORDER BY (age_rank<=2 AND score>1) DESC,
+              (age_rank=1 AND score=1) DESC,score DESC,unseen DESC,tries,at DESC,url
           LIMIT 96""",(now,)).fetchall()
 
 

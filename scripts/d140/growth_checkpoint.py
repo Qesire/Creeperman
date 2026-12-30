@@ -135,17 +135,18 @@ def reconcile(station, authority, home, frozen):
     return trace
 
 
-def checkpoint(*,persist=False):
+def checkpoint(*,persist=False,scratch=None):
     owner=found.NewFlow()
     home=found.H
     authority=owner.root/"authority"
     pointer=decode((authority/"current-reviewed.json").read_bytes())
+    freeze=sha(authority/"frozen.json")
     station_raw=(home/"fresh.json").read_bytes()
     station=decode(station_raw)
     # Pin only the immutable file being exported. Publisher turnover must
     # not change the contents under the reader or discard a completed audit.
     # A hard link uses the same blocks and is removed with this scratch dir.
-    with TemporaryDirectory(dir=home) as tmp:
+    with TemporaryDirectory(dir=scratch or home) as tmp:
         src=authority/pointer["ledger"]
         require(src.resolve().parent==authority.resolve() and not src.is_symlink()
                 and src.name==pointer["ledger"],"unsafe publication name")
@@ -172,15 +173,15 @@ def checkpoint(*,persist=False):
     trace=reconcile(station,authority,home,frozen)
     series={k:station[k] for k in ("baseline","at","hours","program","knowledge_sha256","delivery","net",
             "autonomous","previous_knowledge","states","outstanding_plans","searches","automatic_streak")}
-    series.update(schema="d141.growth-checkpoint.v1", basis=basis(station), export=result, revision=pointer["revision"],
+    series.update(schema="d141.growth-checkpoint.v1", authority=pointer["authority"],freeze=freeze,
+                  basis=basis(station), export=result, revision=pointer["revision"],
                   ledger_sha256=pointer["sha256"],releases=released(home),peer_channel=station.get("peer_channel"),
                   station_sha256=hashlib.sha256(station_raw).hexdigest(),trace=trace)
     current=decode((authority/"current-reviewed.json").read_bytes())
-    require(current["authority"]==pointer["authority"] and current["revision"]>=pointer["revision"]
+    require(sha(authority/"frozen.json")==freeze and current["authority"]==pointer["authority"] and current["revision"]>=pointer["revision"]
             and (current["revision"]>pointer["revision"] or current==pointer)
             and station["program"]==sha(home/"program.json"), "publication changed or program advanced")
-    # Keep the actual revision. verified() still requires the live digest
-    # before a reward can guide searches. A later release remains due.
+    # A historical observation may guide ranking. Never label it as a live export.
     series["superseded_at_completion"]=current!=pointer
     series["deferred_plans"]=station.get("deferred_plans",0)
     if persist:

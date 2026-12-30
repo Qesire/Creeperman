@@ -190,3 +190,17 @@ def test_webwatch_direct_review_only_new_source_pages(tmp_path):
     assert not plans and replay["accepted"] == 2
     with pytest.raises(ValueError, match="unbound original"):
         editions.compile_plans(**dict(args, body=raw.replace(b"1997", b"1998")), prior=prior)
+
+
+@pytest.mark.parametrize("elapsed_ns,expected_ms", [(0, None), (200_000, 1), (1_000_000, 1), (1_000_100, 2)])
+def test_webwatch_short_review_within_one_windows_tick(tmp_path, monkeypatch, elapsed_ns, expected_ms):
+    args = _packet(tmp_path, document(row()))
+    ticks = iter([0, elapsed_ns // 2, elapsed_ns // 2, elapsed_ns])
+    clock = SimpleNamespace(monotonic=lambda: 0, perf_counter_ns=lambda: next(ticks))
+    monkeypatch.setattr(editions, "time", clock)
+    if expected_ms is None:
+        with pytest.raises(ValueError, match="unmeasured directory review"):
+            editions.compile_plans(**args, prior=set())
+    else:
+        [plan], _ = editions.compile_plans(**args, prior=set())
+        assert plan["review_cost"] == dict(requests=0, bytes=0, wall_millis=expected_ms)

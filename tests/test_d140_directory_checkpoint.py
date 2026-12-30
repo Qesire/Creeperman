@@ -46,3 +46,32 @@ def test_same_score_different_evidence_requires_recheck(publication,delta):
     home,data=publication
     seal(home,data)
     assert not check.verified(home,dict(data,**delta))
+
+
+def test_historical_ranking_only_when_both_releases_match(publication):
+    import sqlite3
+    from creeperman.d140.common import decode,sha
+    home,data=publication
+    seal(home,data)
+    save(home/"frozen.json",{"policy":"original"})
+    p=home/"growth-checkpoint.json"
+    save(p,dict(decode(p.read_bytes()),authority="a",revision=8,freeze=sha(home/"frozen.json")),replace=True)
+    save(home/"current-reviewed.json",dict(authority="a",revision=9,sha256="next"),replace=True)
+    assert not check.verified(home,data,history=True)
+    from contextlib import closing
+    with closing(sqlite3.connect(home/"ledger.sqlite")) as db:
+        db.execute("CREATE TABLE source_reviewed_publications(revision INTEGER,sha256 TEXT)")
+        db.executemany("INSERT INTO source_reviewed_publications VALUES(?,?)",[(8,"q"),(9,"next")])
+        db.commit()
+        assert not check.verified(home,data)
+        assert check.verified(home,data,history=True) and engine._gains(home)=={"1":1.0}
+        assert not check.due(home,data)
+        assert check.due(home,dict(data,hours=[dict(closed=True)]))
+        assert check.due(home,dict(data,excluded_published=[{"reason":"changed"}]))
+        db.execute("UPDATE source_reviewed_publications SET sha256='other' WHERE revision=8")
+        db.commit()
+        assert check.due(home,data) and engine._gains(home)=={"1":0.0}
+        db.execute("UPDATE source_reviewed_publications SET sha256='q' WHERE revision=8")
+        db.commit()
+        save(home/"frozen.json",{"policy":"different"},replace=True)
+        assert not check.verified(home,data,history=True)

@@ -59,7 +59,7 @@ def _performance(home):
     report=_load_report(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
     if "credit_trace" in report:
         from .directory_checkpoint import verified
-        if not verified(home,report):
+        if not verified(home,report,history=True):
             # Keep exploration alive while awaiting a new immutable export.
             return dict(report, unattended_by_format={}, by_search={},
                         per_search={k:dict(v,unattended_net_eed="0") for k,v in report["per_search"].items()})
@@ -317,7 +317,7 @@ def _scope(home):
 
 def short_forms(row):
     """A zero-result plan can suggest a shorter search, never a source."""
-    if (row.get("mode") not in ("planner","catch_up") or row.get("count")!=0
+    if (row.get("mode") not in ("planner","catch_up","resume") or row.get("count")!=0
             or row.get("page",1)!=1 or not row.get("execution")):
         return ()
     q=row["effective_query"].lower()
