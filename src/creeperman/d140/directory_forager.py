@@ -300,11 +300,12 @@ def update(row, state, detail="", delay=0, *, attempted=True):
                    (state,int(attempted),str(detail)[:160],time.time()+delay,time.time(),row["url"]))
 
 
-def enough_for_original(remaining,grant):
-    # One probe and one physical delivery must both fit. Once an original is
-    # queued it takes precedence over any further probes on this publisher.
+def enough_for_original(remaining,grant,original=None):
+    """The lookup must leave room for one delivery. This does not reserve either."""
     count,volume = remaining
-    return count>=2*grant["requests_max"] and volume>=2*grant["bytes_max"]
+    original = original or grant
+    return (count>=grant["requests_max"]+original["requests_max"]
+            and volume>=grant["bytes_max"]+original["bytes_max"])
 
 
 def access(hub, row, name):
@@ -314,36 +315,44 @@ def access(hub, row, name):
     hub._learned_indexes[key]=url
     reader = directory_feed.Index(hub,INDEXES,key,name)
     reader.limits = replace(reader.limits,timeout=min(12,reader.limits.timeout))
+    if reader.journal.exists():
+        # Deliver any interrupted receipt before checking quota for another GET.
+        reader.read(acquire=False)
     if reader.review.exists():
         update(row,"blocked","provider policy")
         return
-    if not reader.snapshot.exists():
-        now=time.time()
-        grant=hub.discovery["providers"][name]
+    acquire = not reader.snapshot.exists()
+    if acquire:
+        now=hub.clock()
+        # Index.read and prepare("editionlist") can have different costs on a
+        # shared provider. Live grants are already included in effective_remaining.
+        probe=dict(requests_max=directory_feed.request_reservation(hub,name,directory_feed.index_requests(key)),
+                   bytes_max=hub.discovery["providers"][name]["bytes_max"])
+        original=dict(requests_max=directory_feed.request_reservation(hub,name,directory_feed.original_requests("editionlist")),
+                      bytes_max=reader.routes[name]["bytes_max"])
         with portal.readonly(hub.path) as db:
             room=effective_remaining(hub,db,now,name)
-            queued=db.execute("""SELECT 1 FROM tasks WHERE provider=? AND state IN
-                        ('READY','LEASED','DEFERRED') LIMIT 1""",(name,)).fetchone()
-        if queued or not enough_for_original(room,grant):
+        if not enough_for_original(room,probe,original):
+            # A grant may return unused capacity before the window rolls.
             span=hub.providers[name]["window_seconds"]
-            delay=45 if queued and enough_for_original(room,grant) else max(20,span-now%span+2)
-            with database(DB,write=True) as db:
-                db.execute("""UPDATE prospects SET state='retry',detail='original_reserved',
-                            due=?,updated=? WHERE url=?""",(now+delay,now,url))
+            update(row,"retry","original_reserved",min(60,span-now%span+2),attempted=False)
             return
-    if not reader.snapshot.exists() and not reader.read(acquire=True):
+    # The Frontier alone decides capacity, turns and last-READY protection
+    # inside the grant transaction. A wait is not a failed HTTP attempt.
+    if acquire and not reader.read(acquire=True):
         reason = getattr(reader,"wait_reason","deferred")
-        delay = max(60,float(getattr(reader,"wait",0) or 0),min(3600,40*2**min(6,row["tries"])))
+        delay = max(60,float(getattr(reader,"wait",0) or 0))
         blocked = reader.review.exists() or reason in ("robots_denied","robots_disallowed")
-        if not blocked and reason in {"cooldown","deferred"}:
+        if not blocked and not reader.last_failure:
             update(row,"retry",reason,delay,attempted=False)
         else:
+            delay=max(delay,min(3600,40*2**min(6,row["tries"])))
             update(row,"blocked" if blocked or row["tries"]>=5 else "retry",reason,delay)
         return
     with portal.readonly(hub.path) as db:
         raw,proof = directory_replay.verified_page(db,decode(reader.snapshot.read_bytes()))
     require(proof["provider"]==name and proof["url"]==url,"foreign probe")
-    update(row,"paid",proof["sha256"])
+    update(row,"paid",proof["sha256"],attempted=acquire)
 
 
 def choose_probes(db,now,*,previous=()):
@@ -402,10 +411,6 @@ def pass_once(owner=None,*,scan=True):
                        AND detail IN ('out of scope after rank change','no directory indication',
                                       'ValueError:unverified source card')
                        AND NOT EXISTS(SELECT 1 FROM rules WHERE rules.url=prospects.url)""")
-            # No HTTP send was made on these deferrals. Keep the original
-            # deadlines, attempts and all actual refusals and review blocks.
-            db.execute("""UPDATE prospects SET state='retry' WHERE state='blocked'
-                       AND detail IN ('cooldown','deferred')""")
             db.execute("""UPDATE prospects SET state='new',detail='' WHERE state='shared'
                        AND detail='another host or known provider' AND search IS NOT NULL
                        AND NOT EXISTS(SELECT 1 FROM rules WHERE rules.url=prospects.url)""")
@@ -413,6 +418,12 @@ def pass_once(owner=None,*,scan=True):
                        AND detail='publisher present before search'""")
             db.execute("UPDATE prospects SET score=0 WHERE state IN ('new','retry') AND search IS NOT NULL")
         added = collect(db,reindex=bool(rebuild))
+        if db.execute("INSERT OR IGNORE INTO builds VALUES('grant-waits-v1',?)",(time.time(),)).rowcount:
+            # Restore only ungranted waits. Preserve deadlines, actual refusals
+            # and any historical attempt count we cannot reconstruct.
+            db.execute("""UPDATE prospects SET state='retry' WHERE state='blocked'
+                       AND detail IN ('cooldown','deferred','original_reserved','provider_wait','index_turn',
+                                      'no_online_capacity','buffered','backpressure','awaiting_supply','disk_pressure')""")
         if db.execute("INSERT OR IGNORE INTO builds VALUES('separate-rank-and-proof-v1',?)",(time.time(),)).rowcount:
             db.execute("""UPDATE prospects SET state='paid' WHERE state='review_error'
                         AND detail='ValueError:unverified source card'""")

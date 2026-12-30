@@ -372,6 +372,139 @@ def test_probe_protects_full_download():
     assert forager.enough_for_original((6,1024),grant)
 
 
+@pytest.fixture
+def probe_queue(tmp_path,monkeypatch):
+    from creeperman.d140.common import MIB
+    from creeperman.d140.frontier import Frontier
+    from creeperman.d140.outbox import Outbox
+    from creeperman.d140.worker import Worker
+    from d140_support import responses
+    feed=forager.directory_feed
+    hub=Frontier(tmp_path/"hub",workers={"seeder":["discovery"],"a":["html"]},
+            consumer_id="pc",data_kind="recorded",clock=lambda:7300.,
+            providers=dict(education=dict(hosts=["www.educationworld.com"],window_seconds=3600,
+                                           interval_s=0,requests=18,bytes=24*MIB)),
+            publisher=dict(reserve_bytes=0,claimants=["a"]),
+            discovery=dict(node="seeder",low=2,high=4,
+                           providers=dict(education=dict(requests_max=3,bytes_max=2*MIB))))
+    hub._learned_indexes={}
+    box=Outbox(tmp_path/"worker","a","recorded",soft=128*MIB,hard=256*MIB,reserve=0)
+    worker=Worker(box,hub,opener=responses())
+    try:
+        assert worker.tick()["state"]=="waiting"
+    finally:
+        worker.close()
+    row=dict(url=feed.INDEXES["education"],tries=5)
+    monkeypatch.setattr(forager,"DB",tmp_path/"prospects.sqlite")
+    monkeypatch.setattr(forager,"INDEXES",tmp_path/"indexes")
+    with forager.database(forager.DB,schema=forager.DDL,write=True) as db:
+        db.execute("INSERT INTO prospects(url,state,tries) VALUES(?,'new',?)",(row["url"],row["tries"]))
+    def result():
+        with forager.database(forager.DB) as db:
+            return db.execute("SELECT state,tries,detail,due FROM prospects").fetchone()
+    index=feed.Index
+    # Exactly one robots check and one page are available, even across recovery.
+    opener=responses((404,{},b""),(200,{},b"1999 book list"))
+    monkeypatch.setattr(feed,"Index",lambda *args:index(*args,opener=opener))
+    return hub,row,result
+
+
+@pytest.mark.parametrize(("state","not_before","left","allowed"),[
+    ("DEFERRED",7400,4,True), ("LEASED",0,4,True), ("READY",7400,4,True),
+    ("READY",0,5,True), ("READY",0,4,False), ("DEFERRED",7200,4,False)])
+def test_probe_uses_one_budget_and_respects_the_last_ready_original(probe_queue,state,not_before,left,allowed):
+    from creeperman.d140.common import MIB
+    hub,row,result=probe_queue
+    # This queued original requires three requests. On this static provider
+    # the lookup uses two, as would a new editionlist original.
+    url="https://www.educationworld.com/awards/past/r0599-06.shtml"
+    item=dict(url=url,year=1999,index=row["url"],index_sha256="a"*64,rank=90)
+    with forager.database(hub.path,write=True) as db:
+        hub.register(db,forager.directory_feed.prepare(hub,"education","education",item))
+        db.execute("UPDATE tasks SET state=?,not_before=?,lease_until=7500",(state,not_before))
+        db.execute("UPDATE providers SET window=2,requests=?,bytes=?",(18-left,18*MIB))
+    forager.access(hub,row,"education")
+    assert tuple(result()[:2])==(("paid",6) if allowed else ("retry",5))
+    with forager.database(hub.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0]==int(allowed)
+        assert db.execute("SELECT requests FROM providers").fetchone()[0]==18-left+2*int(allowed)
+    if not allowed:
+        assert result()["detail"]=="original_reserved"
+
+
+def test_probe_allowance_and_wait_do_not_spend_attempts_or_hide_recovery(probe_queue,monkeypatch):
+    from creeperman.d140.common import MIB
+    hub,row,result=probe_queue
+    with forager.database(hub.path,write=True) as db:
+        db.execute("INSERT INTO provider_allowance VALUES('education',3,7360,7300)")
+    forager.access(hub,row,"education")
+    assert tuple(result()[:3])==("retry",5,"original_reserved")
+    with forager.database(hub.path,write=True) as db:
+        db.execute("UPDATE provider_allowance SET reset_at=7299")
+        db.execute("UPDATE providers SET window=2,bytes=?",(18*MIB+1,))
+    forager.access(hub,row,"education")
+    assert tuple(result()[:3])==("retry",5,"original_reserved")
+    with forager.database(hub.path,write=True) as db:
+        db.execute("UPDATE providers SET bytes=0,busy_until=7370")
+    forager.access(hub,row,"education")
+    assert tuple(result()[:3])==("retry",5,"provider_wait")
+    with forager.database(hub.path,write=True) as db:
+        assert not db.execute("SELECT 1 FROM discovery_attempts").fetchone()
+        db.execute("UPDATE providers SET busy_until=0")
+    with monkeypatch.context() as patch:
+        # Simulate a committed report whose snapshot has not yet been saved.
+        from creeperman.d140 import directory_feed
+        save_page=directory_feed.save
+        def interrupted(path,*args,**kwargs):
+            if path.name=="index.json":
+                raise InterruptedError
+            return save_page(path,*args,**kwargs)
+        patch.setattr(directory_feed,"save",interrupted)
+        with pytest.raises(InterruptedError):
+            forager.access(hub,row,"education")
+    with forager.database(hub.path,write=True) as db:
+        db.execute("UPDATE providers SET requests=18")
+    forager.access(hub,row,"education")
+    assert tuple(result()[:2])==("paid",5)
+    with forager.database(hub.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0]==1
+
+
+def test_real_probe_failure_keeps_its_debit(probe_queue,monkeypatch):
+    from d140_support import responses
+    hub,row,result=probe_queue
+    index=forager.directory_feed.Index
+    def unavailable(*args):
+        reader=index(*args)
+        reader.opener=responses((404,{},b""),(503,{"Retry-After":"600"},b""))
+        return reader
+    monkeypatch.setattr(forager.directory_feed,"Index",unavailable)
+    forager.access(hub,row,"education")
+    assert tuple(result()[:3])==("blocked",6,"service_backoff_503")
+    with forager.database(hub.path) as db:
+        assert db.execute("SELECT requests FROM providers").fetchone()[0]==2
+
+
+def test_recover_only_misclassified_waits_on_existing_station(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(forager,"H",tmp_path)
+    monkeypatch.setattr(forager,"DB",tmp_path/"prospects.sqlite")
+    monkeypatch.setattr(forager.shutil,"disk_usage",lambda _:SimpleNamespace(free=8<<30))
+    monkeypatch.setattr(forager,"collect",lambda db,reindex:0)
+    monkeypatch.setattr(forager,"known_publishers",lambda:set())
+    waits=["provider_wait","original_reserved","buffered","disk_pressure","no_online_capacity"]
+    failures=["robots_denied","robots_disallowed","network_TimeoutError","provider policy","service_backoff_503"]
+    with forager.database(forager.DB,schema=forager.DDL,write=True) as db:
+        db.execute("CREATE TABLE builds(label PRIMARY KEY,at)")
+        db.execute("INSERT INTO builds VALUES(?,1)",(forager.SCREEN,))
+        db.executemany("INSERT INTO prospects(url,score,state,due,tries,detail) VALUES(?,1,'blocked',1e20,6,?)",
+                       ((reason,reason) for reason in waits+failures))
+    forager.pass_once(scan=False)
+    with forager.database(forager.DB) as db:
+        assert dict(db.execute("SELECT detail,state FROM prospects WHERE tries=6 AND due=1e20"))=={
+            **dict.fromkeys(waits,"retry"),**dict.fromkeys(failures,"blocked")}
+
+
 def test_verify_every_card_not_only_last(tmp_path):
     save(tmp_path/"initial.json",dict(at=1))
     save(tmp_path/"search-history.json",dict(searches=[]))
