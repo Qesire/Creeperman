@@ -153,6 +153,74 @@ def test_coverage_replays_old_negatives_only_after_exact_publication(tmp_path):
     assert annual_fair.reconcile_ledger(tmp_path, path, authority="a") == 0
 
 
+def test_same_revision_hold_release_and_replacement_restore_exact_queue_state(tmp_path):
+    from creeperman import discovery_policy, source_settlement
+    from creeperman.d140.common import save
+
+    root = tmp_path / "authority"
+    root.mkdir()
+    ledger = root / "ledger.sqlite"
+    path = tmp_path / "followup.sqlite"
+    pointer = root / "current-reviewed.json"
+    save(pointer, dict(revision=4, authority="a", sha256="p"))
+    names = ["pending","empty","query_review","directory_wait","manual","settled","witness"]
+    with database(path, schema=annual_queue.DDL) as db:
+        db.executemany("""INSERT INTO targets(hostname,year,state,explicit,created,first_seen,due,attempts,result)
+            VALUES(?,1999,?,1,0,0,700,3,?)""", [(s+".org",s,wire(dict(original=s))) for s in names])
+    with database(ledger, schema=discovery_policy.DDL + source_settlement.PUBLICATION_DDL) as db:
+        db.executescript("""INSERT INTO discovery_policy_meta VALUES('source_settlement:published_revision','4');
+            INSERT INTO discovery_policy_meta VALUES('evidence_generation','0');
+            INSERT INTO source_reviewed_publications VALUES(4,'p','p',7,1,100);
+            INSERT INTO source_reviewed_publication_batches VALUES('first',4);""")
+        db.executemany("INSERT INTO discovery_seen VALUES(?,1999,'first',0,'1')", [(s+".org",) for s in names])
+    def update():
+        return annual_fair.reconcile_ledger(tmp_path,path,authority="a")
+    assert update() == 5 and update() == 0
+    with database(ledger) as db:
+        db.executescript("""UPDATE discovery_policy_meta SET value='1' WHERE key='evidence_generation';
+            INSERT INTO discovery_evidence_holds SELECT hostname,year,'sha',4,first_batch,'bad','["held"]','rep'
+                FROM discovery_seen;
+            INSERT INTO discovery_evidence_changes SELECT 1,hostname,year,'sha',4,reasons,'rep'
+                FROM discovery_evidence_holds;""")
+        assert set(annual_fair.covered_masks(db,["pending.org","empty.org"]).values()) == {0}
+    assert update() == 5 and update() == 0
+    with database(path) as db:
+        assert [tuple(r) for r in db.execute("SELECT state,due,attempts,result FROM targets ORDER BY id")] == [
+            (s,700,3,wire(dict(original=s))) for s in names]
+    with database(ledger) as db:
+        db.executescript("""DELETE FROM discovery_evidence_holds WHERE hostname='pending.org';
+            INSERT INTO discovery_evidence_changes VALUES(2,'pending.org',1999,'sha',4,'[]','rep');
+            UPDATE discovery_policy_meta SET value='2' WHERE key='evidence_generation';
+            INSERT INTO discovery_evidence_events VALUES('empty.org',1999,5,'new','good','first','bad','reason','p');
+            INSERT INTO source_reviewed_publications VALUES(5,'q','q',7,1,110);""")
+    assert update() == 1 and update() == 0
+    with database(path) as db:
+        assert [r[0] for r in db.execute("SELECT state FROM targets ORDER BY id LIMIT 2")] == ["covered","empty"]
+    save(pointer,dict(revision=5,authority="a",sha256="q"),replace=True)
+    assert update() == 0  # writer has not yet acknowledged the new published revision
+    with database(ledger) as db:
+        db.execute("UPDATE discovery_policy_meta SET value='5' WHERE key='source_settlement:published_revision'")
+    assert update() == 1 and update() == 0
+    with database(path) as db:
+        assert [r[0] for r in db.execute("SELECT state FROM targets ORDER BY id LIMIT 2")] == ["covered","covered"]
+
+
+def test_legacy_covered_query_history_is_never_retried_as_new(db):
+    outcomes = [("empty", wire(dict(query_scope_complete=True))),
+                ("query_review", wire(dict(reason="invalid_response"))),
+                ("manual", wire(dict(first_witness=dict(statuscode="200")))),
+                ("manual", "unknown"),
+                ("pending", wire(dict(reason="http_error_503")))]
+    for i, (expected, outcome) in enumerate(outcomes):
+        name = f"item{i}.org"
+        add(db, name, 1, 0, state="covered", attempts=3, due=500)
+        db.execute("UPDATE targets SET result=? WHERE hostname=?", (outcome, name))
+        assert annual_fair.restore_uncovered(db, (name, 1997)) == 1
+        assert annual_fair.restore_uncovered(db, (name, 1997)) == 0
+        assert tuple(db.execute("SELECT state,attempts,due,result FROM targets WHERE hostname=?",
+                                (name,)).fetchone()) == (expected, 3, 500, outcome)
+
+
 def test_due_and_state_are_preserved_across_full_batches(db):
     queue = SimpleNamespace(clock=lambda: 100)
     for i in range(25):

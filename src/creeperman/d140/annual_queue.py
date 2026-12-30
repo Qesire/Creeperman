@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..cdx import QUERY_SCOPE, annual_params
 from ..core import YEARS, bit, canonical, host, sha, url_host, weights
-from ..year_masks import accepted_masks, baseline_masks
+from ..year_masks import baseline_masks
 from . import annual_frame as frame, checkpoint, portal
 from .common import bind, database, decode, digest, integer, mkdir, require, wire
 
@@ -232,8 +232,9 @@ class Queue:
         frozen.index.verify_sources()
         bm = baseline_masks(frozen.index, wanted)
         frozen.index.verify_sources()
+        from .annual_fair import covered_masks, narrow
         with portal.readonly(self.root / "authority/ledger.sqlite") as ledger:
-            am = accepted_masks(ledger, wanted)
+            am = covered_masks(ledger, wanted)
         _, _, refs, stats = frame.reconcile(origins, versions, bm, am)
         with portal.readonly(self.root / "inbox.sqlite") as box, database(self.path, write=True) as db:
             require(anchor == checkpoint._anchor(box, seen), "review history changed during projection")
@@ -256,11 +257,10 @@ class Queue:
                 db.execute("INSERT OR IGNORE INTO issue_points VALUES(?,?,?,?,?,?,?,?,?)", (
                     name, year, role, self.units.get(name.rsplit(".", 1)[-1], 0),
                     bid, versions[bid], line, series, timing[bid]))
-            from .annual_fair import narrow
             refs, dated = narrow(box, versions, refs)
             # A dated boost must come from a retained origin on this key.
             # The first-appearance statistic cannot repair conflicting dates.
-            new = store(db, refs, self.clock(), seen, issue_years=dated)
+            new = store(db, refs, self.clock(), seen, issue_years=dated, checked_coverage=True)
             _trust_events(db, box, versions, origins, refs, repaired)
             require(db.execute("""UPDATE progress SET last=?,anchor=?,projected=projected+?,
                 hit_b=hit_b+?,hit_a=hit_a+? WHERE id=1 AND last=?""",
@@ -344,7 +344,7 @@ class Queue:
                     states=states, explicit=explicit, held=held, reviewed=summary["last"])
 
 
-def store(db, refs, now, seen, *, issue_years=frozenset()):
+def store(db, refs, now, seen, *, issue_years=frozenset(), checked_coverage=False):
     """Use dates and adjacent coverage for ordering only. Never infer a capture."""
 
     new = 0
@@ -359,6 +359,13 @@ def store(db, refs, now, seen, *, issue_years=frozenset()):
                             VALUES(?,?,?,'pending',?,?,?)""", (name, year, explicit, now, seen, priority)).rowcount
         target, old, state, previous = db.execute(
             "SELECT id,explicit,state,priority FROM targets WHERE hostname=? AND year=?", (name, year)).fetchone()
+        if state == "covered" and checked_coverage:
+            # This projection has just excluded both B and usable A. Restore
+            # the previous status before deciding whether a stronger origin
+            # can reopen it, even when the annual worker has not yet caught up.
+            from .annual_fair import restore_uncovered
+            restore_uncovered(db, (name, year))
+            state = db.execute("SELECT state FROM targets WHERE id=?", (target,)).fetchone()[0]
         added = False
         for loc in ref["origins"]:
             inserted = db.execute("INSERT OR IGNORE INTO origins VALUES(?,?,?,?,?,?)",

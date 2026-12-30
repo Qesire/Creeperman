@@ -338,13 +338,26 @@ def snapshot(path, ledger, revision, *, now=None):
     now = time.time() if now is None else now
     with portal.readonly(location(path)) as db:
         _attach(db, "book", ledger)
+        from .annual_fair import coverage_source, historical_holds
+        effective = ""
+        if coverage_source(db, attached=True) == "book.discovery_covered":
+            head = db.execute("""SELECT value FROM book.discovery_policy_meta
+                WHERE key='source_settlement:published_revision'""").fetchone()
+            if head and revision is not None and revision < int(head[0]):
+                held = historical_holds(db, revision)
+                if held:
+                    db.create_function("held_at_revision", 2, lambda h, y: (h, y) in held)
+                    effective = "AND NOT held_at_revision(c.host,c.year)"
+            else:
+                effective = """AND EXISTS (SELECT 1 FROM book.discovery_covered k
+                    WHERE k.hostname=c.host AND k.year=c.year)"""
         seq, _, touched, horizon = db.execute("SELECT * FROM cursor").fetchone()[1:]
         result = dict(seq=seq,observed=touched,horizon=horizon,
                       pending=db.execute("SELECT COUNT(*) FROM dirty").fetchone()[0],
                       revision=revision,hosts=0,undated=0,gross=[0,0],same=[0,0],
                       open=[0,0],converted=[0,0],hour=[0,0],years={})
-        for year, anchors, accepted, n, weight, fresh, gain in db.execute("""
-            SELECT c.year,c.anchors,coalesce(p.revision<=?,0),count(*),sum(c.units),
+        for year, anchors, accepted, n, weight, fresh, gain in db.execute(f"""
+            SELECT c.year,c.anchors,coalesce(p.revision<=? {effective},0),count(*),sum(c.units),
               sum(c.at>=?),sum(CASE WHEN c.at>=? THEN c.units ELSE 0 END)
             FROM credits c LEFT JOIN book.discovery_seen s
               ON c.year>0 AND s.hostname=c.host AND s.year=c.year

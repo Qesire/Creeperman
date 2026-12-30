@@ -68,6 +68,91 @@ def test_reject_pointing_to_unrelated_processed_item_before_any_request(tmp_path
     assert not calls
 
 
+def test_held_first_credit_admits_origin_and_waits_only_for_unpublished_repair(tmp_path):
+    from creeperman.d140 import annual_queue, probe
+    from creeperman.d140.common import decode
+    from test_d140_year_http import record
+
+    cfg, inbox, q, _ = planned(tmp_path)
+    site = q.ready(1)[0]
+    key = site["hostname"], site["year"]
+    ledger = inbox.root / "authority/ledger.sqlite"
+    with database(ledger) as db:
+        db.execute("INSERT INTO discovery_seen VALUES(?,?,'first',0,'1')",key)
+        db.execute("INSERT INTO source_reviewed_publication_batches VALUES('first',4)")
+        db.execute("INSERT OR REPLACE INTO discovery_policy_meta VALUES('source_settlement:published_revision','4')")
+        db.execute("""INSERT INTO discovery_evidence_holds
+                   VALUES(?,?,'sha',4,'first','bad','["held"]','rep')""",key)
+    # Original review replay admits the held key despite its historical credit.
+    with database(q.path) as db:
+        db.execute("UPDATE targets SET state='covered' WHERE id=?", (site["id"],))
+        db.execute("UPDATE progress SET last=0,anchor=NULL")
+    fresh = annual_queue.Queue(inbox.root, tmp_path/"new.sqlite")
+    with probe.open_baseline(Path(cfg["baseline"])/"baseline.json") as baseline:
+        for queue in (q, fresh):
+            queue.project(baseline)
+            assert key in {(x["hostname"],x["year"]) for x in queue.ready(20)}
+    locator = q.current(site)
+    annual_service.check_current(q,site,locator,before_request=True)
+    with database(ledger) as db:
+        db.execute("""INSERT INTO discovery_evidence_events
+            VALUES(?,?,5,'replacement','good','first','bad','reason','policy')""",key)
+    window, calls = fake(q, [])
+    assert annual_service.run_one(q,window,site,locator) == "pending"
+    pending = record(q,site["id"])
+    assert not pending["attempts"] and decode(pending["result"])["reason"] == "publication_pending"
+    with database(ledger) as db:
+        db.execute("UPDATE discovery_policy_meta SET value='5' WHERE key='source_settlement:published_revision'")
+    assert annual_service.run_one(q,window,pending,locator) == "covered"
+    covered = record(q,site["id"])
+    assert covered["result"] == pending["result"] and covered["due"] == pending["due"]
+    with database(window.path) as db:
+        assert not calls and db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+
+
+def test_direct_publication_race_keeps_paid_query_and_stalled_draft_releases(tmp_path, monkeypatch):
+    from creeperman.d140 import annual_fair, annual_http
+    from creeperman.d140.common import decode
+    from test_d140_year_http import record
+
+    _, inbox, q, _ = planned(tmp_path)
+    first, second = q.ready(2)
+    ledger = inbox.root / "authority/ledger.sqlite"
+    with database(ledger) as db:
+        db.execute("INSERT OR REPLACE INTO discovery_policy_meta VALUES('source_settlement:published_revision','3')")
+        db.executemany("INSERT INTO discovery_seen VALUES(?,?,?,0,'1')",
+                       [(r["hostname"], r["year"], str(i)) for i, r in enumerate((first, second), 4)])
+    window, calls = fake(q, [1, [cdx.FIELDS, observation(first)], 0, []])
+    query = window.query
+    def publish(row, *args):
+        result = query(row, *args)
+        revision = 4 if row["id"] == first["id"] else 5
+        with database(ledger) as db:
+            db.execute("INSERT INTO source_reviewed_publication_batches VALUES(?,?)", (str(revision), revision))
+            db.execute("UPDATE discovery_policy_meta SET value=? WHERE key='source_settlement:published_revision'",
+                       (str(revision),))
+        return result
+    monkeypatch.setattr(window, "query", publish)
+    for site in (first, second):
+        assert annual_service.run_one(q, window, site, q.current(site)) == "pending"
+    assert not calls
+    for revision, (site, disposition) in enumerate(((first, "witness"), (second, "empty")), 4):
+        pending = record(q, site["id"])
+        assert annual_service.run_one(q, window, pending, q.current(site)) == "covered"
+        covered = record(q, site["id"])
+        assert covered["attempts"] == 1
+        with database(window.path) as db:
+            assert annual_http.replay(db, decode(covered["result"]))["query_scope_complete"]
+        with database(ledger) as db:
+            db.execute("""INSERT INTO discovery_evidence_holds VALUES(?,?,'old',?,?,'bad','["held"]','rep')""",
+                       (site["hostname"], site["year"], revision, str(revision)))
+            assert annual_fair.covered_masks(db, [site["hostname"]])[site["hostname"]] == 0
+        with database(q.path) as db:
+            assert annual_fair.restore_uncovered(db, (site["hostname"], site["year"])) == 1
+        assert record(q, site["id"])["state"] == disposition
+    assert len(calls) == 5
+
+
 def test_direct_review_precedes_network_once_per_turn_and_releases_on_stall(tmp_path):
     from creeperman.d140 import annual_fair, printed_schedule, printed_sites
     from creeperman.d140.common import decode, fingerprint, wire

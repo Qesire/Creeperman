@@ -80,6 +80,36 @@ def view(q,revision=4):
     return co.snapshot(q.path,q.root/"ledger.sqlite",revision,now=1400)
 
 
+def test_held_credit_remains_open_until_usable_replacement(q):
+    from creeperman.discovery_policy import DDL
+
+    add(q,1,10)
+    add(q,2,12)
+    co.Pool(q).tick()
+    with database(q.root/"ledger.sqlite",schema=DDL) as db:
+        db.execute("INSERT INTO discovery_seen VALUES('abc.net',1998,'first')")
+        db.execute("INSERT INTO source_reviewed_publication_batches VALUES('first',4)")
+        db.execute("INSERT INTO discovery_policy_meta VALUES('source_settlement:published_revision','4')")
+        db.execute("""INSERT INTO discovery_evidence_holds
+                   VALUES('abc.net',1998,'sha',4,'first','bad','["held"]','rep')""")
+        db.execute("""INSERT INTO discovery_evidence_events
+                   VALUES('abc.net',1998,5,'replacement','good','first','bad','reason','policy')""")
+    assert view(q)["converted"] == [0,0] and view(q)["open"] == [1,6034]
+    with database(q.root/"ledger.sqlite") as db:
+        db.execute("UPDATE discovery_policy_meta SET value='5' WHERE key='source_settlement:published_revision'")
+    assert view(q,5)["converted"] == [1,6034] and view(q,5)["open"] == [0,0]
+    assert view(q,4)["converted"] == [0,0]
+    # A later release must not retroactively convert the previously held lead.
+    with database(q.root/"ledger.sqlite") as db:
+        raw = '{"proof":"first"}'
+        db.execute("INSERT INTO discovery_reviewed_records VALUES('first','abc.net',1998,'bad',?)", (raw,))
+        db.execute("DELETE FROM discovery_evidence_holds")
+        db.executemany("""INSERT INTO discovery_evidence_changes VALUES(?,'abc.net',1998,?,?,?,'rep')""",
+                       [(1,h(raw),4,'["held"]'), (2,h(raw),5,'[]')])
+    assert view(q,4)["converted"] == [0,0]
+    assert view(q,5)["converted"] == [1,6034]
+
+
 def test_time_and_edition_distinct_replay_no_network_and_exact_conversion(q):
     add(q,1,10)
     add(q,2,12)

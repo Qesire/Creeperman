@@ -1,10 +1,11 @@
 """Scheduling hints never replace either an edition decision or a CDX witness."""
 import hashlib
+import json
 import re
 import sqlite3
 from itertools import groupby
 
-from ..core import YEARS
+from ..core import YEARS, bit
 from .common import database, decode, digest, fingerprint, require
 
 
@@ -202,6 +203,113 @@ def printed_turn(queue, row, now):
         return None
 
 
+def coverage_source(ledger, *, attached=False):
+    """The writer selects usable evidence. Pre-upgrade ledgers only expose first credits."""
+    prefix = "book." if attached else ""
+    exists = ledger.execute(f"""SELECT 1 FROM {prefix}sqlite_master
+                            WHERE type='view' AND name='discovery_covered'""").fetchone()
+    return prefix + ("discovery_covered" if exists else "discovery_seen")
+
+
+def covered_masks(ledger, names):
+    source = coverage_source(ledger)
+    keys = sorted(set(names))
+    masks = dict.fromkeys(keys, 0)
+    for start in range(0, len(keys), 400):
+        chunk = keys[start:start+400]
+        placeholders = ",".join("?" for _ in chunk)
+        for name, year in ledger.execute(f"SELECT hostname,year FROM {source} WHERE hostname IN ({placeholders})",
+                                         chunk):
+            masks[name] |= bit(year)
+    return masks
+
+
+def historical_holds(db, revision):
+    """Resolve only quarantined keys at an older publication in the attached ledger."""
+    holds = {(h, y, sha): (batch, eid) for h, y, sha, batch, eid in db.execute("""
+        SELECT hostname,year,record_sha256,batch_id,evidence_id FROM book.discovery_evidence_holds
+        WHERE revision<=?""", (revision,))}
+    if db.execute("SELECT 1 FROM book.sqlite_master WHERE name='discovery_evidence_changes'").fetchone():
+        # A currently released proof can have been held at the displayed revision.
+        for h, y, sha, reasons in db.execute("""SELECT hostname,year,record_sha256,reasons
+                FROM book.discovery_evidence_changes WHERE revision<=? ORDER BY generation""", (revision,)):
+            if json.loads(reasons):
+                holds.setdefault((h, y, sha), None)
+            else:
+                holds.pop((h, y, sha), None)
+    blocked = set()
+    for (name, year, sha), proof in holds.items():
+        selected = db.execute("""SELECT coalesce(e.batch_id,s.first_batch),e.evidence_id
+            FROM book.discovery_seen s LEFT JOIN book.discovery_evidence_events e
+            ON e.hostname=s.hostname AND e.year=s.year AND e.revision<=?
+            WHERE s.hostname=? AND s.year=? ORDER BY e.revision DESC LIMIT 1""",
+            (revision, name, year)).fetchone()
+        if not selected:
+            continue
+        batch, evidence = selected
+        if proof is not None:
+            if batch == proof[0] and (evidence is None or evidence == proof[1]):
+                blocked.add((name, year))
+            continue
+        # The changes log binds releases to record bytes, not the current selection.
+        raw = db.execute("""SELECT min(record) FROM book.discovery_reviewed_records
+            WHERE batch_id=? AND hostname=? AND year=? AND (? IS NULL OR evidence_id=?)""",
+            (batch, name, year, evidence, evidence)).fetchone()[0]
+        if not raw or hashlib.sha256(raw.encode()).hexdigest() == sha:
+            blocked.add((name, year))
+    return blocked
+
+
+COVERAGE_PRIOR = """CREATE TABLE IF NOT EXISTS coverage_prior(
+    hostname TEXT,year INTEGER,state TEXT,PRIMARY KEY(hostname,year)) WITHOUT ROWID"""
+
+
+def requires_review(reason):
+    return (reason.startswith(("invalid_response", "truncated_response", "oversized_response",
+                               "redirect_outside_grant", "ambiguous_http_metadata", "invalid_robots_redirect"))
+            or reason in ("http_error_400", "http_error_404", "http_error_410", "http_error_422"))
+
+
+def cover_targets(db, batch):
+    """Remember each original disposition without touching its query history."""
+    db.execute(COVERAGE_PRIOR)
+    states = """state IN ('pending','directory_wait','empty','origin_review','query_review',
+                           'superseded','manual')"""
+    db.executemany(f"""INSERT OR IGNORE INTO coverage_prior SELECT hostname,year,state FROM targets
+                   WHERE hostname=? AND year=? AND {states}""", batch)
+    return db.executemany(f"""UPDATE targets SET state='covered'
+                          WHERE hostname=? AND year=? AND {states}""", batch).rowcount
+
+
+def restore_uncovered(db, key):
+    """Restore only the old target, never infer another year or invalidate paid results."""
+    row = db.execute("""SELECT * FROM targets WHERE hostname=? AND year=? AND state='covered'""", key).fetchone()
+    if not row:
+        return 0
+    db.execute(COVERAGE_PRIOR)
+    saved = db.execute("SELECT state FROM coverage_prior WHERE hostname=? AND year=?", key).fetchone()
+    if saved:
+        state = saved[0]
+    else:
+        # Older workers overwrote state. A retained completed traversal
+        # must not cause another search, including after a later quarantine.
+        state = "pending"
+        if row["result"]:
+            try:
+                outcome = decode(row["result"])
+            except (TypeError, ValueError):
+                outcome = None
+            if not isinstance(outcome, dict) or outcome.get("first_witness"):
+                state = "manual"
+            elif outcome.get("query_scope_complete"):
+                state = "empty"
+            elif requires_review(str(outcome.get("reason", ""))):
+                state = "query_review"
+    db.execute("DELETE FROM coverage_prior WHERE hostname=? AND year=?", key)
+    return db.execute("UPDATE targets SET state=? WHERE hostname=? AND year=? AND state='covered'",
+                      (state, *key)).rowcount
+
+
 def reconcile_ledger(root, path, *, authority=None):
     """Recognize accepted host-years via the annual service's exact A predicate."""
     from . import portal
@@ -221,16 +329,33 @@ def reconcile_ledger(root, path, *, authority=None):
             rev = ledger.execute("SELECT max(revision) FROM source_reviewed_publications").fetchone()[0]
         if rev is None:
             return 0
+        source = coverage_source(ledger)
+        tables = {r[0] for r in ledger.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                                                AND name LIKE 'discovery_%'""")}
+        meta = {}
+        if "discovery_policy_meta" in tables:
+            meta = dict(ledger.execute("""SELECT key,value FROM discovery_policy_meta
+                WHERE key IN ('source_settlement:published_revision','evidence_generation')"""))
+            if int(meta.get("source_settlement:published_revision", rev)) != rev:
+                return 0  # pointer turnover, retry using one consistent publication
+        generation = int(meta.get("evidence_generation", 0))
+        log = "discovery_evidence_changes" in tables and "evidence_generation" in meta
         with database(path) as db:
             db.execute("CREATE TABLE IF NOT EXISTS coverage_cursor(id INTEGER PRIMARY KEY, revision INTEGER)")
             # v1 checked only pending and directory_wait. Revisit earlier
             # publications once to include completed negatives and holds.
             prior = db.execute("SELECT revision FROM coverage_cursor WHERE id=2").fetchone()
-            if prior and prior[0] == rev:
+            previous = db.execute("SELECT revision FROM coverage_cursor WHERE id=3").fetchone()
+            if prior and prior[0] == rev and (source == "discovery_seen" or
+                    previous and previous[0] == generation and log):
                 return 0
         if prior and prior[0] > rev:
             raise ValueError("publication history moved backwards")
-        if prior and ledger.execute("SELECT 1 FROM sqlite_master WHERE name='discovery_batch_keys'").fetchone():
+        if previous and previous[0] > generation:
+            raise ValueError("evidence history moved backwards")
+        if prior and prior[0] == rev:
+            hits = []
+        elif prior and "discovery_batch_keys" in tables:
             hits = list(ledger.execute("""SELECT s.hostname,s.year FROM source_reviewed_publication_batches j
                 CROSS JOIN discovery_batch_keys k ON k.batch_id=j.batch_id
                 CROSS JOIN discovery_seen s ON s.hostname=k.hostname AND s.year=k.year AND s.first_batch=j.batch_id
@@ -239,14 +364,39 @@ def reconcile_ledger(root, path, *, authority=None):
             hits = list(ledger.execute("""SELECT s.hostname,s.year FROM discovery_seen s
                        JOIN source_reviewed_publication_batches j ON j.batch_id=s.first_batch
                        WHERE j.revision>? AND j.revision<=?""", (prior[0] if prior else -1, rev)))
+        affected = set()
+        # A quarantine or release need not publish a new first credit.
+        # On upgrade visit the small hold set once, then only its changes.
+        if log:
+            affected.update(map(tuple, ledger.execute("""SELECT hostname,year FROM discovery_evidence_changes
+                WHERE generation>? AND generation<=?""", (previous[0] if previous else 0, generation))))
+        if (not log or not previous) and "discovery_evidence_holds" in tables:
+            affected.update(map(tuple, ledger.execute("SELECT hostname,year FROM discovery_evidence_holds")))
+        if "discovery_evidence_events" in tables:
+            start = prior[0] if prior and previous else -1
+            if start < rev:
+                affected.update(map(tuple, ledger.execute("""SELECT hostname,year FROM discovery_evidence_events
+                    WHERE revision>? AND revision<=?""", (start, rev))))
+        if source == "discovery_covered":
+            # First credits may already be held by the time a worker catches up.
+            affected.update(map(tuple,hits))
+            hits, reopen = [], []
+            masks = covered_masks(ledger, (key[0] for key in affected))
+            for key in affected:
+                (hits if masks[key[0]] & bit(key[1]) else reopen).append(key)
+        else:
+            reopen = []
     changed = 0
     for offset in range(0, len(hits), 256):
         with database(path, write=True) as db:
-            changed += db.executemany("""UPDATE targets SET state='covered',due=0
-                        WHERE hostname=? AND year=? AND state IN ('pending','directory_wait','empty',
-                            'origin_review','query_review','superseded','manual')""",
-                                      hits[offset:offset+256]).rowcount
+            changed += cover_targets(db, hits[offset:offset+256])
+    for offset in range(0, len(reopen), 256):
+        with database(path, write=True) as db:
+            changed += sum(restore_uncovered(db, key) for key in reopen[offset:offset+256])
     with database(path, write=True) as db:
         db.execute("""INSERT INTO coverage_cursor VALUES(2,?) ON CONFLICT(id)
                    DO UPDATE SET revision=max(revision,excluded.revision)""", (rev,))
+        if source == "discovery_covered":
+            db.execute("""INSERT INTO coverage_cursor VALUES(3,?) ON CONFLICT(id)
+                       DO UPDATE SET revision=max(revision,excluded.revision)""", (generation,))
     return changed

@@ -5,9 +5,7 @@ import shutil
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from .. import annual, cdx
-from ..core import bit
 from ..runtime_resources import available_memory
-from ..year_masks import accepted_mask
 from . import annual_fair, annual_http, annual_queue, annual_signals, portal, probe, resources
 from .common import MIB, database, decode, require, wire
 
@@ -16,25 +14,42 @@ class Disposition(Exception):
     pass
 
 
-def check_current(q, row, locator):
+def check_current(q, row, locator, *, before_request=False):
+    pending = None
     with portal.readonly(q.root / "authority/ledger.sqlite") as ledger:
-        if accepted_mask(ledger, row["hostname"]) & bit(row["year"]):
+        source = annual_fair.coverage_source(ledger)
+        key = row["hostname"], row["year"]
+        if ledger.execute(f"SELECT 1 FROM {source} WHERE hostname=? AND year=?", key).fetchone():
             raise Disposition("covered")
+        if before_request and source == "discovery_covered":
+            pending = ledger.execute("""
+                SELECT s.first_batch, max(e.revision) FROM discovery_seen s
+                JOIN discovery_policy_meta m ON m.key='source_settlement:published_revision'
+                LEFT JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch
+                LEFT JOIN discovery_evidence_events e ON e.hostname=s.hostname AND e.year=s.year
+                  AND e.revision>CAST(m.value AS INTEGER)
+                WHERE s.hostname=? AND s.year=? AND (p.revision IS NULL OR p.revision>CAST(m.value AS INTEGER)
+                    OR e.revision IS NOT NULL) GROUP BY s.first_batch""", key).fetchone()
     with portal.readonly(q.root / "inbox.sqlite") as box:
         if not box.execute("""SELECT 1 FROM incoming WHERE batch_id=? AND state='PROCESSED'
                           AND json_extract(result,'$.review_version')=?""",
                            (locator["batch"], locator["version"])).fetchone():
             raise Disposition("superseded")
+    return list(pending) if pending else None
 
 
 def run_one(q, window, row, locator):
     result, due, increment = None, 0, 1
-    direct = None
+    prior = decode(row["result"]) if row["result"] else {}
+    direct = publication = None
 
     def before():
-        nonlocal direct
-        check_current(q, row, locator)
+        nonlocal direct, publication
+        publication = check_current(q, row, locator, before_request=True)
         now = window.clock()
+        # One turn for the same unpublished receipt, even after restart.
+        if publication and publication != prior.get("publication"):
+            raise annual_http.Wait("publication_pending", now + 10)
         direct = annual_fair.printed_turn(q, row, now)
         if direct:
             raise annual_http.Wait("direct_review", now + 120)
@@ -60,9 +75,7 @@ def run_one(q, window, row, locator):
     except annual.Unfinished as stop:
         reason = str(stop)
         state = "pending"
-        if (reason.startswith(("invalid_response", "truncated_response", "oversized_response",
-                               "redirect_outside_grant", "ambiguous_http_metadata", "invalid_robots_redirect"))
-                or reason in ("http_error_400", "http_error_404", "http_error_410", "http_error_422")):
+        if annual_fair.requires_review(reason):
             state = "query_review"
         else:
             control = window.ready()
@@ -76,11 +89,25 @@ def run_one(q, window, row, locator):
     if state == "pending":
         # A service cooldown between page attempts cannot extend the
         # grace period of an unchanged, stalled local review.
-        deferred = direct or (decode(row["result"]).get("direct_review") if row["result"] else None)
+        deferred = direct or prior.get("direct_review")
         if deferred:
             result["direct_review"] = deferred
+        if publication:
+            result["publication"] = publication
     with database(q.path, write=True) as db:
-        if db.execute("SELECT 1 FROM targets WHERE id=? AND state='covered'", (row["id"],)).fetchone():
+        covered = db.execute("SELECT 1 FROM targets WHERE id=? AND state='covered'", (row["id"],)).fetchone()
+        if covered or state == "covered":
+            key = row["hostname"], row["year"]
+            if not covered:
+                require(annual_fair.cover_targets(db, [key]), "annual target status conflict")
+            # A direct settlement may win while the final page is in flight.
+            # Keep the paid result for a subsequent hold, without another query.
+            if result and result.get("query_scope_complete"):
+                restored = "witness" if "first_witness" in result else "empty"
+                db.execute(annual_fair.COVERAGE_PRIOR)
+                db.execute("INSERT OR REPLACE INTO coverage_prior VALUES(?,?,?)", (*key, restored))
+                db.execute("UPDATE targets SET attempts=attempts+1,result=? WHERE id=?",
+                           (wire(result), row["id"]))
             return "covered"
         require(db.execute("""UPDATE targets SET state=?,due=?,attempts=attempts+?,result=?
                     WHERE id=? AND state='pending'""",
