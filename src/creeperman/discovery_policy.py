@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS discovery_evidence_changes(
  reasons TEXT NOT NULL,report_sha256 TEXT NOT NULL,PRIMARY KEY(generation,hostname,year)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS source_reviewed_publication_batches(
  batch_id TEXT PRIMARY KEY,revision INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS published_batches_by_revision ON source_reviewed_publication_batches(revision,batch_id);
 -- First credit is permanent. A hold applies to the selected proof alone.
 CREATE VIEW IF NOT EXISTS discovery_covered AS
  SELECT s.hostname,s.year FROM discovery_seen s

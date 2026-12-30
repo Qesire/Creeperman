@@ -39,6 +39,34 @@ CREATE TABLE IF NOT EXISTS source_reviewed_publication_batches(
 """
 
 
+def _station_stamp(path):
+    info = path.stat()
+    program = path.with_name("program.json")
+    pin = sha(program) if program.is_file() and not program.is_symlink() else None
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, pin]
+
+
+def audit_due(root):
+    """A changed local audit is work for the existing writer, even with no new awards."""
+    path = Path.cwd() / "private/cloud/search-factory/frozen-audit.json"
+    if (root.resolve() != Path.cwd()/"state/consumer" or not (root/"WRITER").is_file()
+            or not path.is_file() or path.is_symlink()):
+        return False
+    ledger = root/"authority/ledger.sqlite"
+    with closing(sqlite3.connect(ledger.resolve().as_uri()+"?mode=ro", uri=True, timeout=3)) as db:
+        db.execute("BEGIN")
+        row = db.execute("SELECT value FROM discovery_policy_meta WHERE key='source_settlement:station_audit'").fetchone()
+        if not row or json.loads(row[0]).get("stamp", [])[:-1] != _station_stamp(path):
+            return True
+        # Interrupted after marking evidence dirty or before pointer turnover.
+        if db.execute("SELECT 1 FROM discovery_evidence_pending LIMIT 1").fetchone():
+            return True
+        meta = dict(db.execute("""SELECT key,value FROM discovery_policy_meta WHERE key IN
+                  ('source_settlement:published_revision','reviewed_revision','source_settlement:pending_publication')"""))
+        return ("source_settlement:pending_publication" in meta or
+                int(meta.get("reviewed_revision", 0)) > int(meta.get("source_settlement:published_revision", 0)))
+
+
 def _has_table(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
 
@@ -996,12 +1024,8 @@ class Coordinator:
         path = Path.cwd() / "private/cloud/search-factory/frozen-audit.json"
         if not path.is_file() or path.is_symlink():
             return
-        program = path.with_name("program.json")
         def identity():
-            info = path.stat()
-            pin = sha(program) if program.is_file() and not program.is_symlink() else None
-            return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
-                    self.review.policy_sha256, pin]
+            return _station_stamp(path) + [self.review.policy_sha256]
         stamp = identity()
         old = self._meta("station_audit") or {}
         if old.get("stamp") == stamp:
@@ -1016,7 +1040,7 @@ class Coordinator:
             report = json.loads(path.read_bytes())
             if stamp != identity():
                 return
-            if report.get("program") is not None and report["program"] != stamp[-1]:
+            if report.get("program") is not None and report["program"] != stamp[-2]:
                 raise ValueError("different station audit program")
             # Only evidence, authority and snapshot identity matter. A new
             # observation time must not trigger another replay of the same A.

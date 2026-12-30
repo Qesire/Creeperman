@@ -225,7 +225,10 @@ def test_only_fenced_writer_applies_lagged_legacy_audit_once(configured,tmp_path
         assert c.publish_reviewed() is None and c._meta("station_audit")["rejected"] == "ValueError"
         assert not c.f.db.execute("SELECT 1 FROM discovery_evidence_holds").fetchone()
         station.write_bytes(canonical(report))
+        from creeperman.source_settlement import audit_due
+        assert audit_due(root)
         published = c.publish_reviewed()
+        assert not audit_due(root)
         assert published["host_years"] == 3 and published["revision"] > first["revision"]
         assert c._meta("station_audit")["inserted"] == 1
         assert c.f.db.execute("SELECT evidence_id FROM discovery_evidence_events").fetchone()[0] == "independent"
@@ -233,7 +236,8 @@ def test_only_fenced_writer_applies_lagged_legacy_audit_once(configured,tmp_path
         monkeypatch.setattr(c,"reconcile_reviewed",lambda *_:pytest.fail("same audit replayed"))
         assert c.publish_reviewed() is None
         station.write_bytes(canonical(dict(report,at=time.time())))
-        assert c.publish_reviewed() is None
+        assert audit_due(root)
+        assert c.publish_reviewed() is None and not audit_due(root)
         assert reviewed_holds(c.f.db) == set()
 
 
@@ -318,3 +322,26 @@ def test_coverage_follows_published_revision_during_interrupted_swap(configured,
         assert not db.execute("SELECT 1 FROM discovery_covered").fetchone()
     with closing(Coordinator(config)) as c:
         assert c.f.db.execute("SELECT 1 FROM discovery_covered").fetchone()
+
+
+def test_idle_edition_drain_uses_the_existing_fence_and_coordinator(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from creeperman.d140 import edition_awards as awards
+    events = []
+    inbox = SimpleNamespace(root=tmp_path,path=tmp_path/"inbox.sqlite")
+    with closing(sqlite3.connect(inbox.path)) as db:
+        db.execute("CREATE TABLE settlement_round(id)")
+    def poll():
+        return awards.drain(inbox, {}, tmp_path/"unused", fence=lambda: events.append("fence"), limit=1)
+    assert poll() is None and not events
+    monkeypatch.setattr(awards, "audit_due", lambda root: True)
+    monkeypatch.setattr(awards.local, "_configuration", lambda *_: {})
+    monkeypatch.setattr(awards, "Coordinator", lambda _: SimpleNamespace(
+        publish_reviewed=lambda: events.append("publish"), close=lambda: events.append("closed")))
+    (tmp_path/"authority").mkdir()
+    (tmp_path/"authority/frozen.json").write_bytes(b"{}")
+    assert poll() is None and events == ["fence", "fence", "publish", "closed"]
+    events.clear()
+    with closing(sqlite3.connect(inbox.path)) as db, db:
+        db.execute("INSERT INTO settlement_round VALUES(1)")
+    assert poll() is None and events == ["fence"]

@@ -48,9 +48,12 @@ def periodical_reader(installed, source):
 PROOF_MODULES = {"discovery_policy", "source_review", "source_settlement"}
 
 
+PROOF_BUILDS = (PROOF_MODULES, PROOF_MODULES | {"d140/edition_awards"})
+
+
 def proof_deployment(files, audit):
     """Only permit the three-module migration after an isolated historical projection."""
-    verify(set(files) == PROOF_MODULES and audit and
+    verify(set(files) in PROOF_BUILDS and audit and
            audit["schema"] == "d141.offline-evidence-precheck.v1" and
            audit["duplicate_publish"] is False and audit["new_income"] == 0 and
            audit["membership"] > 0 and audit["controller_revision"] >= audit["audit_revision"] and
@@ -69,7 +72,7 @@ def activate(launcher, expected, files, *, audit=None):
     elif set(files) in ({"annual_queue","corroboration"},{"annual_fair"},
                          {"annual_fair","annual_queue","corroboration"}):
         role="annualplan"
-    elif set(files)==PROOF_MODULES:
+    elif set(files) in PROOF_BUILDS:
         role="writer"
         audit=proof_deployment(files,audit)
     elif set(files) in ({"d140/native"}, {"source_review","source_directory_rules","d140/printed_sites",
@@ -96,7 +99,7 @@ def activate(launcher, expected, files, *, audit=None):
     verify(sha(wheel.read_bytes()) == pin.decode() and not wheel.is_symlink(),"base wheel changed")
     with zipfile.ZipFile(wheel) as z:
         members={k:z.read(k) for k in z.namelist() if not k.endswith("/")}
-    if set(files)==PROOF_MODULES:
+    if set(files) in PROOF_BUILDS:
         for key in ("competition_export","d140.directory_pattern"):
             verify(sha(members["creeperman/"+key.replace(".","/")+".py"])==audit["modules"][key],
                    "wrong projection runtime")

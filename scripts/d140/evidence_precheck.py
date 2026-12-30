@@ -69,6 +69,14 @@ def load(args, scratch):
         hashes[name] = sha(path)
     require(hashes["competition_export"].startswith(args.expect_export)
             and hashes["d140.directory_pattern"].startswith(args.expect_pattern), "wrong base writer dependencies")
+    edition = args.overlay/"edition_awards.py"
+    if edition.is_file():
+        import creeperman.d140 as engine
+        require("creeperman.d140.edition_awards" not in sys.modules, "edition reader already loaded")
+        engine.__path__.insert(0, str(args.overlay.resolve()))
+        mod = importlib.import_module("creeperman.d140.edition_awards")
+        require(Path(mod.__file__).resolve()==edition.resolve(), "different edition overlay")
+        hashes["d140/edition_awards"] = sha(edition)
     return hashes
 
 
@@ -159,11 +167,15 @@ def run(args, scratch):
         c.export_reviewed_snapshot(head["sha256"], root/head["ledger"])
         require(sha(root/head["ledger"]) == head["sha256"], "old publication not reproducible")
         with temporary_cwd(scratch):
+            if "d140/edition_awards" in hashes:
+                require(settlement.audit_due(root.parent), "idle writer did not see station audit")
             published = c.publish_reviewed()
             outcome = c._meta("station_audit")
             require(outcome and not outcome.get("rejected") and outcome["revision"] == report["revision"],
                     "station audit rejected or inactive")
             require(c.publish_reviewed() is None, "repair is not idempotent")
+            if "d140/edition_awards" in hashes:
+                require(not settlement.audit_due(root.parent), "idle writer keeps scheduling the same audit")
         final = read(pointer)
         require(before == income(db), "first credit changed")
         require(head["host_years"] == final["host_years"] and head["membership_sha256"] == final["membership_sha256"],

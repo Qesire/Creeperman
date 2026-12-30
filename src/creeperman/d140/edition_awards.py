@@ -8,6 +8,7 @@ to a selector from that packet. No CDX window or archive query is needed.
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import time
 from contextlib import closing
@@ -18,7 +19,7 @@ from .. import source_directory_rules, source_review
 from ..competition_export import _classify
 from ..core import canonical
 from ..locking import collector_lock
-from ..source_settlement import Coordinator, _directory
+from ..source_settlement import Coordinator, _directory, audit_due
 from . import local, native, portal, transported
 from .common import decode, digest, fingerprint, require, save, sha
 
@@ -258,7 +259,7 @@ def _group(inbox, settings, requests, fence, invalid):
     transaction, the ownership fence or a file write propagate to the supervisor.
     Immutable intents remain replayable if interrupted between imports and receipts.
     """
-    if not requests:
+    if not requests and not audit_due(inbox.root):
         return []
     pending = []
     with collector_lock(inbox.root / "settlement"):
@@ -292,10 +293,10 @@ def _group(inbox, settings, requests, fence, invalid):
                 save(parent / "approved.json", plan)
                 stats = _award(c, plan, rows)
                 pending.append((plan, [r["evidence_id"] for r in rows], stats, parent))
-            if not pending:
-                return []
             fence()
             c.publish_reviewed()
+            if not pending:
+                return []
             published = c._meta("published_sha256")
             fence()
             stamps = _credits(c, pending)
@@ -312,12 +313,17 @@ def _pending(inbox, directory):
     if not directory.is_dir():
         return
     require(not directory.is_symlink(), "symlinked edition requests")
-    for path in sorted(directory.glob("*.json")):
-        if len(path.stem) != 64 or any(ch not in "0123456789abcdef" for ch in path.stem):
+    # Directory entries are intents. Only the actual terminal receipt closes
+    # one, including after a crash between the credit and receipt writes.
+    receipts = os.fspath(paths(inbox)) + os.sep
+    held = os.fspath(directory.parent / "edition-held") + os.sep
+    for name in sorted(os.listdir(directory)):
+        if len(name) != 69 or not name.endswith(".json"):
             continue
-        if not (paths(inbox) / path.stem / "settled.json").is_file() and not (
-                directory.parent / "edition-held" / path.name).exists():
-            yield path
+        key = name[:-5]
+        if not os.path.isfile(receipts + key + os.sep + "settled.json") and not os.path.isfile(held + name):
+            if all(ch in "0123456789abcdef" for ch in key):
+                yield directory / name
 
 
 def next_request(inbox, directory):
@@ -329,8 +335,6 @@ def drain(inbox, settings, directory, *, fence, limit):
     from .common import integer
 
     requests = list(islice(_pending(inbox, directory), integer(limit, 1)))
-    if not requests:
-        return None
     held = []
 
     def quarantine(request, error):
