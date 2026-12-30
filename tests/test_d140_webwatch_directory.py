@@ -204,3 +204,22 @@ def test_webwatch_short_review_within_one_windows_tick(tmp_path, monkeypatch, el
     else:
         [plan], _ = editions.compile_plans(**args, prior=set())
         assert plan["review_cost"] == dict(requests=0, bytes=0, wall_millis=expected_ms)
+
+
+def test_second_position_is_usable_after_first_fails(tmp_path, monkeypatch):
+    args = _packet(tmp_path, document(row(), row()))
+    decisions = editions.edition_awards.decisions
+    failed = []
+
+    def verify(packet, plan, context, frozen):
+        if not failed:
+            failed.append(plan["entries"][0]["selector"]["position"])
+            raise ValueError("failed directory qualification")
+        return decisions(packet, plan, context, frozen)
+
+    monkeypatch.setattr(editions.edition_awards, "decisions", verify)
+    [plan], stats = editions.compile_plans(**args, prior=set())
+    assert stats["policy_rejected"] == stats["proposed"] == 1
+    assert plan["entries"][0]["selector"]["position"] != failed[0]
+    plans, stats = editions.compile_plans(**args, prior={(1997,"library.example.org")})
+    assert not plans and stats["duplicate"] == stats["accepted"] == 1

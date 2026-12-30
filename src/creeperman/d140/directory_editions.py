@@ -106,10 +106,17 @@ def compile_plans(packets, body, context, frozen, prior, *, reviewer, receipt, c
         if len(refs.get(key, ())) != 1:
             stats["ambiguous"] += 1
             continue
+        # B and effective A cover a key regardless of the occurrence.
+        # An unverified position can never consume that key.
+        if pair in seen:
+            stats["duplicate"] += 1
+            continue
         if context.index.contains(year, host):
+            seen.add(pair)
             stats["baseline"] += 1
             continue
         if pair in prior:
+            seen.add(pair)
             stats["accepted"] += 1
             continue
         part, line, row_hash = refs[key][0]

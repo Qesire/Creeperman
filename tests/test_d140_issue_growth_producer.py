@@ -104,7 +104,8 @@ def test_recovery_keeps_frozen_decision_after_switch_changes(tmp_path, monkeypat
     if original:
         _switch(producer, families=["isp"], years=[1999])
 
-    def interrupt(*args):
+    def interrupt(*args, fresh_sample):
+        assert fresh_sample is True
         raise OSError("interrupted before stage")
 
     with monkeypatch.context() as patch:
