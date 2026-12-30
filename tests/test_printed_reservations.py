@@ -59,3 +59,39 @@ def test_held_foreign_request_releases_only_its_uncredited_keys(tmp_path, overla
     assert run()["checked"] == 0 and drain()["net"] == overlap
     assert set(current(inbox.root)) == {(h, 1999) for h in EXPECTED}
     assert not run()["checked"] and drain() is None
+
+
+def test_mixed_own_hold_never_replays_rejected_keys_after_another_wait(tmp_path):
+    settings, inbox, item, _, _ = _packet(tmp_path, SITES)
+    frozen = sha(inbox.root / "authority/frozen.json")
+    journal, approved = tmp_path / "flow.sqlite", tmp_path / "edition-approved"
+    with _context(settings, inbox) as ctx:
+        plan = printed_sites.compile_plan(item, ctx, frozen, set())
+    other = dict(plan, batch="a"*64, entries=plan["entries"][:2])
+    foreign = approved / (fingerprint(other)+".json")
+    save(foreign, other)
+    reserved = {e["selector"]["hostname"] for e in other["entries"]}
+    def run():
+        with _context(settings, inbox) as ctx:
+            return printed_sites.submit(inbox,ctx,frozen,None,journal,approved,limit=3,seconds=10)
+    assert run()["entries"] == len(EXPECTED)-2
+    own, = [p for p in edition_awards._pending(inbox, approved) if p != foreign]
+    held = approved.parent/"edition-held"/own.name
+    save(held, dict(approval=foreign.stem,state="blocked"))
+    assert run()["invalid_hold"] == 1
+    save(held, dict(approval=own.stem,state="blocked"), replace=True)
+    # The writer rejected our subset, while the foreign reservation remains.
+    waiting = run()
+    assert waiting["checked"] == 1 and waiting["approvals"] == 0
+    with database(journal) as db:
+        assert db.execute("SELECT approval FROM printed").fetchone()[0] is None
+        assert {r[0] for r in db.execute("SELECT hostname FROM printed_held")} == EXPECTED-reserved
+    assert edition_awards.drain(inbox,settings,approved,fence=lambda:None,limit=3)["held_edition"] == foreign.stem
+    resumed = run()
+    assert resumed["approvals"] == 1 and resumed["entries"] == 2
+    request, = edition_awards._pending(inbox, approved)
+    assert {e["selector"]["hostname"] for e in decode(request.read_bytes())["entries"]} == reserved
+    assert edition_awards.drain(inbox,settings,approved,fence=lambda:None,limit=3)["net"] == 2
+    assert set(current(inbox.root)) == {(host,1999) for host in reserved}
+    assert not run()["checked"]
+    assert len(list(approved.glob("*.json"))) == 3

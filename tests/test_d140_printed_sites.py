@@ -217,6 +217,76 @@ def test_single_slot_turns_keep_unmarked_and_retry_work_live(tmp_path,monkeypatc
             offered.append(next(offers)[0])
     assert offered == ["explicit","new","explicit","ordinary","explicit","failed"]
     assert counts["offered"] == [3,1,1,1]
+    # The first hint must be delivered before even reading cold records
+    # from a lower-priority lane. An expensive sibling cannot consume its turn.
+    monkeypatch.setattr(printed_schedule,"_rank",lambda *_:pytest.fail("premature cold read"))
+    with closing(printed_schedule._offers(inbox,journal,time.time(),time.monotonic()+5,counts)) as offers:
+        assert next(offers) == ("explicit","v")
+
+
+def test_ready_cold_receipt_decoded_once_without_restore_or_reclassification(tmp_path, monkeypatch):
+    settings, inbox, item, _, _ = _packet(tmp_path,b"See https://alpha.org/\n")
+    folder = inbox.root/"reviews"/item["job"]/item["version"]
+    assert review_store.ingest(inbox.root,floor=0)["inserted"] == 1
+    os.utime(folder,(1,1))
+    assert review_store.cool(inbox.root) == 1 and not folder.exists()
+    calls = []
+    decode_packet = review_store._decode
+    def counted(row):
+        calls.append(row["batch"])
+        return decode_packet(row)
+    monkeypatch.setattr(review_store,"_decode",counted)
+    monkeypatch.setattr(review_store,"_restore",lambda *_:pytest.fail("warming an archived receipt"))
+    journal = tmp_path/"flow.sqlite"
+    with database(journal,schema=printed_schedule.DDL) as db:
+        db.executemany("INSERT INTO printed_cursor VALUES(?,?,0,NULL,?,0)",
+                       [(printed_sites.RECIPE,"queued",0),(printed_sites.RECIPE,"fresh",None)])
+        db.execute("INSERT INTO printed VALUES(?,?,?,'queued',0,0,NULL,NULL)",
+                   (item["job"],item["version"],printed_sites.RECIPE))
+    stages = []
+    with _context(settings,inbox) as ctx:
+        result = printed_schedule.submit(inbox,ctx,sha(inbox.root/"authority/frozen.json"),
+            None,journal,tmp_path/"edition-approved",limit=2,seconds=10,progress=stages.append)
+    assert result["approvals"] == result["entries"] == 1 and not result["errors"]
+    assert stages == ["reservations","review","intake"]
+    assert calls == [item["job"]] and not folder.exists()
+    assert {"packet","compile","screen","publish","intake","outbox","total"} <= result["seconds"].keys()
+    request, = edition_awards._pending(inbox,tmp_path/"edition-approved")
+    assert decode(request.read_bytes())["batch"] == item["job"]
+
+
+def test_short_intake_turn_persists_only_complete_pages(tmp_path,monkeypatch):
+    journal = tmp_path/"flow.sqlite"
+    inbox = SimpleNamespace(root=tmp_path,path=tmp_path/"inbox.sqlite")
+    recipe = printed_sites.RECIPE
+    with database(journal,schema=printed_schedule.DDL):
+        pass
+    with database(inbox.path,schema="""
+        CREATE TABLE incoming(batch_id TEXT PRIMARY KEY,entry BLOB,state TEXT,result BLOB);
+        CREATE TABLE reviews(batch_id TEXT,version TEXT,result BLOB,PRIMARY KEY(batch_id,version));
+    """) as box:
+        for n in range(10):
+            entry = common.wire(dict(task=dict(format="periodical"),manifest=dict(record_count=1)))
+            box.execute("INSERT INTO incoming VALUES(?,?,'PROCESSED',?)",(str(n),entry,b"same"))
+            box.execute("INSERT INTO reviews VALUES(?,'v',?)",(str(n),b"same"))
+    ticks = [0]
+    def delayed(*args,**kwargs):
+        ticks[0] += 1
+    monkeypatch.setattr(printed_schedule,"_prioritize",delayed)
+    monkeypatch.setattr(printed_schedule,"_reopen",lambda *_:0)
+    monkeypatch.setattr(printed_schedule,"time",SimpleNamespace(monotonic=lambda:ticks[0],time=time.time))
+    monkeypatch.setattr(printed_schedule,"REVIEW_PAGE",4)
+    monkeypatch.setattr(printed_schedule,"SLICE",2)
+    first = dict(more_reviews=False)
+    printed_schedule._schedule(inbox,journal,first,True,deadline=1)
+    assert first["more_reviews"] and first["remaining"] == 4
+    assert first["queued_cursor"] == 2 and first["fresh_cursor"] == 8
+    second = dict(more_reviews=False)
+    printed_schedule._schedule(inbox,journal,second,None,deadline=2)
+    assert not second["more_reviews"] and second["remaining"] == 10
+    with database(journal) as db:
+        assert {r[0] for r in db.execute("SELECT batch FROM printed WHERE recipe=?",(recipe,))} == {
+            str(n) for n in range(10)}
 
 
 def test_only_approvals_consume_slots_and_cold_empty_issues_stay_cold(tmp_path, monkeypatch):
