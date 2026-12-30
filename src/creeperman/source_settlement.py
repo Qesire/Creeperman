@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import ExitStack, closing
+from functools import lru_cache
 from decimal import Decimal
 import hashlib
 import json
@@ -60,6 +61,15 @@ def _selected_records(db, revision=None):
         GROUP BY s.hostname,s.year ORDER BY s.hostname,s.year""", params)
 
 
+@lru_cache(maxsize=1)
+def _review_build():
+    """One immutable runtime per writer process."""
+    from . import competition_export, source_review
+    from .d140 import directory_pattern
+    return fingerprint([sha(Path(path)) for path in
+                        (__file__, source_review.__file__, competition_export.__file__, directory_pattern.__file__)])
+
+
 def _evidence_issue(row, context, authority=None):
     from .competition_export import _classify
     from .d140.directory_pattern import predates_delegation
@@ -106,6 +116,16 @@ def reviewed_holds(db, *, context=None, revision=None):
         held = {tuple(r) for r in db.execute(
             """SELECT hostname,year,record_sha256 FROM discovery_evidence_holds
                 WHERE ? IS NULL OR revision<=?""", (revision, revision))}
+    if revision is not None and _has_table(db, "discovery_evidence_changes"):
+        # Replay only keys that have changed. Releasing a proof today does
+        # not retroactively certify it for a previous publication.
+        for host, year, digest, reasons in db.execute("""SELECT hostname,year,record_sha256,reasons
+                FROM discovery_evidence_changes WHERE revision<=? ORDER BY generation""", (revision,)):
+            key = host, year, digest
+            if json.loads(reasons):
+                held.add(key)
+            else:
+                held.discard(key)
     keys = """SELECT s.hostname,s.year FROM discovery_seen s"""
     if revision is not None:
         keys += " JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch AND p.revision<=:revision"
@@ -976,9 +996,12 @@ class Coordinator:
         path = Path.cwd() / "private/cloud/search-factory/frozen-audit.json"
         if not path.is_file() or path.is_symlink():
             return
+        program = path.with_name("program.json")
         def identity():
             info = path.stat()
-            return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, self.review.policy_sha256]
+            pin = sha(program) if program.is_file() and not program.is_symlink() else None
+            return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+                    self.review.policy_sha256, pin]
         stamp = identity()
         old = self._meta("station_audit") or {}
         if old.get("stamp") == stamp:
@@ -993,15 +1016,18 @@ class Coordinator:
             report = json.loads(path.read_bytes())
             if stamp != identity():
                 return
+            if report.get("program") is not None and report["program"] != stamp[-1]:
+                raise ValueError("different station audit program")
             # Only evidence, authority and snapshot identity matter. A new
             # observation time must not trigger another replay of the same A.
             basis = fingerprint([report.get(k) for k in ("revision","ledger_sha256","policy_sha256",
-                                                         "station_checked","count","quarantine")])
+                                                         "station_checked","count","quarantine","program","released")])
             if old.get("basis") == basis:
                 status = dict(old, stamp=stamp)
             else:
                 inserted = self.reconcile_reviewed(report)
-                status = dict(stamp=stamp, basis=basis, revision=report["revision"], inserted=inserted)
+                status = dict(stamp=stamp, basis=basis, revision=report["revision"], inserted=inserted,
+                              program=report.get("program"))
         except (KeyError, TypeError, AttributeError, ValueError) as error:
             # An incomplete or foreign observation cannot mutate evidence or
             # stop independent settlements. A replaced report is retried.
@@ -1037,12 +1063,39 @@ class Coordinator:
             if check.hexdigest() != history[0] or count != history[1]:
                 raise ValueError("quarantine snapshot cannot be reproduced")
             digest = fingerprint(json.loads(json.dumps(report, default=str)))
-            inserted = 0
+            releases = report.get("released", [])
+            program = report.get("program")
+            if (not isinstance(releases, list)
+                    or program is not None and not re.fullmatch("[0-9a-f]{64}", str(program))
+                    or releases and (not program or report.get("count") != count)):
+                raise ValueError("incomplete quarantine review")
+            # The last independent replay owns the current projection. A
+            # delayed or partial audit cannot undo a later adjudication.
+            previous = self._meta("evidence_audit") or {}
+            at = report.get("at", 0)
+            if type(at) not in (int, float) or at < 0 or at != at or at == float("inf"):
+                raise ValueError("invalid quarantine observation time")
+            if (revision, at) < (previous.get("revision", -1), previous.get("at", 0)):
+                return 0
+            if digest == previous.get("digest"):
+                return 0
+            if releases and not at:
+                raise ValueError("undated quarantine release")
+            if previous.get("program") and not program:
+                raise ValueError("unversioned quarantine after verified program")
             db.execute("BEGIN IMMEDIATE")
-            for item in report["quarantine"]:
+            generation = db.execute("""SELECT coalesce(max(generation),0)+1
+                                       FROM discovery_evidence_changes""").fetchone()[0]
+            changes = set()
+            checked = set()
+            for index, item in enumerate(report["quarantine"] + releases):
                 key = item["host"], item["year"]
-                reasons = item.get("reasons")
-                if (not isinstance(reasons, list) or not reasons or not all(isinstance(r, str) and r.strip() for r in reasons)
+                if key in checked:
+                    raise ValueError("duplicate quarantine decision")
+                checked.add(key)
+                release = index >= len(report["quarantine"])
+                reasons = [] if release else item.get("reasons")
+                if (not isinstance(reasons, list) or (not release and not reasons) or not all(isinstance(r, str) and r.strip() for r in reasons)
                         or not db.execute("""SELECT 1 FROM discovery_seen s JOIN source_reviewed_publication_batches p
                         ON p.batch_id=s.first_batch WHERE s.hostname=? AND s.year=? AND p.revision<=?""",
                         (*key, revision)).fetchone()):
@@ -1052,27 +1105,49 @@ class Coordinator:
                 if (item.get("record_sha256", record_sha) != record_sha or item.get("batch", batch) != batch
                         or str(item.get("evidence_id", evidence)) != evidence):
                     raise ValueError("quarantine decision changed")
-                new = db.execute("""INSERT OR IGNORE INTO discovery_evidence_holds VALUES(?,?,?,?,?,?,?,?)""",
-                    (*key, record_sha, revision, batch, evidence, canonical(sorted(set(reasons))).decode(), digest)).rowcount
-                if new:
-                    inserted += new
-                    if self._incumbent(key)[2] == raw:
-                        db.execute("INSERT OR IGNORE INTO discovery_evidence_pending VALUES(?,?)", key)
-        return inserted
+                prior = db.execute("""SELECT reasons,report_sha256 FROM discovery_evidence_holds
+                    WHERE hostname=? AND year=? AND record_sha256=?""", (*key, record_sha)).fetchone()
+                encoded = canonical(sorted(set(reasons))).decode()
+                if release:
+                    if (item.get("batch") != batch or str(item.get("evidence_id")) != evidence
+                            or item.get("record_sha256") != record_sha or not prior
+                            or prior[1] != item.get("previous_report_sha256")
+                            or _evidence_issue(json.loads(raw), self.review, self.binding["id"])):
+                        raise ValueError("unverified quarantine release")
+                    db.execute("""DELETE FROM discovery_evidence_holds
+                            WHERE hostname=? AND year=? AND record_sha256=?""", (*key, record_sha))
+                elif prior and prior[0] == encoded:
+                    continue
+                else:
+                    db.execute("""INSERT OR REPLACE INTO discovery_evidence_holds VALUES(?,?,?,?,?,?,?,?)""",
+                               (*key, record_sha, revision, batch, evidence, encoded, digest))
+                db.execute("INSERT INTO discovery_evidence_changes VALUES(?,?,?,?,?,?,?)",
+                           (generation, *key, record_sha, revision, encoded, digest))
+                changes.add(key)
+                if self._incumbent(key)[2] == raw:
+                    db.execute("INSERT OR IGNORE INTO discovery_evidence_pending VALUES(?,?)", key)
+            if changes:
+                db.execute("INSERT OR REPLACE INTO discovery_policy_meta VALUES('evidence_generation',?)",
+                           (str(generation),))
+            self._meta("evidence_audit", dict(revision=revision, at=at, digest=digest, program=program))
+        return len(changes)
 
     def _refresh_evidence(self):
         """Apply only qualified repairs. One revision for an atomic set of replacements."""
         db = self.f.db
-        if self._meta("indexed_evidence") and not db.execute("SELECT 1 FROM discovery_evidence_pending LIMIT 1").fetchone():
+        basis = [self.review.policy_sha256, (self._meta("evidence_audit") or {}).get("program"),
+                 _review_build()]
+        recheck = self._meta("indexed_evidence") != basis
+        if not recheck and not db.execute("SELECT 1 FROM discovery_evidence_pending LIMIT 1").fetchone():
             return
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if not self._meta("indexed_evidence"):
+            if recheck:
                 db.execute("""INSERT OR IGNORE INTO discovery_evidence_pending
                     SELECT r.hostname,r.year FROM discovery_reviewed_records r
                     JOIN discovery_batch_keys k USING(batch_id,hostname,year)
                     GROUP BY r.hostname,r.year HAVING count(*)>1""")
-                self._meta("indexed_evidence", True)
+                self._meta("indexed_evidence", basis)
             revision = self._revision() + 1
             changed = False
             verified = set()

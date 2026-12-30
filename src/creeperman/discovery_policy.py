@@ -97,19 +97,29 @@ CREATE TABLE IF NOT EXISTS discovery_evidence_events(
  hostname TEXT,year INTEGER,revision INTEGER,batch_id TEXT NOT NULL,evidence_id TEXT NOT NULL,
  previous_batch TEXT NOT NULL,previous_evidence_id TEXT NOT NULL,reason TEXT NOT NULL,
  policy_sha256 TEXT NOT NULL,PRIMARY KEY(hostname,year,revision)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS evidence_by_revision ON discovery_evidence_events(revision);
 CREATE TABLE IF NOT EXISTS discovery_evidence_holds(
  hostname TEXT,year INTEGER,record_sha256 TEXT,revision INTEGER NOT NULL,batch_id TEXT NOT NULL,
  evidence_id TEXT NOT NULL,reasons TEXT NOT NULL,report_sha256 TEXT NOT NULL,
  PRIMARY KEY(hostname,year,record_sha256)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS discovery_evidence_changes(
+ generation INTEGER,hostname TEXT,year INTEGER,record_sha256 TEXT NOT NULL,revision INTEGER NOT NULL,
+ reasons TEXT NOT NULL,report_sha256 TEXT NOT NULL,PRIMARY KEY(generation,hostname,year)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS source_reviewed_publication_batches(
+ batch_id TEXT PRIMARY KEY,revision INTEGER NOT NULL);
 -- First credit is permanent. A hold applies to the selected proof alone.
 CREATE VIEW IF NOT EXISTS discovery_covered AS
  SELECT s.hostname,s.year FROM discovery_seen s
- WHERE NOT EXISTS (
+ LEFT JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch
+ LEFT JOIN discovery_policy_meta m ON m.key='source_settlement:published_revision'
+ WHERE (m.value IS NULL OR p.revision<=CAST(m.value AS INTEGER))
+ AND NOT EXISTS (
    SELECT 1 FROM discovery_evidence_holds h
    LEFT JOIN discovery_evidence_events e
      ON e.hostname=h.hostname AND e.year=h.year AND e.revision=(
         SELECT max(t.revision) FROM discovery_evidence_events t
-        WHERE t.hostname=h.hostname AND t.year=h.year)
+        WHERE t.hostname=h.hostname AND t.year=h.year
+          AND (m.value IS NULL OR t.revision<=CAST(m.value AS INTEGER)))
    WHERE h.hostname=s.hostname AND h.year=s.year
      AND h.batch_id=coalesce(e.batch_id,s.first_batch)
      AND (e.evidence_id IS NULL OR h.evidence_id=e.evidence_id));

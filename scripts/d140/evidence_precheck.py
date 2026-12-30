@@ -23,7 +23,8 @@ MODULES = ("discovery_policy", "source_review", "source_settlement")
 TABLES = ("discovery_policy_meta", "discovery_batches", "discovery_seen", "discovery_batch_keys",
           "discovery_batch_receipts", "discovery_reviewed_records",
           "source_reviewed_publication_batches", "source_reviewed_publications")
-OPTIONAL = ("discovery_evidence_events", "discovery_evidence_pending", "discovery_evidence_holds")
+OPTIONAL = ("discovery_evidence_events", "discovery_evidence_pending", "discovery_evidence_holds",
+            "discovery_evidence_changes")
 
 
 def require(ok, error):
@@ -129,6 +130,10 @@ def run(args, scratch):
     root.mkdir(parents=True)
     (scratch/station).parent.mkdir(parents=True)
     (scratch/station).write_text(json.dumps(report),encoding="utf8")
+    if report.get("program"):
+        program = station.with_name("program.json")
+        require(sha(source/program)==report["program"], "different station program")
+        shutil.copyfile(source/program, scratch/program)
     shutil.copyfile(authority/"frozen.json",root/"frozen.json")
     (root.parent/"WRITER").write_text(json.dumps({"freeze":writer["freeze"]}),encoding="utf8")
     pointer = root/"current-reviewed.json"

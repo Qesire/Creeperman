@@ -259,3 +259,62 @@ def test_directory_and_periodicals_follow_the_selected_proof_without_recrediting
         verify(False)
         db.execute("INSERT INTO discovery_evidence_events VALUES('alpha.org',1999,3,'next','three','next','two','restored','x')")
         verify(True)
+
+
+def test_changed_reasons_restoration_and_stale_audit(configured):
+    config, pointer, _ = configured
+    with closing(Coordinator(config)) as c:
+        _submit(c, "original")
+        original = c.publish_reviewed()
+        db = c.f.db
+        first = dict(_audit(c, pointer), at=1, program="a"*64, count=1)
+        assert c.reconcile_reviewed(first) == 1
+        old, = db.execute("SELECT report_sha256 FROM discovery_evidence_holds").fetchone()
+        revision = original["revision"]
+        _submit(c, "other", hostname="other.org")
+        head = c.publish_reviewed()
+        second = dict(first, at=2, revision=head["revision"], count=2, ledger_sha256=head["sha256"],
+                      quarantine=[dict(first["quarantine"][0], reasons=["recheck scope"])])
+        assert c.reconcile_reviewed(second) == 1
+        row, = db.execute("SELECT * FROM discovery_evidence_holds")
+        assert json.loads(row["reasons"]) == ["recheck scope"]
+        key = ("new.com", 1999)
+        assert not db.execute("SELECT 1 FROM discovery_covered WHERE hostname=? AND year=?", key).fetchone()
+        # No disappearance, partial audit, stale program or different proof can restore a key.
+        assert c.reconcile_reviewed(dict(second, at=3, quarantine=[])) == 0
+        assert reviewed_holds(db) == {key}
+        release = dict(host=key[0],year=key[1],record_sha256=row["record_sha256"], batch=row["batch_id"],
+                       evidence_id=row["evidence_id"], previous_report_sha256=row["report_sha256"])
+        good = dict(second, at=4, quarantine=[], released=[release], program="b"*64)
+        for invalid in [dict(good,program=None), dict(good,released=[dict(release, previous_report_sha256=old)]),
+                        dict(good, released=[dict(release, evidence_id="different")]), dict(good,count=1)]:
+            with pytest.raises(ValueError,match="quarantine"):
+                c.reconcile_reviewed(invalid)
+        assert c.reconcile_reviewed(good) == 1 and c.reconcile_reviewed(good) == 0
+        assert c.reconcile_reviewed(second) == 0
+        assert reviewed_holds(db, revision=revision) == {key}
+        assert reviewed_holds(db) == set()
+        assert db.execute("SELECT count(*) FROM discovery_covered").fetchone()[0] == 2
+        assert c.publish_reviewed() is None
+        assert not db.execute("SELECT 1 FROM discovery_evidence_events").fetchone()
+        assert db.execute("SELECT sum(new_count) FROM discovery_batches").fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM discovery_evidence_changes").fetchone()[0] == 3
+
+
+def test_coverage_follows_published_revision_during_interrupted_swap(configured, monkeypatch):
+    config, pointer, _ = configured
+    with closing(Coordinator(config)) as c:
+        db = c.f.db
+        _submit(c,"first")
+        assert not db.execute("SELECT 1 FROM discovery_covered").fetchone()
+        c.publish_reviewed()
+        assert db.execute("SELECT 1 FROM discovery_covered").fetchone()
+        assert c.reconcile_reviewed(_audit(c, pointer)) == 1
+        _submit(c,"second")
+        monkeypatch.setattr(c,"_publish_delta",lambda *a: (_ for _ in ()).throw(RuntimeError("interrupted")))
+        with pytest.raises(RuntimeError,match="interrupted"):
+            c.publish_reviewed()
+        assert db.execute("SELECT 1 FROM discovery_evidence_events").fetchone()
+        assert not db.execute("SELECT 1 FROM discovery_covered").fetchone()
+    with closing(Coordinator(config)) as c:
+        assert c.f.db.execute("SELECT 1 FROM discovery_covered").fetchone()
