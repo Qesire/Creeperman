@@ -133,9 +133,16 @@ def audit(state=Path("state"), *, station=None, snapshot=None):
         publication = root / pointer["ledger"]
         require(publication.resolve().parent == root.resolve() and not publication.is_symlink(), "unsafe pointer")
         source = publication if snapshot is None else snapshot[1]
+        release = ledger.execute("""SELECT created FROM source_reviewed_publications
+            WHERE revision=? AND sha256=? AND ledger=? AND host_years=?""",
+            (pointer["revision"],pointer["sha256"],pointer["ledger"],pointer["host_years"])).fetchone()
+        require(release, "different checkpoint snapshots")
+        # The writer may have committed additional first credits without
+        # publishing them yet. Only batches published by this revision belong.
         seen = {(x[0],x[1]):x[2:] for x in ledger.execute(
             """SELECT s.hostname,s.year,s.prior,s.weight,j.revision,s.first_batch FROM discovery_seen s
-               LEFT JOIN source_reviewed_publication_batches j ON s.first_batch=j.batch_id""")}
+               JOIN source_reviewed_publication_batches j ON s.first_batch=j.batch_id
+               WHERE j.revision<=?""",(pointer["revision"],))}
         selected, blocked, plans = {}, {}, {}
         tables = {r[0] for r in ledger.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         generation = (ledger.execute("SELECT coalesce(max(generation),0) FROM discovery_evidence_changes").fetchone()[0]
@@ -161,8 +168,9 @@ def audit(state=Path("state"), *, station=None, snapshot=None):
         published, proofs, originals = {}, {}, {}
         for row in _published_rows(source,pointer["sha256"]):
             host, year = row["hostname"], row["year"]
+            require((host,year) not in published, "duplicate key in reviewed file")
+            require((host,year) in seen, "unpublished key in reviewed file")
             prior, weight, revision, first = seen.pop((host,year))
-            require(revision and revision<=pointer["revision"],"unpublished key in reviewed file")
             published[host,year]=revision
             batch,evidence = selected.get((host,year),(first,str(row.get("evidence_id"))))
             require(str(row.get("evidence_id"))==evidence,"published evidence differs from selected receipt")
@@ -213,8 +221,7 @@ def audit(state=Path("state"), *, station=None, snapshot=None):
                     record_locator=row.get("record_locator"),date_locator=row.get("date_locator"))
                 holds.extend([host,year,weight,int(prior),revision,r] for r in sorted(reasons))
         require(sum(g[0] for g in groups.values()) == pointer["host_years"], "publication count mismatch")
-        require(not any(not revision or revision <= pointer["revision"] for _,_,revision,_ in seen.values()),
-                "published keys absent from reviewed file")
+        require(not seen, "published keys absent from reviewed file")
         attempts = [list(r) for r in queue.execute(
             "SELECT explicit,count(*),sum(attempts>0) FROM targets WHERE priority>=8 GROUP BY explicit")]
         directory_holds, replaced = [], []
@@ -233,9 +240,7 @@ def audit(state=Path("state"), *, station=None, snapshot=None):
                         "station credit missing from publication")
             # A new publication can arrive while the audit runs. Never label
             # this pair with a different revision or an older station scan.
-            latest=ledger.execute("SELECT created FROM source_reviewed_publications WHERE revision=?",
-                                  (pointer["revision"],)).fetchone()
-            require(latest and report["at"]>=latest[0],"station scan predates latest publication")
+            require(report["at"]>=release[0],"station scan predates latest publication")
         current=decode((root/"current-reviewed.json").read_bytes())
         require(pointer==current or (snapshot is not None and pointer["authority"]==current["authority"]
                                     and current["revision"]>pointer["revision"]), "publication advanced")

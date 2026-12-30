@@ -192,7 +192,8 @@ def test_frozen_credit_is_removed_before_timeline_and_policy_reward(publication,
     assert check.due(home,data) and engine._gains(home)=={"1":0.0}
 
 
-def test_frozen_directory_release_needs_same_original_approval_and_selector(tmp_path,monkeypatch):
+@pytest.fixture
+def frozen_publication(tmp_path,monkeypatch):
     from pathlib import Path
     import sqlite3
     from contextlib import closing, nullcontext
@@ -239,12 +240,12 @@ def test_frozen_directory_release_needs_same_original_approval_and_selector(tmp_
             INSERT INTO discovery_seen VALUES('new.org',1999,0,'1','original');
             CREATE TABLE source_reviewed_publication_batches(batch_id,revision);
             INSERT INTO source_reviewed_publication_batches VALUES('original',1);
-            CREATE TABLE source_reviewed_publications(revision,created);
-            INSERT INTO source_reviewed_publications VALUES(1,1),(2,2);
+            CREATE TABLE source_reviewed_publications(revision INTEGER PRIMARY KEY,created,sha256,ledger,host_years);
             CREATE TABLE discovery_evidence_events(hostname,year,batch_id,evidence_id,revision);
             CREATE TABLE discovery_reviewed_records(hostname,year,batch_id,record);
             CREATE TABLE discovery_evidence_holds(hostname,year,record_sha256,reasons,batch_id,evidence_id,report_sha256,revision);
         """)
+        db.execute("INSERT INTO source_reviewed_publications VALUES(1,1,?,?,1)",(digest,ledger.name))
         db.execute("INSERT INTO identity VALUES('annual-network-v1',?)",
                    (wire(["synthetic_fixture",authority["id"],frozen.cdx.ENDPOINT,
                           frozen.cdx.QUERY_SCOPE,frozen.annual_http.POLICY]),))
@@ -252,28 +253,82 @@ def test_frozen_directory_release_needs_same_original_approval_and_selector(tmp_
         db.execute("""INSERT INTO discovery_evidence_holds VALUES(?,?,?,'["wrong_scope"]','original','one',?,1)""",
                    (*key,digest,"c"*64))
         monkeypatch.setattr(frozen,"readonly",lambda *_:nullcontext(db))
-        for altered in (dict(report,credit_trace=[]),dict(report,credit_trace=[dict(credit,approval="d"*64)]),
-                        dict(report,program=None)):
-            audit=frozen.audit(tmp_path,station=altered)
-            assert not audit.get("released") and audit["quarantine"][0]["reasons"]==["wrong_scope"]
-        audit=frozen.audit(tmp_path,station=report)
-        assert audit["program"]==pin and audit["quarantine"]==[]
-        assert audit["released"]==[dict(host="new.org",year=1999,batch="original",evidence_id="one",
-            record_sha256=digest,previous_report_sha256="c"*64)]
-        changed=dict(record,record_locator=dict(line=2,position=["byte",31]))
-        assert not frozen._exact_credit(root,credit,changed,"original",{})
-        snapshot=tmp_path/"old.jsonl"
-        snapshot.write_bytes(ledger.read_bytes())
-        replacement=dict(record,evidence_id="second",record_locator=dict(line=7,position=["byte",120]))
-        ledger.write_bytes(canonical(replacement))
-        db.execute("INSERT INTO discovery_evidence_events VALUES(?,?,'replacement','second',2)",key)
-        save(root/"current-reviewed.json",dict(head,revision=2,sha256=sha(ledger)),replace=True)
-        rejected=dict(credit,reason="wrong_scope")
-        audit=frozen.audit(tmp_path,station=dict(report,credit_trace=[],excluded_published=[rejected]))
-        assert not audit["quarantine"] and not audit["released"]
-        assert audit["replaced_directory_holds"][0]["original"]==rejected
-        audit=frozen.audit(tmp_path,station=report)
-        assert audit["uncredited"]==[dict(host="new.org",year=1999,reason="replaced_first_receipt")]
-        audit=frozen.audit(tmp_path,station=report,snapshot=(head,snapshot))
-        assert audit["revision"]==1 and audit["released"][0]["record_sha256"]==digest
-        assert not audit["uncredited"]
+        yield frozen,db,ledger,head,report,record
+
+
+def test_frozen_directory_release_needs_same_original_approval_and_selector(tmp_path,frozen_publication):
+    from creeperman.core import canonical,sha
+    frozen,db,ledger,head,report,record=frozen_publication
+    root,digest,credit=ledger.parent,head["sha256"],report["credit_trace"][0]
+    key=(record["hostname"],record["year"])
+    for altered in (dict(report,credit_trace=[]),dict(report,credit_trace=[dict(credit,approval="d"*64)]),
+                    dict(report,program=None)):
+        audit=frozen.audit(tmp_path,station=altered)
+        assert not audit.get("released") and audit["quarantine"][0]["reasons"]==["wrong_scope"]
+    audit=frozen.audit(tmp_path,station=report)
+    assert audit["program"]==report["program"] and audit["quarantine"]==[]
+    assert audit["released"]==[dict(host="new.org",year=1999,batch="original",evidence_id="one",
+        record_sha256=digest,previous_report_sha256="c"*64)]
+    changed=dict(record,record_locator=dict(line=2,position=["byte",31]))
+    assert not frozen._exact_credit(root,credit,changed,"original",{})
+    snapshot=tmp_path/"old.jsonl"
+    snapshot.write_bytes(ledger.read_bytes())
+    replacement=dict(record,evidence_id="second",record_locator=dict(line=7,position=["byte",120]))
+    ledger.write_bytes(canonical(replacement))
+    db.execute("INSERT INTO discovery_evidence_events VALUES(?,?,'replacement','second',2)",key)
+    db.execute("INSERT INTO source_reviewed_publications VALUES(2,2,?,?,1)",(sha(ledger),ledger.name))
+    save(root/"current-reviewed.json",dict(head,revision=2,sha256=sha(ledger)),replace=True)
+    rejected=dict(credit,reason="wrong_scope")
+    audit=frozen.audit(tmp_path,station=dict(report,credit_trace=[],excluded_published=[rejected]))
+    assert not audit["quarantine"] and not audit["released"]
+    assert audit["replaced_directory_holds"][0]["original"]==rejected
+    audit=frozen.audit(tmp_path,station=report)
+    assert audit["uncredited"]==[dict(host="new.org",year=1999,reason="replaced_first_receipt")]
+    audit=frozen.audit(tmp_path,station=report,snapshot=(head,snapshot))
+    assert audit["revision"]==1 and audit["released"][0]["record_sha256"]==digest
+    assert not audit["uncredited"]
+
+
+def test_frozen_keeps_pinned_keys_across_unpublished_and_later_credits(tmp_path,frozen_publication):
+    from creeperman.core import canonical,sha
+    frozen,db,ledger,head,report,record=frozen_publication
+    db.execute("INSERT INTO discovery_seen VALUES('next.org',1999,0,'1','next')")
+    assert frozen.audit(tmp_path,station=report)["count"]==1
+    db.execute("INSERT INTO source_reviewed_publication_batches VALUES('next',2)")
+    newer=ledger.with_name("later.jsonl")
+    newer.write_bytes(ledger.read_bytes()+canonical(dict(record,hostname="next.org",evidence_id="next")))
+    db.execute("INSERT INTO source_reviewed_publications VALUES(2,2,?,?,2)",(sha(newer),newer.name))
+    # Publication intent is durable before the writer replaces the pointer.
+    assert frozen.audit(tmp_path,station=report)["count"]==1
+    save(ledger.parent/"current-reviewed.json",
+         dict(head,revision=2,ledger=newer.name,sha256=sha(newer),host_years=2),replace=True)
+    pinned=frozen.audit(tmp_path,station=report,snapshot=(head,ledger))
+    assert (pinned["revision"],pinned["count"])==(1,1)
+    assert frozen.audit(tmp_path,station=report)["count"]==2
+
+
+@pytest.mark.parametrize("column,other",[("sha256","f"*64),("ledger","wrong.jsonl"),("host_years",2)])
+def test_frozen_rejects_mismatched_publication(tmp_path,frozen_publication,column,other):
+    frozen,db,_,_,report,_=frozen_publication
+    db.execute(f"UPDATE source_reviewed_publications SET {column}=?",(other,))
+    with pytest.raises(ValueError,match="different checkpoint snapshots"):
+        frozen.audit(tmp_path,station=report)
+
+
+@pytest.mark.parametrize("case,error",[
+    ("missing","published keys absent"),("duplicate","duplicate key"),
+    ("unpublished","unpublished key"),("future","unpublished key")])
+def test_frozen_checks_exact_file_membership(tmp_path,frozen_publication,case,error):
+    from creeperman.core import canonical,sha
+    frozen,db,ledger,head,report,record=frozen_publication
+    db.execute("INSERT INTO discovery_seen VALUES('extra.org',1999,0,'1','extra')")
+    if case in ("missing","duplicate","future"):
+        db.execute("INSERT INTO source_reviewed_publication_batches VALUES('extra',?)",
+                   (2 if case=="future" else 1,))
+    if case!="missing":
+        second=record if case=="duplicate" else dict(record,hostname="extra.org")
+        ledger.write_bytes(ledger.read_bytes()+canonical(second))
+        db.execute("UPDATE source_reviewed_publications SET sha256=?,host_years=2",(sha(ledger),))
+        save(ledger.parent/"current-reviewed.json",dict(head,sha256=sha(ledger),host_years=2),replace=True)
+    with pytest.raises(ValueError,match=error):
+        frozen.audit(tmp_path,station=report)
