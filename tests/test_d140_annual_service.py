@@ -66,3 +66,56 @@ def test_reject_pointing_to_unrelated_processed_item_before_any_request(tmp_path
     wrong = {**q.current(target), "sha256":"1"*64}
     assert annual_service.run_one(q, window, target, wrong) == "origin_review"
     assert not calls
+
+
+def test_direct_review_precedes_network_once_per_turn_and_releases_on_stall(tmp_path):
+    from creeperman.d140 import annual_fair, printed_schedule, printed_sites
+    from creeperman.d140.common import decode, fingerprint, wire
+    from test_d140_year_http import record
+
+    _, _, q, _ = planned(tmp_path, b"Visit https://mocha.com/ and contact bob@pear.org.\n"+b" "*2200)
+    site, mail = sorted(q.ready(5), key=lambda r:r["hostname"])
+    loc = q.current(site)
+    window, calls = fake(q, [1, [cdx.FIELDS, observation(site)]])
+    home = q.printed_home = tmp_path / "edition-flow"
+    home.mkdir()
+    now = window.clock()
+    save(home / "printed-status.json", dict(at=now,recipe=printed_sites.RECIPE))
+    with database(home / "flow.sqlite", schema=printed_schedule.DDL) as db:
+        db.execute("INSERT INTO printed VALUES(?,?,?,'queued',0,0,NULL,NULL)",
+                   (loc["batch"],loc["version"],printed_sites.RECIPE))
+    assert not annual_fair.printed_turn(q, mail, now)
+    assert not annual_fair.printed_turn(q, site, now+181)
+    assert not annual_fair.printed_turn(q, dict(site,year=1998), now)
+    assert annual_service.run_one(q, window, site, loc) == "pending"
+    delayed = record(q, site["id"])
+    assert not calls and not delayed["attempts"] and delayed["due"] >= now+120
+    assert decode(delayed["result"]) == dict(reason="direct_review",direct_review=loc["version"])
+    with database(window.path) as db:
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+    # After a restart the same stuck approval cannot consume another grace interval.
+    assert not annual_fair.printed_turn(q, delayed, now+125)
+    assert annual_service.run_one(q, window, delayed, loc) == "witness"
+    assert len(calls) == 3
+    # A submitted mixed packet only reserves its exact selected host and year.
+    plan = dict(authority=q.authority["id"], batch=loc["batch"], version=loc["version"],
+                spec=dict(edition_year=site["year"]), entries=[dict(selector=dict(hostname=site["hostname"]))])
+    key = fingerprint(plan)
+    with database(home / "flow.sqlite") as db:
+        db.execute("UPDATE printed SET status='submitted',approval=?,pending=?", (key,wire(plan)))
+    assert not annual_fair.printed_turn(q, mail, now)
+    assert annual_fair.printed_turn(q, site, now) == key
+    with database(home / "flow.sqlite") as db:
+        db.execute("UPDATE printed SET pending=NULL")
+    assert not annual_fair.printed_turn(q, site, now)
+    approvals = home.parent / "edition-approved"
+    approvals.mkdir()
+    save(approvals / (key+".json"),plan)
+    assert annual_fair.printed_turn(q, site, now) == key
+    settled = q.root / "authority/edition-reviews" / key
+    settled.mkdir(parents=True)
+    save(settled / "settled.json",dict(approval=key))
+    assert not annual_fair.printed_turn(q, site, now)
+    with database(home / "flow.sqlite") as db:
+        db.execute("UPDATE printed SET status='covered_or_unproven'")
+    assert not annual_fair.printed_turn(q, site, now)

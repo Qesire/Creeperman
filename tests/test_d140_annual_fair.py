@@ -102,6 +102,57 @@ def test_continuous_new_urls_allow_first_corroborated_check(db):
     assert selected.count("trusted.net") == 1
 
 
+def test_old_first_check_survives_continuous_higher_ranked_arrivals(db):
+    queue = SimpleNamespace(clock=lambda: 100)
+    add(db, "old.net", 0, 64)
+    issued = []
+    for n in range(8):
+        add(db, f"url{n}.net", 1, 3)
+        add(db, f"strong{n}.net", 0, 144)
+        row, = annual_fair.ready(queue, db, 1)
+        issued.append(row["hostname"])
+        db.execute("UPDATE targets SET state='empty' WHERE id=?", (row["id"],))
+    assert issued[3] == "strong0.net" and issued[7] == "old.net"
+
+
+def test_coverage_replays_old_negatives_only_after_exact_publication(tmp_path):
+    from creeperman.d140.common import save
+    root = tmp_path / "authority"
+    root.mkdir()
+    ledger = root / "ledger.sqlite"
+    path = tmp_path / "followup.sqlite"
+    with database(ledger) as db:
+        db.executescript("""CREATE TABLE discovery_seen(hostname,year,first_batch);
+        CREATE TABLE discovery_batch_keys(batch_id,hostname,year);
+        CREATE TABLE source_reviewed_publications(revision,sha256);
+        CREATE TABLE source_reviewed_publication_batches(batch_id,revision);
+        INSERT INTO discovery_seen VALUES ('a.org',1997,'p'),('b.org',1998,'q');
+        INSERT INTO discovery_batch_keys VALUES ('p','a.org',1997),('q','b.org',1998);
+        INSERT INTO source_reviewed_publications VALUES (4,'p'),(5,'q');
+        INSERT INTO source_reviewed_publication_batches VALUES ('p',4),('q',5);""")
+    with database(path, schema=annual_queue.DDL) as db:
+        db.executescript("""CREATE TABLE coverage_cursor(id INTEGER PRIMARY KEY, revision INTEGER);
+            INSERT INTO coverage_cursor VALUES(1,4);
+            INSERT INTO targets(hostname,year,state,explicit,created,first_seen,attempts,result)
+            VALUES ('a.org',1997,'empty',0,1,1,4,'old'),('b.org',1998,'query_review',1,0,0,2,'failed'),
+                   ('a.org',1998,'directory_wait',0,0,0,0,NULL);""")
+    pointer = root / "current-reviewed.json"
+    assert annual_fair.reconcile_ledger(tmp_path, path, authority="a") == 0
+    save(pointer, dict(revision=4, authority="a", sha256="p"))
+    assert annual_fair.reconcile_ledger(tmp_path, path, authority="a") == 1
+    assert annual_fair.reconcile_ledger(tmp_path, path, authority="a") == 0
+    with database(path) as db:
+        assert [tuple(r) for r in db.execute("SELECT state,attempts,result FROM targets ORDER BY id")] == [
+            ("covered",4,"old"), ("query_review",2,"failed"), ("directory_wait",0,None)]
+    save(pointer, dict(revision=5, authority="a", sha256="q"), replace=True)
+    with pytest.raises(ValueError, match="publication"):
+        annual_fair.reconcile_ledger(tmp_path, path, authority="another")
+    assert annual_fair.reconcile_ledger(tmp_path, path, authority="a") == 1
+    with database(path) as db:
+        db.execute("UPDATE coverage_cursor SET revision=4 WHERE id=2")  # interrupted before cursor write
+    assert annual_fair.reconcile_ledger(tmp_path, path, authority="a") == 0
+
+
 def test_due_and_state_are_preserved_across_full_batches(db):
     queue = SimpleNamespace(clock=lambda: 100)
     for i in range(25):
@@ -176,3 +227,21 @@ def test_reserved_lane_uses_existing_ranked_index(db):
     plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN "+stmt)]
     assert any("ranked_targets" in line for line in plan)
     assert all("TEMP B-TREE" not in line for line in plan)
+
+
+def test_oldest_and_due_lanes_use_partial_indexes_without_table_sort(tmp_path):
+    path = tmp_path / "prior.sqlite"
+    with database(path, schema=annual_queue.DDL) as db:
+        db.execute("ALTER TABLE targets ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+        db.execute("CREATE INDEX ranked_targets ON targets(state,explicit DESC,priority DESC,due,id)")
+    annual_fair.prepare_retries(path)
+    annual_fair.prepare_retries(path)
+    with database(path) as db:
+        for slot, index in ((1, "trusted_first"), (2, "trusted_retry")):
+            queries = []
+            db.set_trace_callback(queries.append)
+            annual_fair.ready(SimpleNamespace(clock=lambda:100, _trusted_turn=3, _trusted_round=slot), db, 1)
+            stmt = next(q for q in queries if "AND explicit=0" in q)
+            plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN "+stmt)]
+            assert any(index in line for line in plan)
+            assert all("TEMP B-TREE" not in line for line in plan)

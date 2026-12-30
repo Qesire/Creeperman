@@ -83,3 +83,92 @@ def test_missing_or_foreign_network_fails_closed(tmp_path):
         db.execute("UPDATE identity SET value=?", (wire(["fixture", "other", "endpoint", "query"]),))
     with pytest.raises(ValueError, match="mismatch"):
         status.report(tmp_path)
+
+
+def test_frozen_sample_keeps_reweighted_keys_and_separates_no_send(tmp_path):
+    folder = setup_state(tmp_path)
+    samples = []
+    at = status.report(tmp_path, now=50, capture=samples.append)
+    assert samples[0]["keys"] == [["host1.net",1998,2,8]]
+    assert at["progress"] == dict(no_reservation=2, reservation_no_confirmed_charge=1,
+                                  cdx_no_retained_page=2)
+    with database(folder / "followup.sqlite") as db:
+        db.execute("UPDATE targets SET explicit=1,priority=0 WHERE id=2")
+    records = []
+    after = status.report(tmp_path, now=70, cohort=samples[0], emit=records.append)
+    assert after["pending_without_reservation_s"]["maximum"] == 60 and after["cohort_at"] == 50
+    assert after["changes"] == dict(became_explicit=1,boost_removed=1,priority_changed=1)
+    assert records[0]["hostname"] == "host1.net" and not records[0]["events"]
+    assert "host1.net" not in json.dumps(after)
+    with pytest.raises(ValueError, match="foreign"):
+        status.report(tmp_path, cohort=dict(samples[0], identity=["other"]))
+    with pytest.raises(ValueError, match="duplicate"):
+        status.report(tmp_path, cohort=dict(samples[0], keys=samples[0]["keys"]*2))
+    with database(folder / "followup.sqlite") as db:
+        db.execute("ATTACH DATABASE ? AS network", (str(folder / "annual.sqlite"),))
+        plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN "+status.BY_KEY, ("host1.net",1998))]
+        assert not any("SCAN " in p or "TEMP B-TREE" in p for p in plan)
+
+
+def test_real_witness_needs_origin_response_and_first_publication_for_attribution(tmp_path):
+    from creeperman.d140 import annual_awards
+    from test_d140_year_http import witness
+    from test_d140_year_queue import planned
+
+    settings, inbox, q, _ = planned(tmp_path)
+    window, target, _ = witness(q)
+    home = tmp_path / "state"
+    folder = home / "annual"
+    folder.mkdir(parents=True)
+    sample = dict(identity=[q.kind, q.authority["id"], annual_http.cdx.QUERY_SCOPE],
+                  at=q.clock(), keys=[[target[k] for k in ("hostname","year","id","priority")]])
+    receipt = annual_awards.settle(inbox, settings, q, window.path, limit=5)
+    assert receipt["net"] == 1
+    auth = home / "consumer/authority"
+    auth.mkdir(parents=True)
+    (auth/"current-reviewed.json").write_bytes((inbox.root/"authority/current-reviewed.json").read_bytes())
+    for source, destination in ((q.path, folder/"followup.sqlite"), (window.path, folder/"annual.sqlite"),
+                                 (inbox.root/"authority/ledger.sqlite", auth/"ledger.sqlite")):
+        with database(source) as db, database(destination) as copy:
+            db.backup(copy)
+    after = status.report(home, cohort=sample)
+    assert after["first_publication"] == {"annual":1}
+    assert after["annual_first_weight"] == receipt["eed"]
+    assert after["progress"] == {"complete_positive":1}
+    assert after["first_cdx_reservation_s"]["count"] == 1
+    with database(folder/"annual.sqlite") as db:
+        db.execute("UPDATE annual_attempt SET sha256='changed'")
+    assert status.report(home, cohort=sample)["first_publication"] == {"annual_unlinked":1}
+    with database(auth/"ledger.sqlite") as db:
+        db.execute("""INSERT INTO source_reviewed_publication_batches
+                   SELECT 'direct',min(revision) FROM source_reviewed_publications""")
+        db.execute("""INSERT INTO discovery_reviewed_records SELECT 'direct',hostname,year,'other',
+                      '{"reviewer":"D141/printed-site-v1"}' FROM discovery_seen""")
+        db.execute("UPDATE discovery_seen SET first_batch='direct'")
+    other = status.report(home, cohort=sample)
+    assert other["first_publication"] == {"printed":1} and other["annual_first_weight"] == "0"
+
+
+def test_partial_positive_waiting_on_next_page_is_not_a_completed_year(tmp_path):
+    from creeperman.d140 import annual_service
+    from test_d140_year_http import fake, observation
+    from test_d140_year_queue import planned
+
+    _, _, q, _ = planned(tmp_path)
+    target = q.ready(1)[0]
+    window, _ = fake(q, [2, [annual_http.cdx.FIELDS, observation(target)], (503,{},b"")])
+    assert annual_service.run_one(q, window, target, q.current(target)) == "pending"
+    sample = dict(identity=[q.kind, q.authority["id"], annual_http.cdx.QUERY_SCOPE],
+                  at=q.clock(), keys=[[target[k] for k in ("hostname","year","id","priority")]])
+    folder = tmp_path / "annual"
+    folder.mkdir()
+    for source, destination in ((q.path, folder/"followup.sqlite"), (window.path, folder/"annual.sqlite")):
+        with database(source) as db, database(destination) as copy:
+            db.backup(copy)
+    assert status.report(tmp_path, cohort=sample)["progress"] == {"received_incomplete":1}
+    actual = status.report(tmp_path, cohort=sample, replay_partial=True)
+    assert actual["progress"] == {"partial_positive":1}
+    assert actual["states"] == {"pending":1} and actual["annual_first_weight"] is None
+    with database(folder/"annual.sqlite") as db:
+        db.execute("UPDATE annual_attempt SET sha256='changed'")
+    assert status.report(tmp_path, cohort=sample, replay_partial=True)["progress"] == {"unbound_partial_page":1}

@@ -29,6 +29,16 @@ def check_current(q, row, locator):
 
 def run_one(q, window, row, locator):
     result, due, increment = None, 0, 1
+    direct = None
+
+    def before():
+        nonlocal direct
+        check_current(q, row, locator)
+        now = window.clock()
+        direct = annual_fair.printed_turn(q, row, now)
+        if direct:
+            raise annual_http.Wait("direct_review", now + 120)
+
     try:
         if not locator:
             raise Disposition("superseded")
@@ -39,7 +49,7 @@ def run_one(q, window, row, locator):
             q.prove_before_spend(row, locator)
         except (ValueError, KeyError, TypeError, AttributeError, FileNotFoundError):
             raise Disposition("origin_review") from None
-        result = window.query(row, locator, lambda: check_current(q, row, locator))
+        result = window.query(row, locator, before)
         check_current(q, row, locator)
         state = "witness" if "first_witness" in result else "empty"
     except Disposition as stop:
@@ -63,6 +73,12 @@ def run_one(q, window, row, locator):
             if row["attempts"] >= 3:
                 due = max(due, window.clock() + min(21600, 300 * 2 ** min(7, row["attempts"]-3)))
         result = dict(reason=reason.partition(":")[0][:96])
+    if state == "pending":
+        # A service cooldown between page attempts cannot extend the
+        # grace period of an unchanged, stalled local review.
+        deferred = direct or (decode(row["result"]).get("direct_review") if row["result"] else None)
+        if deferred:
+            result["direct_review"] = deferred
     with database(q.path, write=True) as db:
         if db.execute("SELECT 1 FROM targets WHERE id=? AND state='covered'", (row["id"],)).fetchone():
             return "covered"
@@ -97,6 +113,7 @@ class Service:
     def __init__(self, controller, stack, *, opener=None):
         self.queue, self.frozen = prepare(controller, stack)
         self.permission = controller.status.parent / "annual-window.json"
+        self.queue.printed_home = controller.status.parent / "edition-flow"
         self.validate()
         annual_fair.prepare_retries(self.queue.path)
         cfg = decode((controller.fcfg.parent / "discovery.json").read_bytes())
@@ -157,7 +174,10 @@ class Service:
                 if started >= room:
                     break
         if once or now >= self.next_report:
+            covered = annual_fair.reconcile_ledger(self.queue.root, self.queue.path,
+                                                   authority=self.queue.authority["id"])
             self.status = self.queue.summary()
+            self.status["reconciled"] = covered
             with database(self.window.path) as db:
                 self.status.update(dict(db.execute("""SELECT count(*) AS pages,
                     coalesce(sum(requests),0) AS requests,coalesce(sum(length(body)),0) AS bytes

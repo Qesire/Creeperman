@@ -75,7 +75,11 @@ def _header(entry):
         if stamp and str(year) != str(stamp)[:4]:
             year = None
     else:
-        year = prior.get("carrier_publication_year") if prior.get("historical_basis") else None
+        from .annual_fair import directory_year
+        year = directory_year(task)
+        if prior.get("historical_basis") and prior.get("carrier_publication_year") is not None:
+            carrier = prior.get("carrier_publication_year")
+            year = carrier if year is None or carrier == year else None
     if type(year) is not int or year not in YEARS:
         year = None
     return observation, content, identity, issue.get("id") or None, year, issue.get("series")
@@ -103,9 +107,17 @@ def _window(front, row):
     return (row["seq"], event["issued"], source) if source else None
 
 
+def _publisher(source):
+    # Compare old and new windows alike. Variations of capitalization,
+    # spacing or the DNS root dot do not create an independent publisher.
+    if source.startswith("series:"):
+        return "series:" + " ".join(source[7:].casefold().split())
+    return source.rstrip(".").casefold()
+
+
 def independent(left, right):
     return ((left["observed"] < right["issued"] or right["observed"] < left["issued"])
-            and left["source"] != right["source"]
+            and _publisher(left["source"]) != _publisher(right["source"])
             and left["original"] != right["original"]
             and left["identity_key"] != right["identity_key"]
             and not (left["edition"] and left["edition"] == right["edition"]))
@@ -114,7 +126,7 @@ def independent(left, right):
 def _pair(rows):
     # Input ordered by discovery. Prefer a pair of literal Web references on
     # ties. Retrying an original or splitting its records cannot mint credit.
-    if len(rows) < 2 or all(row["source"] == rows[0]["source"] for row in rows):
+    if len(rows) < 2 or all(_publisher(row["source"]) == _publisher(rows[0]["source"]) for row in rows):
         return None
     for j in range(1, len(rows)):
         for i in range(j):

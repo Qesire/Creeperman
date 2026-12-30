@@ -258,8 +258,9 @@ class Queue:
                     bid, versions[bid], line, series, timing[bid]))
             from .annual_fair import narrow
             refs, dated = narrow(box, versions, refs)
-            new = store(db, refs, self.clock(), seen,
-                        issue_years=dated | {(name, year) for _, _, name, year, _, _ in points})
+            # A dated boost must come from a retained origin on this key.
+            # The first-appearance statistic cannot repair conflicting dates.
+            new = store(db, refs, self.clock(), seen, issue_years=dated)
             _trust_events(db, box, versions, origins, refs, repaired)
             require(db.execute("""UPDATE progress SET last=?,anchor=?,projected=projected+?,
                 hit_b=hit_b+?,hit_a=hit_a+? WHERE id=1 AND last=?""",

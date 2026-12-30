@@ -1,8 +1,11 @@
 """Scheduling hints never replace either an edition decision or a CDX witness."""
+import hashlib
 import re
+import sqlite3
+from itertools import groupby
 
 from ..core import YEARS
-from .common import database, decode
+from .common import database, decode, digest, fingerprint, require
 
 
 def prepare_retries(path):
@@ -10,6 +13,8 @@ def prepare_retries(path):
     with database(path) as db:
         db.execute("""CREATE INDEX IF NOT EXISTS trusted_retry ON targets(due,id)
                       WHERE state='pending' AND explicit=0 AND priority>=8 AND attempts>0""")
+        db.execute("""CREATE INDEX IF NOT EXISTS trusted_first ON targets(id)
+                      WHERE state='pending' AND explicit=0 AND priority>=8 AND attempts=0""")
 
 
 def directory_year(task):
@@ -26,6 +31,8 @@ def _source_year(task):
     if task.get("format") == "periodical":
         edition = task.get("edition")
         year = edition.get("year") if isinstance(edition, dict) else None
+        if year and edition.get("date") and str(year) != str(edition["date"])[:4]:
+            return None
         return year if type(year) is int and year in YEARS else None
     return directory_year(task)
 
@@ -60,7 +67,8 @@ def ready(queue, db, limit, *, active=()):
     """One slot in four for trusted hypotheses, rotating in overdue retries.
 
     Count offered slots, not calls or currently leased requests. Two of every
-    three trusted slots prefer a first attempt. Lend unused slots either way.
+    three trusted slots prefer a first attempt, by strength then by age.
+    Lend unused slots either way.
     """
     now = queue.clock()
     turn = getattr(queue, "_fresh_turn", 0)
@@ -73,8 +81,13 @@ def ready(queue, db, limit, *, active=()):
         ("AND explicit=1 AND attempts=0 AND priority BETWEEN 3 AND 5", "priority DESC,id DESC"),
         ("AND explicit=1 AND attempts=0 AND priority>0", "priority DESC,due,id"),
     ]
-    def rows(where, rank):
-        return db.execute(f"""SELECT * FROM targets WHERE state='pending' AND due<=?
+    def rows(where, rank, index=None):
+        # On a newly installed index SQLite can otherwise sort every due
+        # non-explicit row. Planning-only readers can still use the old schema.
+        hint = ""
+        if index and db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (index,)).fetchone():
+            hint = "INDEXED BY " + index
+        return db.execute(f"""SELECT * FROM targets {hint} WHERE state='pending' AND due<=?
                            {exclude} {where} ORDER BY {rank} LIMIT ?""", (now, *active, limit))
     # Base priority is at most five. Only the reversible corroboration
     # boost sets higher bits. Reuse ranked_targets with explicit fixed.
@@ -82,13 +95,13 @@ def ready(queue, db, limit, *, active=()):
     cursors, selected = {}, {}
     while len(selected) < limit:
         if (offset + len(selected)) % 4 == 3:
-            prefer_retry = trusted_turn == 2
-            for retry in (prefer_retry, not prefer_retry):
-                if retry not in trusted:
-                    trusted[retry] = (rows("AND explicit=0 AND priority>=8 AND attempts>0", "due,id")
-                                      if retry else
-                                      rows("AND explicit=0 AND priority>=8 AND attempts=0", "priority DESC,due,id"))
-                row = next((r for r in trusted[retry] if r["id"] not in selected), None)
+            for slot in (trusted_turn, 0 if trusted_turn == 2 else 2):
+                if slot not in trusted:
+                    where = "AND explicit=0 AND priority>=8 AND attempts"
+                    trusted[slot] = rows(where + (">0" if slot == 2 else "=0"),
+                                         ("priority DESC,due,id", "id", "due,id")[slot],
+                                         (None, "trusted_first", "trusted_retry")[slot])
+                row = next((r for r in trusted[slot] if r["id"] not in selected), None)
                 if row is not None:
                     break
             if row is not None:
@@ -113,32 +126,127 @@ def ready(queue, db, limit, *, active=()):
     return list(selected.values())
 
 
-def reconcile_ledger(root, path):
+def _printed_origin(queue, row, home, recipe):
+    """A scheduling hint for this exact key. Only the edition writer can award it."""
+    from . import portal
+    with portal.readonly(queue.path) as q, portal.readonly(queue.root / "inbox.sqlite") as box, \
+            portal.readonly(home / "flow.sqlite") as flow:
+        origins = q.execute("SELECT batch,version,line FROM origins WHERE target=? ORDER BY batch,version,line",
+                            (row["id"],))
+        for (batch, version), lines in groupby(origins, lambda r: (r[0], r[1])):
+            item = box.execute("""SELECT entry FROM incoming WHERE batch_id=? AND state='PROCESSED'
+                              AND json_extract(result,'$.review_version')=?""", (batch, version)).fetchone()
+            if not item:
+                continue
+            entry = decode(item[0])
+            if entry["task"].get("format") != "periodical" or _source_year(entry["task"]) != row["year"]:
+                continue
+            action = flow.execute("""SELECT status,approval,pending FROM printed
+                                  WHERE batch=? AND version=? AND recipe=?""", (batch, version, recipe)).fetchone()
+            if action and action[0] == "submitted":
+                key = digest(action[1])
+                if (queue.root / "authority/edition-reviews" / key / "settled.json").exists():
+                    continue
+                request = home.parent / "edition-approved" / (key + ".json")
+                if not action[2] and not request.is_file():
+                    continue
+                plan = decode(action[2] or request.read_bytes())
+                if (fingerprint(plan) == key and plan["batch"] == batch and plan["version"] == version
+                        and plan["authority"] == queue.authority["id"] and plan["spec"]["edition_year"] == row["year"]
+                        and any(e["selector"]["hostname"] == row["hostname"] for e in plan["entries"])):
+                    return key
+                continue
+            if action and action[0] not in ("queued", "fresh", "awaiting_approval"):
+                continue
+            # Before the next edition turn, give only the original printed
+            # Web field a short head start. An unrelated URL in the same
+            # issue, an email or a repaired token cannot delay this target.
+            path = queue.root / "reviews" / digest(batch) / digest(version) / "parser.jsonl"
+            if path.is_file() and not path.is_symlink():
+                raw = path.read_bytes()
+            else:
+                from . import review_store
+                files = review_store.sealed(queue.root, batch, version)
+                if not files:
+                    continue
+                raw = files[1]
+            if hashlib.sha256(raw).hexdigest() != entry["manifest"]["segment"]["sha256"]:
+                continue
+            records = raw.splitlines()
+            for _, _, line in lines:
+                if not 1 <= line <= len(records):
+                    continue
+                record = decode(records[line-1]).get("record") or {}
+                ocr = record.get("ocr") or {}
+                if (record.get("kind") == "periodical_reference" and record.get("hostname") == row["hostname"]
+                        and record.get("publication_year") == ocr.get("year") == row["year"]
+                        and ocr.get("role") == "literal_web_address" and not ocr.get("repair")):
+                    return version
+
+
+def printed_turn(queue, row, now):
+    """One grace interval per turn, including across worker restarts."""
+    home = getattr(queue, "printed_home", None)
+    if home is None or not (home / "printed-status.json").is_file():
+        return None
+    try:
+        live = decode((home / "printed-status.json").read_bytes())
+        if live["recipe"] != "printed-site-v1" or not 0 <= now-live["at"] <= 180:
+            return None
+        prior = decode(row["result"]) if row["result"] else {}
+        candidate = _printed_origin(queue, row, home, live["recipe"])
+        return candidate if candidate != prior.get("direct_review") else None
+    except (ImportError, OSError, KeyError, AttributeError, TypeError, ValueError, sqlite3.Error):
+        # An optional timer or legacy journal cannot disable the original
+        # verifier. It still checks its own exact origin, B, A and allowance.
+        return None
+
+
+def reconcile_ledger(root, path, *, authority=None):
     """Recognize accepted host-years via the annual service's exact A predicate."""
     from . import portal
+    pointer = root / "authority/current-reviewed.json"
+    head = decode(pointer.read_bytes()) if pointer.exists() else None
     with portal.readonly(root / "authority/ledger.sqlite") as ledger:
-        if not ledger.in_transaction:
-            ledger.execute("BEGIN")
-        rev = ledger.execute("SELECT max(revision) FROM source_reviewed_publications").fetchone()[0]
+        if head is not None:
+            rev = head.get("revision")
+            if rev is None:
+                return 0  # initialized, no publication by this writer yet
+            require((authority is None or head["authority"] == authority) and ledger.execute(
+                "SELECT 1 FROM source_reviewed_publications WHERE revision=? AND sha256=?",
+                (rev, head["sha256"])).fetchone(), "different annual publication")
+        elif authority is not None:
+            return 0
+        else:
+            rev = ledger.execute("SELECT max(revision) FROM source_reviewed_publications").fetchone()[0]
         if rev is None:
             return 0
         with database(path) as db:
             db.execute("CREATE TABLE IF NOT EXISTS coverage_cursor(id INTEGER PRIMARY KEY, revision INTEGER)")
-            prior = db.execute("SELECT revision FROM coverage_cursor WHERE id=1").fetchone()
+            # v1 checked only pending and directory_wait. Revisit earlier
+            # publications once to include completed negatives and holds.
+            prior = db.execute("SELECT revision FROM coverage_cursor WHERE id=2").fetchone()
             if prior and prior[0] == rev:
                 return 0
         if prior and prior[0] > rev:
             raise ValueError("publication history moved backwards")
-        hits = list(ledger.execute("""SELECT s.hostname,s.year FROM discovery_seen s
-                   JOIN source_reviewed_publication_batches j ON j.batch_id=s.first_batch
-                   WHERE j.revision>? AND j.revision<=?""", (prior[0] if prior else -1, rev)))
+        if prior and ledger.execute("SELECT 1 FROM sqlite_master WHERE name='discovery_batch_keys'").fetchone():
+            hits = list(ledger.execute("""SELECT s.hostname,s.year FROM source_reviewed_publication_batches j
+                CROSS JOIN discovery_batch_keys k ON k.batch_id=j.batch_id
+                CROSS JOIN discovery_seen s ON s.hostname=k.hostname AND s.year=k.year AND s.first_batch=j.batch_id
+                WHERE j.revision>? AND j.revision<=?""", (prior[0], rev)))
+        else:
+            hits = list(ledger.execute("""SELECT s.hostname,s.year FROM discovery_seen s
+                       JOIN source_reviewed_publication_batches j ON j.batch_id=s.first_batch
+                       WHERE j.revision>? AND j.revision<=?""", (prior[0] if prior else -1, rev)))
     changed = 0
     for offset in range(0, len(hits), 256):
         with database(path, write=True) as db:
             changed += db.executemany("""UPDATE targets SET state='covered',due=0
-                        WHERE hostname=? AND year=? AND state IN ('pending','directory_wait')""",
+                        WHERE hostname=? AND year=? AND state IN ('pending','directory_wait','empty',
+                            'origin_review','query_review','superseded','manual')""",
                                       hits[offset:offset+256]).rowcount
     with database(path, write=True) as db:
-        db.execute("""INSERT INTO coverage_cursor VALUES(1,?) ON CONFLICT(id)
+        db.execute("""INSERT INTO coverage_cursor VALUES(2,?) ON CONFLICT(id)
                    DO UPDATE SET revision=max(revision,excluded.revision)""", (rev,))
     return changed

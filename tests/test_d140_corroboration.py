@@ -116,13 +116,27 @@ def test_same_item_clock_or_other_host_not_enough(q,changes):
 
 
 @pytest.mark.parametrize("changes", [
-    dict(issued=9), dict(issued=10), dict(reported=False), dict(register=False), dict(series="ALPHA")
+    dict(issued=9), dict(issued=10), dict(reported=False), dict(register=False), dict(series="ALPHA"),
+    dict(series="  alpha  ")
 ])
 def test_receipt_delay_overlapping_collection_or_same_publisher_cannot_corroborate(q, changes):
     add(q,1,10,series="Alpha")
     add(q,2,12,**changes)
     co.Pool(q).tick()
     assert view(q)["hosts"] == 0
+
+
+def test_dated_directory_agrees_with_annual_projection_and_conflicts_remain_undated():
+    from creeperman.d140.annual_fair import _source_year
+    def years(task):
+        raw = wire(dict(task=task, manifest={"binding":{"input":{"sha256":h(1)}}}))
+        return _source_year(task), co._header(raw)[4]
+    task = dict(object_identity=h(1),origin_family="adminet",contract="directory-adminet-v1",
+                source_url="https://admi.net/new/new9901.html")
+    assert years(task) == (1999,1999)
+    assert years(dict(task,source_url="https://other.net/new/new9901.html")) == (None,None)
+    assert years(dict(object_identity=h(1),format="periodical",edition=dict(year=1999,date="1998-11"))) == (None,None)
+    assert co._publisher("News.ORG.") == co._publisher("news.org")
 
 
 def test_existing_claims_rechecked_incrementally_against_independent_attempts(q):
