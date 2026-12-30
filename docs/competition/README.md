@@ -8,7 +8,7 @@
 - [任务书更新日志](Update_Log.docx)
 - [题包文件指南](Task_Package_File_Guide.txt)
 - [贡献者数据来源与方法汇总](Contributor_Data_Source_and_Methods_Summary_20261003.md)
-- [两个开放研究问题的项目解读](../OPEN_RESEARCH_QUESTIONS.md)
+- [两个开放研究问题的项目解读](https://github.com/Qesire/Creeperman/blob/e60ad8b5d94d147f7ae969ee2d57ca603fc66b3d/docs/OPEN_RESEARCH_QUESTIONS.md)
 
 更新日志提及的较早任务书版本未随现有任务包提供。
 
@@ -28,4 +28,4 @@
 
 [文件清单](manifest.json)逐项列出任务包原件和仓库副本的字节数与 SHA-256。两份 Word 文档保持原件字节。计分器说明、历史示例汇总、ISC 报告及补充来源说明中的单机路径改为相对路径。
 
-年度基线、候选池、ISC 主机名清单和证据原件保存在任务包数据区。文件身份与计分核查见[来源与核查记录](../SOURCES_AND_AUDIT.md)及[基线审计](../BASELINE_AUDIT.md)。
+年度基线、候选池、ISC 主机名清单和证据原件保存在任务包数据区。文件身份与计分核查见[来源与核查记录](https://github.com/Qesire/Creeperman/blob/e60ad8b5d94d147f7ae969ee2d57ca603fc66b3d/docs/SOURCES_AND_AUDIT.md)及[基线审计](https://github.com/Qesire/Creeperman/blob/e60ad8b5d94d147f7ae969ee2d57ca603fc66b3d/docs/BASELINE_AUDIT.md)。
