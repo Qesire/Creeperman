@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+from collections import defaultdict
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
 import json
@@ -59,10 +61,27 @@ def _performance(home):
     report=_load_report(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
     if "credit_trace" in report:
         from .directory_checkpoint import verified
+        from .directory_outcomes import same_hour
         if not verified(home,report,history=True):
             # Keep exploration alive while awaiting a new immutable export.
-            return dict(report, unattended_by_format={}, by_search={},
-                        per_search={k:dict(v,unattended_net_eed="0") for k,v in report["per_search"].items()})
+            return dict(report, unattended_by_format={}, same_hour_by_format={}, by_search={},
+                        per_search={k:dict(v,unattended_net_eed="0",same_hour_net_eed="0")
+                                    for k,v in report["per_search"].items()})
+        # The checkpoint authenticates the trace. Recompute rewards from it
+        # instead of trusting a mutable aggregate, including on old reports.
+        # Old traces lacking the format can still credit the physical query.
+        queries, formats = defaultdict(Decimal), defaultdict(Decimal)
+        for credit in report["credit_trace"]:
+            if (credit.get("engine") not in ENGINES or credit.get("search") is None
+                    or credit.get("found") is None or credit.get("published") is None
+                    or not same_hour(credit,report["baseline"])):
+                continue
+            weight = Decimal(credit["weight"])
+            queries[str(credit["search"])] += weight
+            if credit.get("format") in ("bookmarks", "calendar", "links"):
+                formats[credit["format"]] += weight
+        return dict(report, same_hour_by_format={k:dict(net_eed=str(v)) for k,v in formats.items()},
+                    per_search={k:dict(v,same_hour_net_eed=str(queries[k])) for k,v in report["per_search"].items()})
     return report
 
 
@@ -70,7 +89,7 @@ def _gains(home):
     report = _performance(home)
     # A manual first card followed by a native hit must not buy more native turns.
     if "per_search" in report:
-        return {k: float(m["unattended_net_eed"]) for k, m in report["per_search"].items()}
+        return {k: exploration.reward(m) for k, m in report["per_search"].items()}
     return {k: float(m["net_eed"]) for k, m in report.get("by_search", {}).items()}
 
 
@@ -83,8 +102,6 @@ def next_page(rows, home, strategy=None, *, earned_only=False):
         if r["engine"]!="wiby":
             continue
         q = r["effective_query"]
-        if not re.search(r"(?i)links|sites|hotlist|directory|resources|bookmarks",q):
-            continue
         n = r.get("page",1)
         earlier=by_query.get(q,(0,0,0,0))
         gain=lift.get(str(i),0)
@@ -177,7 +194,8 @@ def productive(home,engine,prior):
     Never transfer the original provider's credit to the next engine.
     """
     report=_performance(home)
-    performance=report.get("unattended_by_format",{} if "per_search" in report else report.get("by_format",{}))
+    performance=report.get("same_hour_by_format",
+        report.get("unattended_by_format",{} if "per_search" in report else report.get("by_format",{})))
     if not performance:
         return None
     family=max(performance,key=lambda k:float(performance[k]["net_eed"]))
@@ -239,28 +257,26 @@ def adjacent(home,engine,rows,prior):
         q=r["effective_query"].strip().lower()
         # Generate only short positive phrases. Never carry host, URL,
         # exclusion or other provider-specific operators into a new search.
-        if not re.fullmatch(r'[a-z0-9" ]{3,62}',q):
+        if not 1 <= len(q) <= 62:
             continue
         year=re.search(r"\b(?:199[6-9]|200[01])\b",q)
         stem=" ".join(re.sub(r"\b(?:199[6-9]|200[01])\b","",q).replace('"',"").split())
-        if not re.search(r"\b(?:bookmarks?|links?|sites?|directory|resources|hotlist)\b",stem):
-            continue
-        if re.search(r"\d",stem):
+        if not stem or not all(c.isalpha() or c==" " for c in stem):
             continue
         key=(stem,bool(year and year.start()==0))
         families[key]=families.get(key,0.0)+earned
     options=[]
     for (stem,first),value in families.items():
         variants=[f"{y} {stem}" if first else f"{stem} {y}" for y in YEARS]
-        if engine=="wiby":
+        noun=next((p for p in stem.split() if re.fullmatch(
+            r"bookmarks?|links?|sites?|directory|resources|hotlist",p)),None)
+        if engine=="wiby" and noun:
             # One common noun and an academic/country suffix reach different
             # indexes than repeating several words from the original title.
-            noun=next(p for p in stem.split() if re.fullmatch(
-                r"bookmarks?|links?|sites?|directory|resources|hotlist",p))
             variants=[f"site:{s} {noun}" for s in (
                 "edu","ac.uk","de","edu.au","ca","nl","fr","ac.jp","cz","it",
                 "fi","se","hu","ch","at","es","no","pl","org","net")]+variants
-        else:
+        elif stem.isascii():
             variants.extend(f"{stem} {month} {year}" for month in
                 ("january","july","october","april") for year in YEARS)
         covered=sum(v in prior for v in variants)
@@ -364,13 +380,14 @@ def compact(rows,engine,prior):
     return None
 
 
-def _execution(home,request,engine,query,page,debt):
-    scope=_scope(home)
+def _execution(home,request,engine,query,page,debt,*,scope=None):
+    if scope is None:
+        scope=_scope(home)
     return dict(scope=scope,id=fingerprint([scope,engine,query,page]),request_id=fingerprint(request),
                 requested_query=request["query"],requested_strategy=request["strategy"],debt=debt)
 
 
-def _check_execution(home,receipt,rows,n):
+def _check_execution(home,receipt,rows,n,*,scope=None):
     """A receipt binds the physical page separately from the request that gave it a turn."""
     info=receipt.get("execution")
     if info is None:
@@ -381,7 +398,7 @@ def _check_execution(home,receipt,rows,n):
     debt=info["debt"]
     url=endpoint(engine,query,page)
     require(request["schema"]==SCHEMA and request["completed"]==n and
-            info==_execution(home,request,engine,query,page,debt) and
+            info==_execution(home,request,engine,query,page,debt,scope=scope) and
             receipt["endpoint"]==url and plan["query"] in (url,query) and
             plan["completed"]==n and (page==1 or plan["query"]==url),
             "unbound physical search")
@@ -636,6 +653,19 @@ def intake(home, indexes, plan, fetch=call, clock=time.time):
             else:
                 entry["next"]=max(entry["next"],now+(end-now)/max(1,901-entry["count"]))
             entry["fast"]=nfast
+        # Keep the exact request in the existing durable pacing state before
+        # the HTTP call. An interrupted attempt has no result count and cannot
+        # advance the planner. The next real card archives the failed attempts.
+        attempt = dict(start=now, completed=n, requested_query=plan["query"],
+                       requested_strategy=plan["strategy"], strategy=strategy,
+                       effective_query=query, page=page, mode=mode, endpoint=url)
+        pending = x.get("pending")
+        previous = list(x.get("recent_failures", ()))
+        if pending and pending["completed"] >= n:
+            previous.append(dict(pending, outcome="unknown"))
+        entry["pending"] = attempt
+        if previous:
+            entry["recent_failures"] = previous[-16:]
         limits[engine] = entry
         save(timer,limits,replace=True)
         try:
@@ -649,8 +679,13 @@ def intake(home, indexes, plan, fetch=call, clock=time.time):
             failure_at=clock()
             backoff = max(backoff,_retry_after(h.get("Retry-After",""),failure_at))
             entry["next"] = max(entry["next"],failure_at+backoff)
+            entry.pop("pending")
+            previous.append(dict(attempt, outcome="failed", at=failure_at, error=type(exc).__name__,
+                                 status=getattr(exc,"code",None), retry_at=entry["next"]))
+            entry["recent_failures"] = previous[-16:]
             save(timer,limits,replace=True)
-            return dict(state="retry",engine=engine,error=type(exc).__name__,completed=n)
+            return dict(state="retry",engine=engine,error=type(exc).__name__,completed=n,
+                        requested_query=plan["query"],effective_query=query,page=page)
         at = clock()
         results = [dict(url=x.get("URL",x.get("url")),original=x) for x in raw]
         receipt = dict(plan=issued,at=at,engine=engine,effective_query=query,
@@ -660,7 +695,12 @@ def intake(home, indexes, plan, fetch=call, clock=time.time):
             receipt.update(request=plan,execution=_execution(home,plan,engine,query,page,debt))
         if advisory:
             receipt["work_prior_sha256"]=advisory
+        if previous:
+            receipt["prior_attempts"] = previous[-16:]
         save(path,receipt)
+        entry.pop("pending")
+        entry.pop("recent_failures",None)
+        save(timer,limits,replace=True)
     return _append_card(home,journal,records,path)
 
 
@@ -677,13 +717,16 @@ def bound_cards(home, indexes, start=0):
         return
     stamp=history.stat()
     rows=_read_history(history,(stamp.st_ino,stamp.st_mtime_ns,stamp.st_size))
+    # One immutable authority per scan, not one file read per receipt.
+    # Recheck its digest on completion even while the journal is growing.
+    scope=_scope(home)
     for i in range(start,len(rows)):
         row=rows[i]
         body = (home/"cards"/f"{i:04d}.json").read_bytes()
         require(hashlib.sha256(body).hexdigest()==row["sha256"],"changed search receipt")
         receipt = decode(body)
         q = receipt["plan"]
-        _check_execution(home,receipt,rows,i)
+        _check_execution(home,receipt,rows,i,scope=scope)
         require(q["completed"]==i and q["strategy"]==row["strategy"] and q["query"]==row["query"]
                 and q["started_at"]==row["start"] and receipt["at"]==row["at"]
                 and receipt["engine"]==row["engine"] and receipt.get("pattern")==row.get("pattern")
@@ -693,6 +736,7 @@ def bound_cards(home, indexes, start=0):
                 and len(receipt["results"])==row["count"] and receipt["effective_query"]==row["effective_query"],
                 "changed card scope")
         yield i,row,receipt["results"]
+    require(scope==_scope(home),"changed search authority during replay")
 
 
 def import_cards(home,indexes,packets):

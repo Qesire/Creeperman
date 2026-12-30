@@ -66,6 +66,23 @@ def test_reject_inconsistent_entry_even_with_valid_pin(tmp_path, edit):
         overlap.report([review(tmp_path, {"attempt": [row]})])
 
 
+@pytest.mark.parametrize("kind", ["text_url", "literal_www"])
+def test_original_visible_reference_preserves_its_position_and_spelling(kind):
+    row = entry("www.example.org", recipe="publisher-dated-links-v1")
+    raw = "www.example.org/inner" if kind == "literal_www" else "https://www.example.org/inner"
+    row["witness"].update(reference_kind=kind, original_url=raw)
+    row["selector"].update(reference=raw, position=["visible_character", 0])
+    assert overlap._entry(row)[1:] == (("visible_character", 0), (1998, "www.example.org"))
+    assert row["selector"]["reference"] == raw
+    row["selector"]["position"] = [1, 0]
+    with pytest.raises(ValueError):
+        overlap._entry(row)
+    row["selector"].update(position=["visible_character", 1], hostname="example.org")
+    row["witness"].update(hostname="example.org")
+    with pytest.raises(ValueError):
+        overlap._entry(row)
+
+
 def test_corrupt_unbounded_mixed_and_duplicate_inputs(tmp_path):
     path, pin = review(tmp_path, {"one": [entry()]})
     with pytest.raises(ValueError, match="digest"):

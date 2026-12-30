@@ -7,7 +7,8 @@ from creeperman.d140.common import save
 @pytest.fixture
 def publication(tmp_path,monkeypatch):
     monkeypatch.setattr(check,"AUTHORITY",tmp_path)
-    data=dict(credit_trace=[dict(batch="a",weight="1")],excluded_published=[],
+    data=dict(credit_trace=[dict(batch="a",weight="1",engine="wiby",search=1,
+                                 found=102,published=104,format="bookmarks")],excluded_published=[],
               baseline=101,program="p",knowledge_sha256="k",hours=[dict(closed=False)],
               unattended_by_format={"bookmarks":dict(net_eed="1")},
               per_search={"1":dict(unattended_net_eed="1",new_domains=7)})
@@ -19,6 +20,30 @@ def publication(tmp_path,monkeypatch):
 def seal(path,data):
     save(path/"growth-checkpoint.json",dict(schema="d141.growth-checkpoint.v1",ledger_sha256="q",
          basis=check.basis(data),export=dict(verified=len(data["credit_trace"])),hours=data["hours"]))
+
+
+@pytest.mark.parametrize("published,expected",[(3700,1.0),(3701,0.0),(7300,0.0)])
+def test_only_verified_same_hour_trace_buys_a_query_or_format(publication,published,expected):
+    home,data=publication
+    data["credit_trace"][0]["published"]=published
+    # A stale derived summary cannot override the receipt or campaign clock.
+    data["per_search"]["1"]["same_hour_net_eed"]="56"
+    data["same_hour_by_format"]={"bookmarks":dict(net_eed="56")}
+    save(home/"fresh.json",data,replace=True)
+    assert engine._gains(home)=={"1":0.0}
+    assert not engine.productive(home,"wiby",set())
+    seal(home,data)
+    assert engine._gains(home)=={"1":expected}
+    assert bool(engine.productive(home,"wiby",set()))==bool(expected)
+
+
+def test_old_trace_retains_query_reward_without_guessing_missing_format(publication):
+    home,data=publication
+    del data["credit_trace"][0]["format"]
+    save(home/"fresh.json",data,replace=True)
+    seal(home,data)
+    assert engine._gains(home)=={"1":1.0}
+    assert not engine.productive(home,"wiby",set())
 
 
 def test_no_reward_for_pending_export_or_stale_pointer(publication):

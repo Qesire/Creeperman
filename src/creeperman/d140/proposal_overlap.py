@@ -31,12 +31,19 @@ def _entry(row):
     require(type(year) is int and year in core.YEARS and isinstance(w, dict)
             and isinstance(selector, dict) and selector.get("locator") == "document", "invalid proposal identity")
     name, ref = selector.get("hostname"), selector.get("reference")
-    require(isinstance(name, str) and isinstance(ref, str) and not re.search(r"[\s<>\\]", ref)
-            and w.get("original_url") == ref and w.get("hostname") == name == core.url_host(ref),
+    require(isinstance(name, str) and isinstance(ref, str) and not re.search(r"[\s<>\\]", ref),
+            "invalid directory reference")
+    kind = w.get("reference_kind")
+    visible = w.get("recipe") == "publisher-dated-links-v1" and kind in ("text_url", "literal_www")
+    address = ref
+    if visible:
+        from ..source_text import query_url, trim_url
+        address = query_url(dict(raw_reference=ref, hostname=name)) if kind == "literal_www" else trim_url(ref)
+    require(address and w.get("original_url") == ref and w.get("hostname") == name == core.url_host(address),
             "different reference or hostname")
     pos = selector.get("position")
     require(isinstance(pos, list) and len(pos) == 2, "missing document position")
-    if w.get("recipe") in ("webby-winners-v1", "philweb-printed-winners-v1"):
+    if visible or w.get("recipe") in ("webby-winners-v1", "philweb-printed-winners-v1"):
         # The award is a printed URL matched by the native text_url scanner.
         # Its location is a visible-text offset, never a hyperlink line number.
         require(pos[0] == "visible_character", "missing printed URL position")

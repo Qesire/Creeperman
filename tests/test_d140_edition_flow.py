@@ -75,3 +75,77 @@ def test_net_uses_publication_time_and_first_credit():
     result=flow.measure(db,3700,150,3)
     assert result["hour"]==dict(pairs=2,eed="0.3")
     assert result["new_hour"]==dict(pairs=1,eed="0.2")
+
+
+def test_mixed_receipt_competition_preserves_independent_witnesses(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from creeperman.d140.common import database, fingerprint, save, sha
+
+    for outcome in ("held", "settled"):
+        home = tmp_path/outcome
+        f = flow.Flow.__new__(flow.Flow)
+        f.path, f.root = home/"jobs.sqlite", home
+        f.inbox = SimpleNamespace(root=home)
+        f.approved, f.reserved = home/"approved", set()
+        save(home/"authority/frozen.json", {"freeze": 1})
+        f.pin = sha(home/"authority/frozen.json")
+        with database(f.path, schema=flow.DDL, write=True) as db:
+            db.executemany("INSERT INTO jobs(aid,state) VALUES(?,'pending')", [("first",),("next",)])
+        ctx = SimpleNamespace(index=SimpleNamespace(verify_sources=lambda: None))
+        monkeypatch.setattr(flow, "eligible", lambda *args: True)
+        def decisions(packet, plan, context, pin):
+            assert packet["job"] == plan["batch"] and pin == f.pin
+            return [dict(year=1999, hostname=e["selector"]["hostname"]) for e in plan["entries"]]
+        monkeypatch.setattr(flow.edition_awards, "decisions", decisions)
+
+        def stage(aid, hosts):
+            entries = [dict(selector=dict(hostname=h)) for h in hosts]
+            plan = dict(entries=entries, batch=aid, freeze=f.pin, review_cost=dict(wall_millis=1, requests=0, bytes=0),
+                        spec=dict(reviewer=flow.LABEL, edition_year=1999))
+            return f.stage(dict(aid=aid,family="test"),ctx,[dict(job=aid)],[plan],{},set())
+        first, = stage("first", ["same.org"])
+        assert f.publish()==1
+        unique, waiting = stage("next", ["same.org", "other.org"])
+        assert f.publish()==1
+        assert (f.approved/(fingerprint(unique)+".json")).is_file()
+        wait_path = f.approved/(fingerprint(waiting)+".json")
+        f.reserved.clear()
+        assert f.publish()==0 and not wait_path.exists()
+        if outcome=="held":
+            save(home/"edition-held"/(fingerprint(first)+".json"), first)
+        else:
+            save(flow.edition_awards.paths(f.inbox)/fingerprint(first)/"settled.json", {})
+        assert f.publish()==1 and wait_path.is_file()
+        assert f.publish()==0
+        for plan in (unique, waiting):
+            save(flow.edition_awards.paths(f.inbox)/fingerprint(plan)/"settled.json", {})
+        assert f.publish()==0
+        with database(f.path) as db:
+            assert dict(db.execute("SELECT aid,state FROM jobs"))=={"first":outcome, "next":"settled"}
+
+
+def test_receipt_index_migrates_and_reuses_only_the_same_original(tmp_path, monkeypatch):
+    from creeperman.d140 import directory_found as found
+    from creeperman.d140.common import database
+    import hashlib
+
+    monkeypatch.setattr(found, "DB", tmp_path/"index.sqlite")
+    with database(found.DB, write=True) as db:
+        db.execute("""CREATE TABLE original_mentions(url TEXT PRIMARY KEY, input_sha256 TEXT,
+                     attempt TEXT, hosts INTEGER, years INTEGER, positions BLOB)""")
+        db.execute("INSERT INTO original_mentions VALUES(?,?,?,?,?,?)", (URL,"old","old",0,0,b"old"))
+
+    def observe(body, attempt):
+        proof = dict(url=URL,sha256=hashlib.sha256(body).hexdigest(),attempt_id=attempt)
+        return found.observe(URL,body,proof)
+
+    assert "1999" in observe(b"1999", "a")["years"]
+    data=observe(b"https://www.test.org/", "b")
+    assert "www.test.org" in data["hosts"] and not data["years"]
+    with monkeypatch.context() as m:
+        m.setattr(found.patterns, "observations", lambda *_: 1/0)
+        assert observe(b"https://www.test.org/", "b")==data
+    with database(found.DB, write=True) as db:
+        assert db.execute("SELECT count(*) FROM original_mentions").fetchone()[0]==3
+        db.execute("UPDATE original_mentions SET positions=? WHERE attempt='b'", (b"bad",))
+    assert observe(b"https://www.test.org/", "b")==data

@@ -123,6 +123,10 @@ def proposals(task, body, records):
         if key in indexes.WEBBY or key == "philweb":
             if observation.get("kind") != "text_url" or observation.get("reference_role") != "visible_text":
                 continue
+        elif key=="editionlist" and observation.get("kind") in ("text_url","literal_www"):
+            if (observation.get("reference_role")!="visible_text" or
+                    (observation.get("extraction") or {}).get("channel")!="html_visible_text"):
+                continue
         elif observation.get("kind") != "html_reference":
             continue
         require(observation["source_original_url"] == url and observation["source_id"] == task["source_id"]

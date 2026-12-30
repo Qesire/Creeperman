@@ -70,6 +70,22 @@ FAMILIES = {
                                  "リンク一覧", "網址列表", "网站列表", "Webverzeichnis")),
     "en/websites": ("directory", tuple(f"{t} websites" for t in TOPICS if " " not in t)),
     "en/homepages": ("directory", tuple(f"{t} homepages" for t in TOPICS if " " not in t)),
+    # Keep families append-only. The family offset is part of prior receipts.
+    "ko": ("directory", ("관련사이트", "추천 사이트", "인터넷 자원", "웹사이트 모음")),
+    "sv": ("directory", ("länksamling", "nyttiga länkar", "webbkatalog")),
+    "pl": ("directory", ("katalog stron", "ciekawe strony", "przydatne linki")),
+    "fi": ("directory", ("linkkikokoelma", "linkkejä", "verkkopalvelut")),
+    "ru": ("directory", ("каталог сайтов", "полезные ссылки", "обзор сайтов")),
+    "cs": ("directory", ("zajímavé odkazy", "seznam odkazů", "internetové zdroje")),
+    "de/libraries": ("directory", ("Bibliothek Internetquellen", "Fachinformation Links", "Fachbibliothek Linkliste")),
+    "es/libraries": ("directory", ("biblioteca enlaces", "guía de recursos", "directorios temáticos")),
+    "fr/libraries": ("directory", ("signets bibliothèque", "ressources documentaires", "répertoire thématique")),
+    "pt/picks": ("review", ("site da semana", "sites recomendados", "melhores sites")),
+    "it/picks": ("review", ("sito del mese", "siti consigliati", "siti della settimana")),
+    "zh/serial": ("serial", ("每週一站", "每周一站", "網路資源快訊", "本月推荐网站")),
+    "ja/libraries": ("directory", ("図書館 リンク集", "学会 ホームページ", "研究機関 一覧")),
+    "en/public": ("directory", ("government websites", "library web guide", "museum links",
+                                 "research institutes", "professional associations")),
 }
 YEARS = (1997, 1998, 1999, 1996, 2000, 2001)
 PREFIX = "short-v1/"
@@ -77,7 +93,7 @@ EDITORIAL = frozenset(("en/picks","en/bulletins","de/picks","fr/picks","ja/seria
                        "zh/picks","en/awards","en/monthly","en/daily","en/editions","en/annual",
                        "en/issues","en/calendar","fr/monthly","de/monthly","ja/annual",
                        "en/monthly-picks","en/monthly-issues","en/monthly-awards","ja/monthly",
-                       "dated/lists","web/lists"))
+                       "dated/lists","web/lists","pt/picks","it/picks","zh/serial"))
 
 
 def variants(family):
@@ -134,13 +150,18 @@ def cold_scores(home, rows):
             if values["mature"]}, digest
 
 
+def reward(item):
+    """Legacy summaries predate the same-hour split. Timed traces override them."""
+    return float(item.get("same_hour_net_eed", item.get("unattended_net_eed", 0)))
+
+
 def _evidence(row, item):
     """Use downstream, attributable evidence only. A raw hit earns no priority."""
     # A paid original may still have no usable date. Admission additionally
     # requires a reproduced rule and an actual gap against both baselines.
-    admitted = item.get("prospects", {}).get("admitted", 0)
+    admitted = item.get("new_admissions", item.get("prospects", {}).get("admitted", 0))
     delivered = sum(p["objects"] for p in row.get("attribution", {}).get("providers", {}).values())
-    return (float(item.get("unattended_net_eed", 0)), min(delivered, admitted), admitted)
+    return (reward(item), min(delivered, admitted), admitted)
 
 
 def _rates(samples):
@@ -153,9 +174,13 @@ def _resolved(row, item):
     # An unmeasured or in-progress candidate may still convert. Completed
     # empty responses and screened-out results have no such delay.
     states = item.get("prospects", {})
-    return (row.get("count")==0 or any(_evidence(row,item)) or
-            (bool(states) or "screening" in item)
-            and not any(states.get(k) for k in ("new","retry","paid")))
+    if row.get("count")==0 or any(_evidence(row,item)):
+        return True
+    # Only explicitly understood outcomes can close a trial. An access fault,
+    # pending review, or an unknown state from a newer worker is not a dry run.
+    return (bool(states or item.get("screening")) and
+            all(not count or state in {"no_rule","covered","previous","shared","filtered","expired","admitted"}
+                for state,count in states.items()))
 
 
 def interval(engine, rows, metrics, modes, base):
@@ -236,7 +261,7 @@ def choose(home, engine, rows, prior, metrics):
         settled = row.get("attribution", {}).get("mature")
         if settled:
             mature.add(row["strategy"])
-        if item is not None and (settled or _resolved(row,item)):
+        if item is not None and _resolved(row,item):
             samples[name].append((row,item))
 
     cold, digest = cold_scores(home,rows) if {t for t,_ in FAMILIES.values()}-mature else ({},None)

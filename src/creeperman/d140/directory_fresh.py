@@ -322,6 +322,19 @@ def report(*,persist=True):
     for site,(_,i,_) in first.items():
         if site in prior_only:
             stats["per_search"][str(i)]["new_domains"]-=1
+    # A previous publisher can deliver a valid new edition without becoming
+    # evidence that a query discovers new publishers. Count each domain once.
+    for item in stats["per_search"].values():
+        item["new_admissions"]=0
+    counted=set()
+    for record in approved.values():
+        site=record["domain"]
+        if site in prior or site in counted or record.get("peer") or record.get("peer_pending"):
+            continue
+        i=record["search"]
+        if first[site][2] in probes.engine.ENGINES and queries[i]["engine"] in probes.engine.ENGINES:
+            stats["per_search"][str(i)]["new_admissions"]+=1
+            counted.add(site)
     timeline=windows(credits,initial["at"],now)
     with portal.readonly(FRONTIER) as db:
         direct=delivery(db,approved,now)
@@ -336,6 +349,7 @@ def report(*,persist=True):
         shape=types[c["task"]]
         family=("bookmarks" if "dt/a[add_date]" in shape else
                 "calendar" if any(s.startswith("daily/") for s in shape) else "links")
+        c["format"]=family
         by_shape[family].append(c)
     out=dict(at=now,program=sha(H/"program.json"),knowledge_sha256=sha(known) if known.exists() else None,
              previous_knowledge=summarize(preexisting),baseline=initial["at"],revision=initial["revision"],**stats,net=summarize(credits),
@@ -349,6 +363,9 @@ def report(*,persist=True):
              rolling_hour=summarize([c for c in credits if c["published"]>now-3600]),
              unattended_by_format={k:summarize([c for c in rows if c["engine"] in probes.engine.ENGINES])
                                    for k,rows in by_shape.items()},
+             same_hour_by_format={k:summarize([c for c in rows if c["engine"] in probes.engine.ENGINES
+                                               and outcomes.same_hour(c,initial["at"])])
+                                  for k,rows in by_shape.items()},
              **timeline)
     if persist:
         save(H/"fresh.json",out,replace=True)

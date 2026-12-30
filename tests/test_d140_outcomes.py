@@ -40,6 +40,22 @@ def test_independent_holds_do_not_double_count():
     assert len(union)==2 and union[0]["reasons"]==["moved","unbound"]
 
 
+def test_delayed_credit_is_a_real_receipt_but_not_same_hour_reward():
+    from contextlib import closing
+    rows=[dict(at=300,engine="wiby",count=1)]
+    _,_,stats,_=outcomes.card_totals([(0,rows[0],[dict(url="https://a.org/")])],set(),lambda h:h,set())
+    credits=[dict(domain="a.org",engine="wiby",search=0,found=300,published=p,weight=w)
+             for p,w in [(3699,"0.2"),(3700,"0.3")]]
+    timeline=fresh.windows(credits,100,7300)
+    with closing(sqlite3.connect(":memory:")) as db:
+        outcomes.activity(timeline["hours"],rows,stats,{},db,credits,{"wiby"},7300)
+    assert stats["0"]["unattended_net_eed"]=="0.5"
+    assert stats["0"]["same_hour_net_eed"]=="0.2"
+    assert stats["0"]["delayed_net_eed"]=="0.3"
+    assert timeline["hours"][0]["transferred_out_eed"]=="0.3"
+    assert timeline["automatic_streak"]==0
+
+
 def test_null_adaptive_limits_still_respect_provider_hint():
     db = sqlite3.connect(":memory:")
     db.executescript("""

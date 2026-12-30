@@ -159,14 +159,34 @@ def test_committed_card_precedes_any_replanned_query(station,monkeypatch):
 
 
 def test_failed_attempt_does_not_pay_down_a_plan(station):
+    from creeperman.d140.common import decode
     old=legacy(station,2)
     def down(*args):
         raise TimeoutError()
     assert engine.intake(station,station,demand(2),down,clock=lambda:120)["state"]=="retry"
+    attempt,=decode((station/"engines.json").read_bytes())["wiby"]["recent_failures"]
+    assert attempt["requested_query"]==demand(2)["query"] and attempt["effective_query"]==old[1]["query"]
+    assert attempt["outcome"]=="failed" and "count" not in attempt
     assert engine.outstanding(rows(station))==[1]
     assert engine.intake(station,station,demand(2),serve,clock=lambda:121)["state"]=="cooldown"
     result=engine.intake(station,station,demand(2),serve,clock=lambda:400)
     assert result["query"]==old[1]["query"] and not engine.outstanding(rows(station))
+    assert decode((station/"cards"/"0002.json").read_bytes())["prior_attempts"]==[attempt]
+
+
+def test_interrupted_search_is_unknown_not_an_empty_result(station):
+    from creeperman.d140.common import decode
+    def interrupted(*args):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        engine.intake(station,station,demand(0),interrupted,clock=lambda:5)
+    assert not rows(station)
+    assert engine.intake(station,station,demand(0),serve,clock=lambda:6)["state"]=="cooldown"
+    engine.intake(station,station,demand(0),serve,clock=lambda:80)
+    assert len(rows(station))==1
+    previous,=decode((station/"cards"/"0000.json").read_bytes())["prior_attempts"]
+    assert previous["outcome"]=="unknown" and previous["requested_query"]==demand(0)["query"]
+    assert "count" not in previous
 
 
 def test_original_debt_requires_a_bound_card(station):
@@ -294,14 +314,16 @@ def test_screen_project_and_reindex_preserve_original_card_and_blocked_state(sta
     db = sqlite3.connect(":memory:")
     try:
         db.executescript(probe.DDL)
-        assert probe.collect(db)==1
+        assert probe.collect(db)==3
         labels=decode(db.execute("SELECT outcomes FROM screening").fetchone()[0])
-        assert labels==dict(dated=[0],already_indexed=[1],prior_domain=[2],
-                            interactive_path=[3],no_directory_signal=[4])
+        assert labels==dict(dated=[0,2],already_indexed=[1],
+                            interactive_path=[3],public_card=[4])
+        assert db.execute("SELECT score FROM prospects WHERE card=4").fetchone()==(0.5,)
         assert probe.collect(db)==0
         db.execute("UPDATE prospects SET state='blocked',detail='robots_denied'")
         assert probe.collect(db,reindex=True)==0
-        assert db.execute("SELECT state,detail,search,card FROM prospects").fetchall()==[("blocked","robots_denied",0,0)]
+        assert db.execute("SELECT state,detail,search,card FROM prospects ORDER BY card").fetchall()==[
+            ("blocked","robots_denied",0,0),("blocked","robots_denied",0,2),("blocked","robots_denied",0,4)]
     finally:
         db.close()
 
@@ -519,8 +541,9 @@ def test_year_card_reindex_upgrade_and_domain_order(station,monkeypatch):
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory=sqlite3.Row
         db.executescript(probe.DDL)
-        assert probe.collect(db)==1
-        only,=probe.choose_probes(db,10)
+        assert probe.collect(db)==2
+        only,previous=probe.choose_probes(db,10,previous=probe.known_publishers())
+        assert previous["domain"]=="prior.edu" and not previous["unseen"]
         assert only["score"]==1 and only["url"]==url
         probe.check(only,before_probe=True)
         db.execute("UPDATE prospects SET state='retry',due=100,tries=2")
@@ -536,7 +559,7 @@ def test_year_card_reindex_upgrade_and_domain_order(station,monkeypatch):
         db.execute("UPDATE prospects SET score=0")
         probe.collect(db,reindex=True)
         assert db.execute("SELECT search FROM prospects WHERE url=?",(url,)).fetchone()[0]==1
-        assert len(probe.choose_probes(db,110))==2
+        assert len(probe.choose_probes(db,110))==3
         db.execute("UPDATE prospects SET state='blocked',detail='robots_denied' WHERE url=?",(url,))
         assert probe.collect(db,reindex=True)==0
         assert db.execute("SELECT state FROM prospects WHERE url=?",(url,)).fetchone()[0]=="blocked"
@@ -551,6 +574,86 @@ def test_year_floor_cannot_take_both_recent_publisher_slots():
         db.executemany("INSERT INTO prospects VALUES(?,?,0,0,?,?,'new',0,0,'',0)", [
             ("u1","newest",1,9),("u2","recent",1,8),("u3","proven",10,2),("u4","proven",1,10)])
         assert [r["url"] for r in probe.choose_probes(db,10)] == ["u1","u3","u2"]
+
+
+def test_weak_publisher_gets_a_turn_amid_stronger_cards_and_known_backlog():
+    from contextlib import closing
+    from creeperman.d140 import directory_forager as probe
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory=sqlite3.Row
+        db.executescript(probe.DDL)
+        db.executemany("INSERT INTO prospects VALUES(?,?,0,0,?,?,'new',0,0,'',0)",
+            [("blank","first",1,0),("future","future",1,1),("old","old",50,999)]
+            +[(str(i),str(i),8,i+2) for i in range(120)])
+        db.execute("INSERT INTO origins VALUES('old','old','p',0,0,0)")
+        db.execute("UPDATE prospects SET due=2000 WHERE url='future'")
+        chosen=[row["url"] for row in probe.choose_probes(db,1000)]
+        assert len(chosen)==96 and "blank" in chosen[:4]
+        assert "future" not in chosen and chosen.index("old")>=4
+
+
+@pytest.mark.parametrize("state",["error","review_error","blocked","new","paid","retry","newer_worker_state"])
+def test_faults_and_pending_work_are_not_evidence_of_a_dry_query(state):
+    row=dict(engine="wiby",mode="explore",count=4,attribution=dict(mature=True))
+    item=dict(prospects={"no_rule":3,state:1},screening={"dated":4})
+    assert not engine.exploration._resolved(row,item)
+    assert engine.exploration.interval("wiby",[row]*8,{str(i):item for i in range(8)},("explore",),4)==4
+    assert engine.exploration._resolved(row,dict(prospects={"covered":4}))
+
+
+def test_paid_non_english_search_can_page_and_expand_without_english_keywords(station):
+    save(station/"fresh.json",dict(per_search={"0":dict(same_hour_net_eed="0.2")}))
+    q="網站推薦 1999"
+    source=dict(engine="wiby",strategy="directory",count=10,effective_query=q)
+    assert engine.next_page([source],station,earned_only=True)==(q,2)
+    assert engine.adjacent(station,"wiby",[source],{q})=="網站推薦 1997"
+    for spelling in ("site:publisher.org 網站推薦","https://publisher.org", "東京 -大阪"):
+        assert engine.adjacent(station,"wiby",[dict(source,effective_query=spelling)],set()) is None
+
+
+def test_history_orders_older_publisher_after_a_fresh_card_without_erasing_it(station,monkeypatch):
+    from contextlib import closing
+    from creeperman.d140 import directory_forager as probe
+    monkeypatch.setattr(probe,"H",station)
+    monkeypatch.setattr(engine,"INDEX",station)
+    monkeypatch.setattr(probe,"domain",lambda host:host)
+    save(station/"knowledge-hosts.json",dict(schema="d141.historical-hosts.v1",hosts=["links.edu"],
+                                              sources=["prior"]))
+    def publications(*args):
+        return serve(*args)[0]+[dict(URL="https://new.edu/page.html")],"f"*64
+    engine.intake(station,station,demand(0),publications,clock=lambda:1)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory=sqlite3.Row
+        db.executescript(probe.DDL)
+        assert probe.collect(db)==2
+        results=probe.choose_probes(db,60,previous=probe.known_publishers())
+        assert [(r["domain"],r["unseen"]) for r in results]==[("new.edu",1),("links.edu",0)]
+
+
+def test_prior_document_uses_exact_grant_without_a_second_provider(station,monkeypatch):
+    from types import SimpleNamespace
+    from creeperman.d140 import directory_forager as probe
+    monkeypatch.setattr(probe,"H",station)
+    monkeypatch.setattr(probe,"DB",station/"inbox.sqlite")
+    monkeypatch.setattr(engine,"INDEX",station)
+    monkeypatch.setattr(probe,"domain",lambda host:host.removeprefix("www."))
+    save(station/"initial.json",dict(at=0,revision=17,hosts=["links.edu"],providers=["old"]),replace=True)
+    engine.intake(station,station,demand(0),serve,clock=lambda:1)
+    with probe.database(probe.DB,schema=probe.DDL,write=True) as db:
+        assert probe.collect(db)==1
+        row,=probe.choose_probes(db,60,previous=probe.known_publishers())
+    hub=SimpleNamespace(kind="recorded",directory_registry=True,require_history=True,
+                        providers={"old":dict(hosts=["www.links.edu"])}, discovery=dict(providers={"old":{}}))
+    staged={}
+    assert probe.register(hub,row,staged) is None
+    hub.providers["old"]["hosts"].append("links.edu")
+    hub.discovery["providers"]={}
+    assert probe.register(hub,row,staged) is None
+    hub.discovery["providers"]["old"]=dict(requests_max=3)
+    assert probe.register(hub,row,staged)=="old"
+    assert probe.register(hub,row,staged)=="old" and not staged
+    with probe.database(probe.DB) as db:
+        assert db.execute("SELECT count(*) FROM origins").fetchone()[0]==1
 
 
 def test_dry_width_requires_real_empty_first_pages_on_same_engine(station):

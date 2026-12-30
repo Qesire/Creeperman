@@ -536,3 +536,143 @@ def test_edition_identity_does_not_depend_on_duplicating_a_list_tag(verify):
     assert not verify(body.replace("<p>","<p>In a discussion of "),10)
     assert not verify(body.replace("<p>","<p>Citation: "),10)
     assert not verify(body.replace("</p>"," moved to another address</p>"),10)
+
+
+ISSUER='<meta name="publisher" content="Beacon Society">'
+ISSUE=ISSUER+'<title>1999 edition - Beacon Magazine</title>'
+DIRECTORY_ISSUE=ISSUE.replace("Magazine","Web Directory")
+ALPHA='<li>Website: <a href="https://alpha.example.com/">Alpha</a></li>'
+OLD_NEW=(ISSUER+'<title>Beacon Web Directory</title><h1>Old Links</h1>'
+         '<p>Last updated: January 5, 1999</p><li><a href="https://beta.example.com">Beta</a></li>'
+         '<h1>New Links</h1>')
+DATED_NEW=OLD_NEW+'<p>Last updated: January 5, 2000</p>'
+
+
+@pytest.mark.parametrize("body,pairs",[
+    (ISSUE+'<h2>Links</h2>'+ALPHA,["alpha1999"]),
+    (ISSUE+'<h3>Links</h3>'+ALPHA,["alpha1999"]),
+    (DIRECTORY_ISSUE+ALPHA.replace("Alpha","<b>Alpha</b>"),["alpha1999"]),
+    (DIRECTORY_ISSUE+ALPHA.replace("Alpha","<small>Alpha</small>"),["alpha1999"]),
+    (DIRECTORY_ISSUE+'<li>Website: https://alpha.example.com/</li>',["alpha1999"]),
+    (OLD_NEW+ALPHA,["beta1999"]),
+    (OLD_NEW.replace("h1","h2")+ALPHA,["beta1999"]),
+    (DATED_NEW+ALPHA,["beta1999","alpha2000"]),
+    (DATED_NEW.replace("h1","h2")+ALPHA,["beta1999","alpha2000"]),
+])
+def test_full_edition_and_sibling_scope_against_native_positions(verify,body,pairs):
+    rows=verify(body,11)
+    assert [r["selector"]["hostname"].split(".")[0]+str(r["year"]) for r in rows]==pairs
+    assert pattern.qualified_entries(URL,body.encode())==rows
+
+
+def test_prior_release_replays_the_exact_approved_positions(verify):
+    assert not verify(ISSUE+"<h2>Links</h2>"+ALPHA,10)
+    assert not verify(DIRECTORY_ISSUE+ALPHA.replace("Alpha","<u>Alpha</u>"),10)
+    assert not verify(DIRECTORY_ISSUE+"<li>Website: https://alpha.example.com/</li>",10)
+    assert len(verify(OLD_NEW+ALPHA,10))==2
+    assert not verify(DATED_NEW+ALPHA,10)
+
+
+@pytest.mark.parametrize("title",["Beacon Magazine 1999 issue","Beacon Magazine issue 1999",
+                                  "信标杂志 1999 年第四期","信标杂志 1999 年第4期"])
+@pytest.mark.parametrize("tag",["li","div","p","article"])
+def test_edition_site_fields_and_typography_are_not_templates(verify,title,tag):
+    body=(ISSUER+f"<title>{title}</title><h4>Recursos</h4><{tag}>Sitio web: "
+          '<mark><a href="https://alpha.example.com/"><small><u>Alpha</u></small></a></mark>'
+          f"</{tag}>")
+    row,=verify(body,11)
+    assert row["selector"]["hostname"]=="alpha.example.com" and row["year"]==1999
+
+
+def test_visible_and_link_positions_in_one_record(verify):
+    body=(ISSUE+'<li>Dirección oficial <code>https://alpha.example.com/</code>, '
+          'www.beta.example.com; <a href="https://third.org/">Three</a> https://fourth.edu.</li>')
+    rows=verify(body,11)
+    assert len(rows)==4 and pattern.qualified_entries(URL,body.encode())==rows
+    by_host={r["selector"]["hostname"]:r for r in rows}
+    for host,kind,ref in (("alpha.example.com","text_url","https://alpha.example.com/,"),
+                          ("www.beta.example.com","literal_www","www.beta.example.com;"),
+                          ("fourth.edu","text_url","https://fourth.edu.")):
+        entry=by_host[host]
+        assert entry["selector"]["position"][0]=="visible_character"
+        assert entry["selector"]["reference"]==entry["witness"]["original_url"]==ref
+        assert entry["witness"]["reference_kind"]==kind
+    assert isinstance(by_host["third.org"]["selector"]["position"][0],int)
+
+
+def test_index_and_plain_text_cannot_manufacture_a_host_or_date(verify):
+    raw=b"root.org:9000/a/www.bad.org?q=https://third.org/ www.real.edu/#www.false.org"
+    hosts,years=pattern.observations(raw)
+    assert set(hosts)=={"root.org","www.real.edu"} and years=={}
+    for item in ("root.org/www.bad.org/", "abc@www.bad.org", "bare.example.org",
+                 "Moved to https://bad.org/", "Not a website: https://bad.org/",
+                 '<a href="https://alpha.org/">https://other.org/</a>',
+                 '<span hidden>https://bad.org/</span>','<script>https://bad.org/</script>'):
+        assert not verify(ISSUE+'<li>'+item+'</li>',11)
+    for title in ("Beacon Magazine","About the 1999 edition","Links to a book 1999 edition",
+                  "Retrospective on the 1999 issue","1999/2000 edition","© 1999"):
+        assert not verify(ISSUER+"<title>"+title+"</title>"+ALPHA,11)
+    # Editions cannot leak between documents or across articles.
+    assert not verify(ISSUER+ALPHA,11)
+    assert not verify(ISSUER+"<article><p>"+DATE+"</p></article><article>"+ALPHA+"</article>",11)
+    assert len(verify(ISSUE+'<li>Site moved to https://new.org/</li>'+ALPHA,11))==1
+
+
+def test_observation_cache_reuses_the_same_native_proof(monkeypatch):
+    raw=(ISSUE+'<p>https://alpha.example.com/</p>').encode()
+    hosts,years=pattern.observations(raw)
+    baseline=pattern.derive(URL,raw)
+    assert len(baseline[1])==1
+    monkeypatch.setattr(pattern,"observations",lambda _:pytest.fail("rescanned authenticated index"))
+    assert pattern.derive(URL,raw,observed=(hosts,years))==baseline
+    assert pattern.derive(URL,raw,observed={"hosts":hosts,"years":{"1999":years[1999]}})==baseline
+
+
+def test_nested_heading_inherits_only_its_open_edition(verify):
+    body=(ISSUER+"<title>Beacon Magazine</title><h2>Ressources</h2><p>"+DATE+
+          "</p><h3>Bibliothèques</h3>"+ALPHA+"<h2>Actualités</h2>"+
+          "<h3>Bibliothèques</h3><li>https://other.org/</li>")
+    row,=verify(body,11)
+    assert row["selector"]["hostname"]=="alpha.example.com"
+    assert row["year"]==1999
+    article=(ISSUER+"<article><h1>1999 edition — Beacon</h1>"+ALPHA+
+             "</article><article><li>https://other.org/</li></article>")
+    assert [e["selector"]["hostname"] for e in verify(article,11)]==["alpha.example.com"]
+
+
+def test_named_edition_identifies_the_work_without_requiring_a_repeated_byline(verify):
+    body=ISSUE.removeprefix(ISSUER)+ALPHA
+    row,=verify(body,11)
+    assert row["witness"]["publication"]["basis"]=="named_edition"
+    assert pattern.qualified_entries(URL,body.encode())==[row]
+    assert not pattern.qualified_entries(URL,body.replace(" - Beacon Magazine","").encode())
+
+
+@pytest.mark.parametrize("bad",[
+    '<p>Citation: https://bad.org/</p>',
+    '<li>Example only: www.bad.org/</li>',
+    '<p>Fictional website: https://bad.org/</p>',
+    '<p>仅为示例：https://bad.org/</p>',
+    '<p>In a discussion of <a href="https://bad.org/">https://bad.org/</a></p>',
+    '<li><a href="https://bad.org/">www.old.org/</a></li>',
+    '<p>Old address: <a href="https://bad.org/">Now inactive</a></p>',
+])
+def test_explicit_counterevidence_is_local_to_one_record(verify,bad):
+    body=ISSUE+bad+'<p>Dirección oficial <a href="https://alpha.org/">Example Society</a></p>'
+    row,=verify(body,11)
+    assert row["selector"]["hostname"]=="alpha.org"
+
+
+def test_literal_www_caption_checks_the_unmodified_hostname(verify):
+    body=DIRECTORY_ISSUE+'<li><a href="https://new.org/">www.old.org/</a></li>'
+    assert len(verify(body,10))==1
+    assert not verify(body,11)
+    good=body.replace("https://new.org/", "https://www.old.org/page")
+    assert verify(good,11)[0]["selector"]["hostname"]=="www.old.org"
+
+
+def test_preformatted_address_positions_across_chunks(verify):
+    raw=ISSUE+"<pre>"+"".join(f"https://site{i}.org/path/2021/name\n" for i in range(600))+"</pre>"
+    rows=verify(raw,11)
+    assert len(rows)==600 and all(r["year"]==1999 for r in rows)
+    assert len({tuple(r["selector"]["position"]) for r in rows})==600

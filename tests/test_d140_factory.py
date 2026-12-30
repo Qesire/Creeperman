@@ -97,7 +97,7 @@ def test_derive_and_revalidate():
 @pytest.mark.parametrize("raw",[
     sample(date="Copyright 1999"),sample(date="Reviewed a 1999 book"),
     sample(date="Last updated 2003"),sample(date="Last updated 29 February 1999"),
-    sample()+b" Revised 2012",sample()+b"<base href='/'>",
+    sample()+b" Revised 2012",
     sample().replace(b"<li>",b"This article references "),
     sample().replace(b".org/",b".wiki/"),sample().replace(b"<ul>",b"<ul hidden>")])
 def test_avoid_false_directories(raw):
@@ -281,7 +281,10 @@ def test_daily_sections(monkeypatch):
 def test_base_and_year_conflicts():
     body=b'<base href="http://old.historical.org/links.html">'+sample()
     assert len(pattern.derive(URL,body)[1])==8
-    assert pattern.derive(URL,body.replace(b"/links.html",b"/elsewhere.html"))[1]==[]
+    for altered in (body.replace(b"/links.html",b"/elsewhere.html"),sample()+b"<base href='/'>"):
+        assert not pattern.derive(URL,altered,structure_version=10)[1]
+        assert len(pattern.derive(URL,altered)[1])==8
+    assert not pattern.derive(URL,body.replace(b"http://garden",b"/garden"))[1]
     assert pattern.derive(URL,body+b"<p>Copyright Year 2000</p>")[1]==[]
     future=body.replace(b"Garden 0",b"Year 2000")
     rule,items=pattern.derive(URL,future)
@@ -403,11 +406,13 @@ def test_serp_year_buys_only_a_probe():
     card=dict(url=url,original=dict(URL=url,Title="Personal Links"))
     plan=dict(engine="wiby",effective_query="+1998 +links")
     assert not forager.rank(card) and forager.priority(card,plan)>0
-    assert not forager.priority(card,dict(plan,effective_query="links"))
+    assert 0 < forager.priority(card,dict(plan,effective_query="links")) < forager.priority(card,plan)
     mixed=dict(card,original=dict(card["original"],Snippet="Last revised 2024"))
     assert 0<forager.priority(mixed,plan)<forager.priority(card,plan)
     assert not forager.rank(mixed)
-    assert not forager.priority(dict(card,original=dict(card["original"],Title="Publications")),plan)
+    plain=dict(card,original=dict(card["original"],Title="Publications"))
+    assert forager.assess(plain,plan)==(0.5,"public_card")
+    assert not forager.rank(plain)
     assert not pattern.derive(url,sample(date="Links"))[1]
 
 

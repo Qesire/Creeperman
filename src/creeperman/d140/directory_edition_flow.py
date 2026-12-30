@@ -208,7 +208,7 @@ class Flow:
                 calendar = directory_replay.verified_page(db,decode(path.read_bytes()))
             require(calendar[1]["url"]==root,"wrong calendar")
         with portal.readonly(self.ledger) as db:
-            seen = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen"))) | self.reserved
+            seen = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen")))
         candidates = historical_review.PARSERS[family].entries(url,raw)
         if not candidates:
             self.update(job,"unmatched","no dated listing")
@@ -241,7 +241,7 @@ class Flow:
         require(parts and parts[0]["batch_id"]==job["batch"],"incomplete daily receipt")
         packets = directory_replay.packets_for(self.inbox,parts)
         with portal.readonly(self.ledger) as db:
-            seen = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen"))) | self.reserved
+            seen = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen")))
         plans, stats = compiler.compile_plans(packets,None,ctx,self.pin,seen,reviewer=LABEL,
                                              receipt=None,calendar=calendar)
         if not stats["matched"]:
@@ -258,15 +258,19 @@ class Flow:
         selected, retained, pairs = [], [], set()
         for plan in plans:
             year = plan["spec"]["edition_year"]
-            keep = []
+            # A pending approval is neither B nor A. Persist overlapping
+            # evidence separately so it cannot delay unrelated entries.
+            ready, waiting = [], []
             for entry in plan["entries"]:
                 pair = year,entry["selector"]["hostname"]
                 if not eligible(family,entry,year,context.index):
                     retained.append(entry)
                 elif pair not in pairs and pair not in seen:
-                    keep.append(entry)
+                    (waiting if pair in self.reserved else ready).append(entry)
                     pairs.add(pair)
-            if keep:
+            for keep in (ready, waiting):
+                if not keep:
+                    continue
                 proposal = dict(plan,entries=keep)
                 packet = next(p for p in packets if p["job"]==plan["batch"])
                 checked = edition_awards.decisions(packet,proposal,context,self.pin)
@@ -291,24 +295,53 @@ class Flow:
         with database(self.path) as db:
             rows = db.execute("""SELECT j.*,d.payload FROM jobs j JOIN decisions d USING(aid)
                              WHERE j.state='outbox'""").fetchall()
+        # Rebuild temporary ownership from our actual outboxes on every
+        # pass, including after restart. Never infer settlement from a lease.
+        def keys(plan):
+            return {(plan["spec"]["edition_year"], e["selector"]["hostname"])
+                    for e in plan["entries"]}
+
+        root = edition_awards.paths(self.inbox)
+        held = self.approved.parent/"edition-held"
+
+        def status(key):
+            if (held/(key+".json")).exists():
+                return "held"
+            if (root/key/"settled.json").is_file():
+                return "settled"
+            if (self.approved/(key+".json")).is_file():
+                return "active"
+            return "ready"
+
+        groups = [(job, [(fingerprint(p),p) for p in decode(job["payload"])["plans"]])
+                  for job in rows]
+        self.reserved.clear()
+        for _, plans in groups:
+            for key, plan in plans:
+                if status(key) == "active":
+                    self.reserved.update(keys(plan))
+
         requests = 0
-        for job in rows:
-            plans = decode(job["payload"])["plans"]
+        for job, plans in groups:
             blocked, complete = False, True
-            for plan in plans:
+            for v, plan in plans:
                 require(plan["freeze"]==self.pin and plan["spec"]["reviewer"]==LABEL,
                         "changed authority")
-                v = fingerprint(plan)
                 path = self.approved/(v+".json")
-                if (self.approved.parent/"edition-held"/path.name).exists():
+                state = status(v)
+                if state == "held":
                     blocked = True
                     continue
-                if (edition_awards.paths(self.inbox)/v/"settled.json").is_file():
+                if state == "settled":
                     continue
-                self.reserved.update((plan["spec"]["edition_year"],e["selector"]["hostname"])
-                                     for e in plan["entries"])
                 complete = False
-                if not path.exists():
+                if state == "ready":
+                    pairs = keys(plan)
+                    if not self.reserved.isdisjoint(pairs):
+                        continue
+                    # Even if another source has just settled, keep this
+                    # independent witness. The writer alone computes first credit.
+                    self.reserved.update(pairs)
                     save(path,plan)
                     requests += 1
                 require(edition_awards._read_request(path)==plan,"conflicting edition outbox")

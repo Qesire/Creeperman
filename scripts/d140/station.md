@@ -6,7 +6,7 @@
 
 当某个常驻引擎已有正式净收益时，四次查询中的一次可以使用该引擎已有实收的短查询扩展年份、月份或站点范围。该类查询标记为 `adjacent`，有独立卡片，不能继承母查询的收益。含域名、排除条件和其他操作符的查询不参与这种扩展。原有检索计时、配额和实际发布归因保持不变。
 
-1. 在源码根目录执行 `python -B scripts/d140/qualify_station.py <新回执文件>`。本轮资格检查核对 21 个测试文件、跳过项和执行前后的模块摘要。服务使用 Python 虚拟环境、Linux libpsl.so.5 及系统公共后缀表。
+1. 在源码根目录执行 `python -B scripts/d140/qualify_station.py <新回执文件>`。本轮资格检查核对 22 个测试文件、跳过项和执行前后的模块摘要。服务使用 Python 虚拟环境、Linux libpsl.so.5 及系统公共后缀表。
 2. 生产状态目录是 `private/cloud/search-factory`。首次启用时冻结初始时间、账本修订号、已有发布主机和提供方标识，分别写入 `initial.json` 的 at、revision、hosts 和 providers 字段。已有正式发布中出现的其余发布主机记录在 `earlier-publishers.json`。升级沿用这两个文件。丢失基准时先从原始记录恢复，禁止重置基准来重新计数。
 3. 使用 `directory-station.service.in` 生成单一服务单元，将 SERVICE_USER、LIVE 和 PYTHON 三个占位符替换为现有服务账号、工作目录、虚拟环境解释器的绝对路径。该单元由 systemd 管理。旧版四套 oneshot/timer 不能同时启动。
 4. 升级时让当前步骤结束并停止单个常驻进程。在同一服务账号下持有 station、factory、probe、search、metrics、checkpoint 六个 collector_lock。按资格回执的 program 逐项核对 LF 换行后的模块 SHA-256，将模块置于 `private/cloud/search-factory/lib`。将 program 字典按 Python `json.dumps(program, sort_keys=True) + "\n"` 的 UTF-8 编码原子写入 `program.json`。文件摘要应等于该回执的 pin。不要改写正式 Worker 或账本。
@@ -59,7 +59,7 @@ if __name__ == "__main__":
 
 ## 2026-12-29 增长分支
 
-发布用 `qualify_station.py` 将 21 个目录模块和 4 个核验依赖一起封入 25 个摘要。`activate_station.py` 接受本地私有参数，核对旧清单和资格回执后排空服务。新程序保留原先的初始时刻、已见提供方、冻结账本和网络时钟。安装与生效分别记录在 `station-releases.jsonl`。跨版本时应先核对该日志、清单与实际进程，防止拿旧快照代替新程序实测。
+发布用 `qualify_station.py` 将 22 个目录模块和 4 个核验依赖一起封入 26 个摘要。`activate_station.py` 接受本地私有参数，核对旧清单和资格回执后排空服务。新程序保留原先的初始时刻、已见提供方、冻结账本和网络时钟。安装与生效分别记录在 `station-releases.jsonl`。跨版本时应先核对该日志、清单与实际进程，防止拿旧快照代替新程序实测。
 
 `validation` 按实际生效时刻冻结训练资料，排除在途、旧卡、相同发布者及重复原件。原件内可重现不代表跨原件泛化通过。对从已获取的目录继续发现的链接，保留首次和采用位置，单列关联渠道，不能伪造搜索请求。原生收益可能受更早的未扫描父页影响，此时先进入待核。有关父页在有存活依赖时不参加探测原件过期清理。
 

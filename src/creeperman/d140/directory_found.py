@@ -62,7 +62,7 @@ def paid(frontier,row):
         issued = db.execute("SELECT issued FROM discovery_attempts WHERE attempt_id=?",
                              (proof["attempt_id"],)).fetchone()[0]
     require(proof["provider"]==row["provider"] and proof["url"]==url and
-            max(row["at"],row["first_seen"])<=issued and row["domain"] not in probes.prior_domains(),
+            max(row["at"],row["first_seen"])<=issued,
             "unverified observation sequence")
     return raw,proof
 
@@ -161,21 +161,46 @@ def closing_context(owner):
         yield get
 
 
+def _mentions(db):
+    """Upgrade the disposable URL-only index atomically. Keep every paid revision."""
+    columns = list(db.execute("PRAGMA table_info(original_mentions)"))
+    legacy = columns and not any(col["name"] == "scanner" for col in columns)
+    if legacy:
+        db.execute("ALTER TABLE original_mentions RENAME TO previous_mentions")
+    db.execute("""CREATE TABLE IF NOT EXISTS original_mentions(
+               url TEXT, input_sha256 TEXT, attempt TEXT, hosts INTEGER, years INTEGER,
+               positions BLOB, scanner TEXT, checksum TEXT,
+               PRIMARY KEY(url,input_sha256,attempt)) WITHOUT ROWID""")
+    if legacy:
+        db.execute("""INSERT INTO original_mentions
+                   SELECT url,input_sha256,attempt,hosts,years,positions,NULL,NULL FROM previous_mentions""")
+        db.execute("DROP TABLE previous_mentions")
+
+
 def observe(url,raw,proof):
-    """One compact index for the existing paid original, independent of approval."""
+    """Read the positions of this receipt only. The native replay still verifies the source."""
     require(proof["url"]==url and hashlib.sha256(raw).hexdigest()==proof["sha256"],"foreign observation")
-    hosts,years=patterns.observations(raw)
-    indexes=zlib.compress(wire(dict(hosts=hosts,years={str(y):v for y,v in years.items()})))
+    key = url, proof["sha256"], proof["attempt_id"]
+    scanner = sha(Path(patterns.__file__))
     with database(DB,write=True) as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS original_mentions(
-                   url TEXT PRIMARY KEY, input_sha256 TEXT, attempt TEXT, hosts INTEGER,
-                   years INTEGER, positions BLOB)""")
-        db.execute("""INSERT OR REPLACE INTO original_mentions VALUES(?,?,?,?,?,?)""",
-                   (url,proof["sha256"],proof["attempt_id"],len(hosts),len(years),indexes))
+        _mentions(db)
+        cached = db.execute("""SELECT positions,checksum FROM original_mentions
+                           WHERE url=? AND input_sha256=? AND attempt=? AND scanner=?""",
+                            (*key, scanner)).fetchone()
+    if cached and hashlib.sha256(cached[0]).hexdigest() == cached[1]:
+        return decode(zlib.decompress(cached[0]))
+    hosts,years = patterns.observations(raw)
+    data = dict(hosts=hosts,years={str(y):v for y,v in years.items()})
+    indexes = zlib.compress(wire(data))
+    with database(DB,write=True) as db:
+        db.execute("""INSERT OR REPLACE INTO original_mentions VALUES(?,?,?,?,?,?,?,?)""",
+                   (*key,len(hosts),len(years),indexes,scanner,hashlib.sha256(indexes).hexdigest()))
+    return decode(zlib.decompress(indexes))
 
 
 def process(owner,parser,context,candidates):
     node = cli.Node("frontier.json")
+    release = sha(Path(patterns.__file__))
     with portal.readonly(owner.ledger) as db:
         prior = {tuple(r) for r in db.execute("SELECT year,hostname FROM discovery_seen")}
     with closing_context(owner) as access:
@@ -184,41 +209,34 @@ def process(owner,parser,context,candidates):
                 break
             url = row["url"]
             try:
-                if row["domain"] in probes.prior_domains():
-                    probes.update(row,"previous","publisher present before search")
-                    continue
                 raw,proof = paid(owner.frontier,row)
-                observe(url,raw,proof)
-                rule,items = patterns.derive(url,raw)
+                observed = observe(url,raw,proof)
+                rule,items = patterns.derive(url,raw,observed=observed)
                 if not rule:
-                    probes.update(row,"no_rule",sha(Path(patterns.__file__)))
+                    probes.update(row,"no_rule",release)
                     continue
                 if not rule["publication"]["basis"]:
-                    probes.update(row,"no_rule",sha(Path(patterns.__file__))+":publisher_evidence_required:"+str(len(items)))
-                    continue
-                if all((e["year"],e["selector"]["hostname"]) in prior or
-                       context.index.contains(e["year"],e["selector"]["hostname"]) for e in items):
-                    probes.update(row,"covered",sha(Path(patterns.__file__))+":"+str(len(items)))
+                    probes.update(row,"no_rule",release+":publisher_evidence_required:"+str(len(items)))
                     continue
                 rows = pretest(url,raw,rule,parser)
                 if not rows:
-                    probes.update(row,"no_rule",sha(Path(patterns.__file__)))
+                    probes.update(row,"no_rule",release)
                     continue
                 pairs = [(e["year"],e["selector"]["hostname"]) for e in rows
                          if patterns.direct_issue(e,e["year"]) is None]
                 if not pairs:
-                    probes.update(row,"filtered","unbound or conflicting dated listing")
+                    probes.update(row,"filtered",release+":unbound or conflicting dated listing")
                     continue
                 gap = [k for k in pairs if k not in prior and not context.index.contains(*k)]
                 if not gap:
-                    probes.update(row,"covered",sha(Path(patterns.__file__))+":"+str(len(rows)))
+                    probes.update(row,"covered",release+":"+str(len(rows)))
                     continue
                 context.index.verify_sources()
                 result = enqueue(*access(node),row,rule)
                 probes.update(row,"admitted",result["task_id"])
                 print("admitted",row["provider"],rule["edition"],len(rows),len(gap),flush=True)
             except (ValueError,TypeError,OSError,KeyError,IndexError,UnicodeError,AttributeError) as exc:
-                probes.update(row,"review_error",type(exc).__name__+":"+str(exc))
+                probes.update(row,"review_error",release+":"+type(exc).__name__+":"+str(exc))
                 print("check failed",row["provider"],type(exc).__name__,str(exc)[:90],flush=True)
 
 
@@ -279,7 +297,9 @@ def feed(owner=None):
     v = sha(Path(patterns.__file__))
     with database(DB) as db:
         candidates = db.execute("""SELECT p.*,o.provider,o.first_seen FROM prospects p JOIN origins o USING(domain)
-               WHERE state='paid' OR (state IN ('no_rule','covered') AND substr(detail,1,64)<>?)
+               WHERE state='paid' OR (substr(detail,1,64)<>? AND
+                 (state IN ('no_rule','covered','review_error') OR
+                  (state='filtered' AND detail<>'no directory indication')))
                ORDER BY (state='paid') DESC,(instr(lower(p.url),'bookmark')>0) DESC,
                         score DESC,at DESC LIMIT 18""",(v,)).fetchall()
     if candidates:

@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS peer_links(url TEXT PRIMARY KEY,domain UNIQUE,parent,
                                       first_parent,first_packet,first_card,first_seen);
 """
 YEAR = re.compile(r"(?<![0-9])(?:199[6-9]|200[01])(?![0-9])")
-SCREEN = "publisher-fair-v9"
+SCREEN = "publisher-fair-v10"
 LIST = re.compile(r"links?|webliograph|web\s*sites?|bookmark|director(?:y|ies|io)|resources|hotlist|guide|"
                   r"www sites|www page|cool site|site of|awards?|web ?pick|webwatch|member sites|best sites|"
                   r"liens|signets|annuaire|sites (?:préférés|recommandés)|verzeichnis|verweise|surftipps|"
@@ -120,7 +120,10 @@ def assess(card, row=None):
             return 5, "export_or_list_hint"
     # Only a bound search card gets the last probe tier. Its year is
     # neither a query inference nor a date for any website on the page.
-    weak = None
+    # Every bound native result that survived the access and format checks
+    # is probeable. Wording, age and language only rank it. Peer leads still
+    # use their own authority and replay contract (no search row).
+    weak = (0.5, "public_card") if row and row.get("engine") in engine.ENGINES else None
     if row is not None:
         fields = ("Title","title","Snippet","snippet","Description","description",
                   "extract","content","Summary","summary")
@@ -168,9 +171,20 @@ def prior_domains():
     return {domain(host) for host in hosts}
 
 
+def known_publishers():
+    """Use history to order the queue. Its provenance stays in the original files."""
+    old = prior_domains()
+    history = H/"knowledge-hosts.json"
+    if history.is_file():
+        known = decode(history.read_bytes())
+        require(known["schema"]=="d141.historical-hosts.v1" and known["sources"],
+                "unknown historical publisher index")
+        old = old | {domain(host) for host in known["hosts"]}
+    return old
+
+
 def collect(db, *, reindex=False):
     initial = decode((H/"initial.json").read_bytes())
-    old = prior_domains()
     start = 0 if reindex else db.execute("SELECT coalesce(max(n)+1,0) FROM seen_search").fetchone()[0]
     count = 0
     for n,row,cards in engine.bound_cards(H,engine.INDEX,start):
@@ -186,8 +200,8 @@ def collect(db, *, reindex=False):
             url = address(card)
             host = urlsplit(url).hostname
             site = domain(host)
-            if not site or site in old:
-                record("prior_domain" if site else "unresolved_domain",j)
+            if not site:
+                record("unresolved_domain",j)
                 continue
             # A year-only hint may yield to the first stronger source card.
             # Never replace a strong binding, peer or completed decision.
@@ -232,19 +246,29 @@ def register(hub, row, staged):
     registry = hub.directory_registry
     require(hub.kind=="recorded" and registry and hub.require_history,"requires recorded history")
     old = decode((H/"initial.json").read_bytes())
-    require(site not in prior_domains() and name not in old["providers"],
-            "excluded prior domain")
+    # An old publisher may supply another edition. Use the existing exact
+    # authority and its counters. Never create a second budget for an alias.
+    matched = []
     for provider,policy in hub.providers.items():
         if any(domain(h)==site for h in policy["hosts"]):
-            if name!=provider or policy["hosts"]!=[host]:
-                return None
+            matched.append(provider)
+    if matched:
+        eligible = [p for p in matched if host in hub.providers[p]["hosts"]
+                    and p in hub.discovery["providers"]]
+        if len(eligible)!=1:
+            return None
+        name = eligible[0]
+    elif name in old["providers"] or name in hub.providers:
+        return None
     with database(DB,write=True) as db:
-        if db.execute("SELECT 1 FROM origins WHERE domain=?",(site,)).fetchone() is None:
+        occupied = db.execute("SELECT domain,host,provider FROM origins WHERE domain=? OR provider=?",
+                              (site,name)).fetchall()
+        if not occupied:
             # Bound work by concurrent readers and the existing origin clocks.
             # Adding a different publisher does not consume this one's allowance.
             db.execute("INSERT INTO origins VALUES(?,?,?,?,?,?)",
                 (site,host,name,time.time(),row["search"],row["card"]))
-        if db.execute("SELECT host FROM origins WHERE domain=?",(site,)).fetchone()[0]!=host:
+        elif len(occupied)!=1 or tuple(occupied[0])!=(site,host,name):
             return None
     if name not in hub.providers:
         staged[name] = dict(policy=dict(hosts=[host],window_seconds=3600,
@@ -322,21 +346,25 @@ def access(hub, row, name):
     update(row,"paid",proof["sha256"])
 
 
-def choose_probes(db,now):
-    # Collapse by publisher before the batch limit. Reserve part of each pass
-    # for recent discoveries, leaving the remaining slots to evidence quality.
+def choose_probes(db,now,*,previous=()):
+    # One per publisher. Reserve recent and high-ranked unseen publishers, then
+    # sample an older weak card even under a continuous flood of strong ones.
     return db.execute("""WITH ranked AS (
-             SELECT p.*,o.domain IS NULL AS unseen,
+             SELECT p.*,o.domain IS NULL AND p.domain NOT IN (SELECT value FROM json_each(?)) AS unseen,
                     row_number() OVER (PARTITION BY p.domain ORDER BY score DESC,tries,at DESC,url) AS pos
              FROM prospects p LEFT JOIN origins o USING(domain)
-             WHERE state IN ('new','retry') AND due<=?
+             WHERE state IN ('new','retry') AND score>0 AND due<=?
           ), origins_queue AS (
-             SELECT *,row_number() OVER (ORDER BY unseen DESC,at DESC,score DESC,url) AS age_rank
+             SELECT *,row_number() OVER (ORDER BY unseen DESC,at DESC,score DESC,url) AS age_rank,
+                    row_number() OVER (PARTITION BY unseen ORDER BY score DESC,tries,at DESC,url) AS best,
+                    row_number() OVER (PARTITION BY unseen,min(score,2) ORDER BY tries,at,url) AS oldest
              FROM ranked WHERE pos=1
           )
-          SELECT * FROM origins_queue ORDER BY (age_rank<=2 AND score>1) DESC,
-              (age_rank=1 AND score=1) DESC,score DESC,unseen DESC,tries,at DESC,url
-          LIMIT 96""",(now,)).fetchall()
+          SELECT * FROM origins_queue ORDER BY (unseen AND age_rank<=2 AND score>1) DESC,
+              (unseen AND age_rank=1 AND score=1) DESC,(unseen AND best=1) DESC,
+              (unseen AND score<=1 AND oldest=1) DESC,(unseen AND best<=4) DESC,
+              (best=1) DESC,unseen DESC,score DESC,tries,at DESC,url
+          LIMIT 96""",(json.dumps(list(previous)),now)).fetchall()
 
 
 def peer_pins(db):
@@ -376,6 +404,11 @@ def pass_once(owner=None,*,scan=True):
             # deadlines, attempts and all actual refusals and review blocks.
             db.execute("""UPDATE prospects SET state='retry' WHERE state='blocked'
                        AND detail IN ('cooldown','deferred')""")
+            db.execute("""UPDATE prospects SET state='new',detail='' WHERE state='shared'
+                       AND detail='another host or known provider' AND search IS NOT NULL
+                       AND NOT EXISTS(SELECT 1 FROM rules WHERE rules.url=prospects.url)""")
+            db.execute("""UPDATE prospects SET state='paid' WHERE state='previous'
+                       AND detail='publisher present before search'""")
             db.execute("UPDATE prospects SET score=0 WHERE state IN ('new','retry') AND search IS NOT NULL")
         added = collect(db,reindex=bool(rebuild))
         if db.execute("INSERT OR IGNORE INTO builds VALUES('separate-rank-and-proof-v1',?)",(time.time(),)).rowcount:
@@ -387,7 +420,7 @@ def pass_once(owner=None,*,scan=True):
                       WHERE state IN ('new','retry') AND score=0""")
     peers = scan_paid() if scan else {}
     with database(DB) as db:
-        rows=choose_probes(db,time.time())
+        rows=choose_probes(db,time.time(),previous=known_publishers())
     if rows:
         owner = owner or Flow(H/"flow")
         hub = owner.index()

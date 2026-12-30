@@ -9,6 +9,7 @@ from datetime import datetime
 import hashlib
 import html
 import re
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from ..core import YEARS,url_host
@@ -32,7 +33,7 @@ BLOCK = re.compile(r"(?i)\b(?:advertis\w*|sponsor\w*|archive copy|page not found
 NAV = re.compile(r"(?i)^(?:home|main|about|email|contact|privacy|next|prev\w*|more|here|click here|"
                  r"back\b.*|return\b.*|top|go|link|site|web ?site|this page|more info|banner|download)$")
 ALLOWED = {"com","edu","net","org","gov","int","mil","arpa"}
-VERSION = 10
+VERSION = 11
 _STAMP_V4 = re.compile(STAMP.pattern+r"|(?:最后更新|最後更新|最終更新(?:日)?|更新日期)\s*[:：]?\s*")
 _MOVED = re.compile(r"(?i)\b(?:(?:has |have |now )?(?:moved|relocated|migrated) (?:to|from|here)|"
                     r"new (?:web )?(?:address|url|domain)|(?:address|url|domain) (?:has )?changed)\b"
@@ -120,7 +121,16 @@ class _Original(_Page):
         self.declarations=[]
         self.generator=None
         self.publication_contact=None
+        self.text_nodes={}
         super().__init__(raw)
+
+    def handle_data(self,data):
+        before=len(self.parts)
+        super().handle_data(data)
+        # Join the native visible-text scanner to this exact HTML text node.
+        # A caption must not also become an independent printed address.
+        if len(self.parts)>before:
+            self.text_nodes[self.getpos()]=before
 
     def handle_decl(self,decl):
         self.declarations.append((decl.lower(),self.getpos()))
@@ -139,7 +149,8 @@ class _Original(_Page):
 
 # Candidate positions come from the authenticated bytes, before any template,
 # publication or annual eligibility decision. Never take their Cartesian product.
-_TOKENS=re.compile(rb"(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s<>\"']+|[a-z0-9_.@-]+")
+_TOKENS=re.compile(rb"(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s<>\"']+|"
+                   rb"[a-z0-9_.@-]+(?::[0-9]+)?(?:[/#?][^\s<>\"']*)?")
 _YEAR_MARK=re.compile(rb"(?<!\d)(?:19|20)\d\d(?!\d)")
 
 
@@ -154,7 +165,7 @@ def observations(raw):
         if b"." not in token:
             continue
         start=m.start()
-        if b"//" in token:
+        if re.match(rb"(?i)(?:[a-z][a-z0-9+.-]*:)?//",token):
             scheme,tail=token.split(b"//",1)
             authority=re.split(rb"[/#?]",tail,1)[0]
             bare=authority.rsplit(b"@",1)[-1]
@@ -162,9 +173,13 @@ def observations(raw):
             start+=len(scheme)+2+len(authority)-len(bare)
             kind="address" if scheme.lower() in (b"http:",b"https:",b"") else "other"
         else:
-            name=token.rsplit(b"@",1)[-1]
-            start+=len(token)-len(name)
-            kind="mail" if b"@" in token else "printed" if re.match(rb"(?i)www\d*\.",name) else "name"
+            # A scheme-less address still has one authority. Names embedded
+            # in its path, query, fragment or user part are not new hosts.
+            authority=re.split(rb"[/#?]",token,1)[0]
+            bare=authority.rsplit(b"@",1)[-1]
+            name=bare.split(b":",1)[0]
+            start+=len(authority)-len(bare)
+            kind="mail" if b"@" in authority else "printed" if re.match(rb"(?i)www\d*\.",name) else "name"
         try:
             name=host(name.removesuffix(b".").decode("ascii"),candidate=False)
         except (ValueError,UnicodeError):
@@ -448,7 +463,7 @@ def _bookmark_moves(page):
     return moved
 
 
-def _listed_host(link,label,year):
+def _listed_host(link,label,year,*,version=6):
     """The exact navigational address is the evidence, including on shared hosts.
 
     Only the normalized hostname is an annual key. The literal reference and
@@ -467,7 +482,11 @@ def _listed_host(link,label,year):
             return None
         # An explicit second address is not a license to normalize a
         # replacement into a historical listing for either hostname.
-        if re.fullmatch(r"(?i)https?://[^\s]+",label):
+        if version>=11 and re.fullmatch(r"(?i)www\.[^\s]+",label):
+            from ..source_text import query_url
+            if not query_url(dict(raw_reference=label,hostname=host)):
+                return None
+        elif re.fullmatch(r"(?i)https?://[^\s]+",label):
             if url_host(label)!=host:
                 return None
         elif any(int(y)>year for y in _TARGET_YEAR.findall(_chronology(label))):
@@ -490,7 +509,7 @@ def _chronology(text):
 def _website(link,label,site,year,*,version=3):
     """Retain literal navigational addresses, including interior web pages."""
     if version>=6:
-        return _listed_host(link,label,year)
+        return _listed_host(link,label,year,version=version)
     href=link.attrs.get("href") or ""
     if (not href.lower().startswith(("https://","http://")) or not 2<=len(label)<=160
         or not re.search(r"[^\W\d_]{2}",label) or NAV.fullmatch(label)
@@ -588,6 +607,9 @@ def _publication(url,page,title,shapes,version):
         # The published name of this dated directory and its actual list
         # identify the work. Repeating the name in a second field adds nothing.
         basis="named_dated_directory"
+    if (version>=11 and not basis and kind=="dated_site_directory" and masthead
+            and _edition_year(title,version) in YEARS and distinctive(title)-{"edition","issue"}):
+        basis="named_edition"
     return dict(host=urlsplit(url).hostname,document=title[:180],kind=kind,
                 at=masthead.at if masthead else None,issuer=issuer,basis=basis,
                 heading=dict(text=page.text(heading)[:180],at=heading.at) if heading else None,
@@ -627,9 +649,15 @@ def _edition_year(text,version=VERSION):
     # edition or the edition of the current heading only.
     year=years[0]
     before,after=text.split(year)
+    if version>=11 and re.search(
+            r"(?i)\b(?:about|retrospective|revisiting|review of|history of|links? to|refers? to)\b|回顾|回顧|回忆|回憶",text):
+        return None
     if (re.search(r"(?i)\b(?:about|for|to|of|from|since|through|until|reviews?)\s+(?:the\s+)?$",before)
             or re.search(r"\d\s*[-–—/]\s*$",before) or re.match(r"\s*[-–—/]\s*\d",after)):
         return None
+    if version>=11 and (re.fullmatch(r"(?i)\s*(?:edition|issue)[\s.)]*",after) or
+            re.match(r"^\s*年\s*(?:版|第\s*[0-9一二三四五六七八九十百零〇两兩]+\s*期)",after)):
+        return int(year)
     if (re.fullmatch(r"(?i)\s*(?:edition|issue)[\s.)]*",after) and
             any(m.end()==len(before.rstrip(" (·:—–-,")) for p in (DIRECTORY,_LIST_V4)
                 for m in p.finditer(before)) or
@@ -666,8 +694,93 @@ def _footer_date(page,parts):
                 yield block.start,(parsed[0],parsed[1],"page footer at "+tag.at)
 
 
-def _scope_map(page,title,section,version):
+# A specific statement about the role or validity of this reference.
+# No positive vocabulary is required. A site named Example is still a site.
+_DENIAL=re.compile(r"(?i)\b(?:not (?:a |the )?(?:web\s*site|url)|"
+                   r"no longer (?:online|active)|formerly at|old (?:address|url)|"
+                   r"never (?:active|online)|(?:example|illustration)s? only|"
+                   r"(?:fictional|hypothetical|dummy) (?:web\s*site|url|address)|"
+                   r"in a discussion of|this article references)\b|"
+                   r"^\s*(?:citation|example (?:url|address)|url example)\s*[:：]|"
+                   r"已迁址|旧址|舊址|已關閉|已关闭|非网站|仅(?:为|作)示例")
+
+
+def _printed(page,text,observed):
+    """Use the worker's own text positions. A raw mention alone cannot supply a date."""
+    from ..extract import References
+    from ..source_text import query_url
+    names,years=observed
+    # This is a fast path over an authenticated index, not an assertion that
+    # a matching host and year belong together. Entities can hide either one.
+    if "&" not in text and (not names or not any(int(y) in YEARS for y in years)):
+        return {}
+    if not any(re.search(r"(?i)https?://|www\.|&",part) for part in page.parts):
+        return {}
+    blocked=set()
+    for tag in page.tags:
+        # References inserts the block break and the following first text
+        # into one visible node with the opening element's source position.
+        if tag.text_end>tag.text_start or tag.tag in ("br","hr"):
+            page.text_nodes[tag.pos]=tag.text_start
+        if tag.tag in _HEADINGS or tag.tag in ("title","a"):
+            blocked.update(range(tag.text_start,tag.text_end))
+    refs=References()
+    def scan():
+        for offset in range(0,len(text),8192):
+            refs.feed(text[offset:offset+8192])
+            refs.take_visible_text()
+            yield from refs.drain_literals()
+        refs.close()
+        yield from refs.drain_literals()
+    result={}
+    consumed={}
+    for row in scan():
+        info=row["extraction"]
+        if (info["status"]!="accepted" or row.get("kind") not in ("text_url","literal_www")
+                or info["reconstruction"] or not info["text_nodes"]):
+            continue
+        nodes=[page.text_nodes.get(tuple(n["html_position"])) for n in info["text_nodes"]]
+        if any(i is None or i>=len(page.parts) or i in blocked for i in nodes):
+            continue
+        ref=row["raw_reference"]
+        address=query_url(row)
+        if not address or not ref:
+            continue
+        # Scan each original text node forward, including long preformatted
+        # lists. Never search from the start again for each successive URL.
+        node=nodes[0]
+        if len(nodes)==1:
+            begin=page.parts[node].find(ref,consumed.get(node,0))
+            if begin<0:
+                continue
+            consumed[node]=begin+len(ref)
+        elif ref not in "".join(page.parts[i] for i in nodes):
+            continue
+        # An accepted, standalone web address is itself the reference,
+        # independent of the label language or other addresses on the line.
+        before=row["line_context"].partition(ref)[0]
+        if re.search(r"(?:[a-z0-9.-]+\.[a-z0-9.-]+(?::\d+)?[/#?]|//|@)[^\s<>]*$",before,re.I):
+            continue
+        try:
+            host=url_host(address)
+            parsed=urlsplit(address)
+            if (host!=row["hostname"] or parsed.username is not None or parsed.password is not None
+                    or re.search(r"(?i)[?&](?:url|redirect|dest(?:ination)?|next|target|goto)=(?:https?%3a|https?:|//)",address)):
+                continue
+        except (ValueError,UnicodeError):
+            continue
+        # Negative internal IDs cannot collide with any HTML tag index.
+        # Only the actual native selector is serialized.
+        pos=row["position"]
+        field=SimpleNamespace(tag=row["kind"],start=-1-pos[1],at="visible character "+str(pos[1]),
+                              pos=pos,reference=ref,hostname=host)
+        result.setdefault(nodes[0],[]).append(field)
+    return result
+
+
+def _scope_map(page,title,section,version,printed=None):
     """Bind date claims before selecting targets. No dates cross a list item or sibling heading."""
+    from ..source_text import URL_RE
     # Use text boundaries, not lines. A one-line document can contain an
     # entire collection. Omitted </li> end tags are common before HTML 4.
     edges={0,len(page.parts)}
@@ -689,6 +802,11 @@ def _scope_map(page,title,section,version):
     ambiguous=set()
     row_links=Counter()
     subjects[None]=[]
+    printed=printed or {}
+    multiple_h1=version>=11 and len(page.find("h1"))>1
+    headings=[]
+    ancestors={}
+    visible_parts={}
     current=None
     record=None
     stack=[]
@@ -704,11 +822,21 @@ def _scope_map(page,title,section,version):
                 while regions and regions[-1].end<=t.start:
                     regions.pop()
                     current=record=None
+                    headings.clear()
                 if t.tag in ("section","article"):
                     regions.append(t)
                     current=record=None
+                    headings.clear()
             if t.tag in _HEADINGS:
-                current=t if t.tag!="h1" else None
+                current=t if t.tag!="h1" or multiple_h1 or version>=11 and regions else None
+                if version>=11:
+                    # A child can inherit the nearest applicable chapter.
+                    # An equal/higher heading closes it before its own date.
+                    while headings and headings[-1].tag>=t.tag:
+                        headings.pop()
+                    if current:
+                        ancestors[t.start]=tuple(h.start for h in reversed(headings))
+                        headings.append(t)
                 record=None
             if t.tag in _RECORDS:
                 record=t
@@ -723,10 +851,21 @@ def _scope_map(page,title,section,version):
         while regions and regions[-1].text_end<=lo:
             regions.pop()
             current=record=None
+            headings.clear()
         if record and record.text_end<=lo:
             record=None
         block=stack[-1] if stack else None
         text=_norm(" ".join(parts[lo:hi]))
+        if printed:
+            count=len(here)
+            for i in range(lo,hi):
+                for field in printed.get(i,()):
+                    here.append(field)
+                    visible_parts[field.start]=i
+            if len(here)>count:
+                # URI paths and parameters cannot supply or contradict a
+                # publication date. Strip once for the whole text span.
+                text=URL_RE.sub(" ",text)
         # Dates in a row or in an anchor-bearing paragraph are local. A
         # standalone row may be the only item in a publisher's list.
         owner=record or (here[0] if here else None)
@@ -737,7 +876,8 @@ def _scope_map(page,title,section,version):
             by_anchor[link.start]=(key,chapter.start if chapter else None)
             row_links[key]+=1
         subjects.setdefault(key,[]).append(_chronology(text) if version>=6 else text)
-        if owner and (version<6 and BLOCK.search(text) or version>=4 and _MOVED.search(text)):
+        if owner and (version<6 and BLOCK.search(text) or version>=4 and _MOVED.search(text)
+                      or version>=11 and _DENIAL.search(text)):
             invalid.add(key)
         if not text or (block and block.tag=="title"):
             continue
@@ -777,7 +917,7 @@ def _scope_map(page,title,section,version):
                 key=None
         elif prefix and prefix.casefold() not in (title.casefold(),(heading or "").casefold()):
             continue
-        elif current and not (DIRECTORY.search(heading) or (_LIST_V4 if version>=4 else _LIST_HEADING).search(heading)
+        elif version<11 and current and not (DIRECTORY.search(heading) or (_LIST_V4 if version>=4 else _LIST_HEADING).search(heading)
                 or section and section[0]<=current.start<section[1] and
                 re.fullmatch(r"[A-Z][.)]\s+.{3,115}",heading)):
             continue
@@ -800,10 +940,10 @@ def _scope_map(page,title,section,version):
             edition=_edition_year(text,version)
             if edition is None:
                 continue
-            key=None if head.tag in ("title","h1") else head.start
+            key=None if head.tag=="title" or head.tag=="h1" and head.start not in ancestors else head.start
             if key is None:
                 # A nested article heading or an entry title cannot date siblings.
-                if section or head.tag=="h1" and len(page.find("h1"))!=1:
+                if section and version<11 or head.tag=="h1" and len(page.find("h1"))!=1:
                     continue
                 if any(t.end>head.start and t.tag in _RECORDS|{"section","article","a"}
                        for t in page.tags[:head.start]):
@@ -840,22 +980,24 @@ def _scope_map(page,title,section,version):
             checked[token]=consistent_edition(" ".join(subjects.get(key,())),year,locator)
         return checked[token]
     for start,(local,chapter) in by_anchor.items():
-        chain=(local,chapter,None)
+        chain=(local,chapter,*ancestors.get(chapter,()),None)
         chosen=next((k for k in chain if k in valid or k in invalid),None)
-        if start>=footer or chosen in invalid or chosen not in valid:
+        after_footer=start>=footer or (start in visible_parts and footer<len(page.tags)
+                                        and visible_parts[start]>=page.tags[footer].text_start)
+        if after_footer or chosen in invalid or chosen not in valid:
             by_anchor[start]=None
             continue
         year,locator=valid[chosen]
         if any(k!=chosen and k not in valid and not consistent(k,year,locator)
-               for k in (local,chapter) if k is not None):
+               for k in chain if k is not None):
             by_anchor[start]=None
             continue
         by_anchor[start]=(year,locator)
     return by_anchor
 
 
-def _scoped_entries(url,page,title,section,version):
-    mapped=_scope_map(page,title,section,version)
+def _scoped_entries(url,page,title,section,version,printed=None):
+    mapped=_scope_map(page,title,section,version,printed)
     site=urlsplit(url).hostname.removeprefix("www.")
     seen=set()
     choices=[]
@@ -876,18 +1018,24 @@ def _scoped_entries(url,page,title,section,version):
             continue
         year,locator=mapped[link.start]
         label=page.text(link)
+        if version>=11 and _DENIAL.search(label):
+            continue
         host=_website(link,label,site,year,version=version)
         if not host or (year,host) in seen:
             continue
-        i=link.start-1
-        while i>=0 and page.tags[i].tag in ("b","i","font","strong","em","span"):
-            i-=1
         literal=version>=10 and label==link.attrs.get("href")
         if rows:
             # Numbering, annotations and a preceding link do not change the
             # target of another exact address in the same dated record.
             parent=rows[-1]
+        elif version>=11:
+            # The literal navigational address has its own native position.
+            # The enclosing markup is not an eligibility condition.
+            parent=link
         else:
+            i=link.start-1
+            while i>=0 and page.tags[i].tag in ("b","i","font","strong","em","span"):
+                i-=1
             if i<0:
                 continue
             parent=page.tags[i]
@@ -901,7 +1049,7 @@ def _scoped_entries(url,page,title,section,version):
                     continue
         # The printed URL fully identifies the site even if the publisher
         # changes its typography. A nested link remains a different record.
-        if any(child.tag=="a" or not literal and child.tag not in ("b","i","font","strong","em","span")
+        if any(child.tag=="a" or version<11 and not literal and child.tag not in ("b","i","font","strong","em","span")
                for child in page.tags[link.start+1:link.end]):
             continue
         value=_entry(page,url,link,RECIPE,year,listing=label,edition=str(year),
@@ -910,10 +1058,43 @@ def _scoped_entries(url,page,title,section,version):
         if value:
             seen.add((year,host))
             choices.append((parent.tag,value))
+    for fields in (printed or {}).values():
+        for item in fields:
+            if not mapped.get(item.start):
+                continue
+            year,locator=mapped[item.start]
+            if (year,item.hostname) in seen or predates_delegation(item.hostname,year):
+                continue
+            seen.add((year,item.hostname))
+            selector=dict(locator="document",position=item.pos,hostname=item.hostname,reference=item.reference)
+            witness=dict(recipe=RECIPE,source_url=url,input_sha256=page.sha256,
+                         original_url=item.reference,hostname=item.hostname,reference_kind=item.tag,
+                         listing=item.reference,edition=str(year),entry_location=item.at,
+                         date_basis=title[:170]+" / "+locator)
+            choices.append((item.tag,dict(year=year,selector=selector,witness=witness)))
     return _scoped_rule(url,page,title,choices,"Scoped publisher date in each witness",version)
 
 
-def derive(url,raw,*,legacy=False,structure_version=VERSION):
+def _section_range(page,first):
+    """A named list may continue across its own A, B, C subheadings."""
+    end=len(page.tags)
+    chapter=0
+    for marker in page.tags[first.end:]:
+        if marker.tag not in ("h1","h2","h3","h4"):
+            continue
+        text_label=page.text(marker)
+        item=re.fullmatch(r"([A-Z])[.)]\s+(.{3,115})",text_label)
+        if (marker.tag!="h1" and item and ord(item[1])==65+chapter
+                and not BLOCK.search(text_label)):
+            chapter+=1
+            continue
+        if marker.tag in ("h1","h2"):
+            end=marker.start
+            break
+    return first.end,end
+
+
+def derive(url,raw,*,legacy=False,structure_version=VERSION,observed=None):
     scoped=not legacy and structure_version in range(3,VERSION+1)
     if not raw or len(raw)>(900000 if legacy else 4*2**20) or b"\x00" in raw:
         return None,[]
@@ -924,6 +1105,38 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION):
         title=headings[1]
     native=scoped and structure_version>=6 and (page.generated_bookmarks() or
               re.match(r"(?i)^\s*<!DOCTYPE\s+NETSCAPE-Bookmark-file-1\s*>",text))
+    if scoped and structure_version>=11:
+        if native:
+            # An export's ADD_DATE is local to its DT/A. Do not turn a
+            # folder date or a printed URL in a bookmark into another entry.
+            page.generated=page.generated_bookmarks()
+            if len(page.declarations)!=1:
+                return None,[]
+            return bookmark_list(url,page,title,scoped=True,version=structure_version)
+        if re.fullmatch(r"(?i)new links in [a-z]+ (?:199[6-9]|200[01])",title):
+            return dated_section(url,page,title,scoped=True,version=structure_version)
+        # Source bytes, the native reference and a locally applicable date
+        # decide the entry. No title vocabulary, base path or section count
+        # can invalidate an absolute address.
+        if observed is None:
+            observed=observations(raw)
+        elif isinstance(observed,dict):
+            observed=observed["hosts"],observed["years"]
+        printed=_printed(page,text,observed)
+        rule,items=_scoped_entries(url,page,title,None,structure_version,printed)
+        if rule and rule["publication"]["basis"]:
+            return rule,items
+        # A named directory may be one section of an otherwise anonymous
+        # file. Its publication authority extends only to that section.
+        if not any(DIRECTORY.search(h) or _LIST_V4.search(h) for h in headings):
+            sections=[h for h in page.find("h2") if DIRECTORY.search(page.text(h)) or _LIST_V4.search(page.text(h))]
+            if len(sections)==1:
+                first=sections[0]
+                section=_section_range(page,first)
+                end=page.tags[section[1]].text_start if section[1]<len(page.tags) else len(page.parts)
+                local={k:v for k,v in printed.items() if first.text_end<=k<end}
+                return _scoped_entries(url,page,page.text(first),section,structure_version,local)
+        return rule,items
     section=None
     def directory_name(h):
         return (DIRECTORY.search(h) and 4<=len(h)<=180 or
@@ -943,21 +1156,7 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION):
         if legacy or len(candidates)!=1:
             return None,[]
         first=candidates[0]
-        end=len(page.tags)
-        chapter=0
-        for marker in page.tags[first.end:]:
-            if marker.tag not in ("h1","h2","h3","h4"):
-                continue
-            text_label=page.text(marker)
-            item=re.fullmatch(r"([A-Z])[.)]\s+(.{3,115})",text_label)
-            if (marker.tag!="h1" and item and ord(item[1])==65+chapter
-                    and not BLOCK.search(text_label)):
-                chapter+=1
-                continue
-            if marker.tag in ("h1","h2"):
-                end=marker.start
-                break
-        section=(first.end,end)
+        section=_section_range(page,first)
         title=page.text(first)
     bases = [x.attrs["href"] for x in page.find("base") if "href" in x.attrs]
     # A relocated document may name its old URL. Absolute hrefs are independent
@@ -1160,7 +1359,14 @@ def direct_issue(entry,year):
             and s.get("position") and w.get("original_url")==s.get("reference")):
         return "unbound_listing"
     try:
-        host=url_host(w["original_url"])
+        ref=w["original_url"]
+        if w.get("reference_kind")=="literal_www":
+            from ..source_text import query_url
+            ref=query_url(dict(raw_reference=ref,hostname=w["hostname"]))
+        elif w.get("reference_kind")=="text_url":
+            from ..source_text import trim_url
+            ref=trim_url(ref)
+        host=url_host(ref)
     except (ValueError,TypeError,KeyError,AttributeError):
         return "invalid_original_host"
     if host!=s.get("hostname") or host!=w.get("hostname"):

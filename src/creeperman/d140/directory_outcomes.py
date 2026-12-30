@@ -20,7 +20,8 @@ def card_totals(receipts, prior, domain, wanted, *, engines_native=None):
         if i in wanted:
             cards[i] = results
         engines[row["engine"]] += len(results)
-        stat = stats[str(i)] = dict(new_domains=0, duplicate_urls=0, unattended_net_eed="0")
+        stat = stats[str(i)] = dict(new_domains=0, duplicate_urls=0, unattended_net_eed="0",
+                                    same_hour_net_eed="0", delayed_net_eed="0")
         for result in results:
             url = result["url"]
             stat["duplicate_urls"] += int(url in seen)
@@ -48,6 +49,12 @@ def cohorts(db, per_search):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='screening' AND type='table'").fetchone():
         for i, outcomes in db.execute("SELECT n,outcomes FROM screening"):
             per_search[str(i)]["screening"] = {k:len(v) for k,v in decode(outcomes).items()}
+
+
+def same_hour(credit, start):
+    """Use the acceptance clock, including its campaign offset and open right edge."""
+    found, published = credit["found"], credit["published"]
+    return start <= found <= published and (found-start)//3600 == (published-start)//3600
 
 
 def activity(hours, queries, per_search, approved, frontier, credits, engines, now):
@@ -112,6 +119,8 @@ def activity(hours, queries, per_search, approved, frontier, credits, engines, n
         if credit["engine"] in engines:
             stat = per_search[str(credit["search"])]
             stat["unattended_net_eed"] = str(Decimal(stat["unattended_net_eed"]) + Decimal(credit["weight"]))
+            field = "same_hour_net_eed" if same_hour(credit,hours[0]["start"]) else "delayed_net_eed"
+            stat[field] = str(Decimal(stat.get(field,"0")) + Decimal(credit["weight"]))
     for h in hours:
         for channel in h["channels"].values():
             count = channel["results"]
