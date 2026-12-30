@@ -183,7 +183,7 @@ class Intake:
         return reply
 
     def before_claim(self, actor):
-        """Wait for *all* earlier deposits, including empty cost-only reports.
+        """Account earlier deposits or block their exact affected services.
 
         A paid HTTP control, retained input or provider hold can matter even
         when a stream has no unlink confirmations. Concurrent callers may
@@ -196,6 +196,24 @@ class Intake:
             if self._accounted[actor] >= through:
                 return 0
         return self.account(actor, through=through)
+
+    def _isolate(self, actor, folders, failure):
+        """Only fully authenticated, independently scoped deposits can be isolated."""
+        if len(self.frontier.providers) < 2:
+            return None
+        pending = []
+        for folder in folders:
+            if not folder.exists():
+                continue
+            raw = (folder / "report.json").read_bytes()
+            body = decode(raw)
+            if folder.name != _key(body) or "retain_input" in body or self._grant(actor, body)[0]:
+                return None
+            pending.append((body, len(raw) + sum(m["compressed_bytes"] for m in body["batches"])))
+        if not pending:
+            return None
+        self.frontier.hold_reports(actor,pending,type(failure).__name__)
+        return len(folders)-len(pending)
 
     def _register(self, actor, folder):
         body = decode((folder / "report.json").read_bytes())
@@ -252,13 +270,38 @@ class Intake:
                     sync_dir(self.queue)
                     sync_dir(self._pending[actor])
                     self._dirty[actor] = False
-            # Later independent reports can reach the Inbox, but a claim
-            # cannot cross the barrier until the whole snapshot is durable.
+            # Keep failed reports in ready and retry under their original
+            # identities. Never advance the drain watermark for a partial page.
             if failure:
+                if through is not None:
+                    count = self._isolate(actor, folders, failure)
+                    if count is not None:
+                        return count
                 raise failure
             with self._reports[actor]:
                 self._accounted[actor] = high
         return len(folders)
+
+    def blocked(self):
+        """Read-only diagnostics. Budget figures are reservations, not confirmed charges."""
+        with portal.readonly(self.frontier.path) as db:
+            return [dict(row) for row in db.execute("""SELECT h.provider,a.node_id,count(*) AS pending,
+                min(h.since) AS oldest,sum(h.staged_bytes) AS staged_bytes,
+                sum(a.requests_max) AS reserved_requests,sum(a.bytes_max) AS reserved_bytes
+                FROM direct_holds h JOIN attempts a USING(attempt_id)
+                GROUP BY h.provider,a.node_id""")]
+
+    def retention(self):
+        """Explicit maintenance read. Replaying an old empty claim must never issue a new lease."""
+        with portal.readonly(self.frontier.path) as db:
+            empty = dict(db.execute("""SELECT count(*) AS count,min(at) AS oldest,
+                    coalesce(sum(length(response)),0) AS response_bytes FROM operations
+                    WHERE method='claim_batch' AND json_array_length(response,'$.tasks')=0""").fetchone())
+            samples = None
+            if self.frontier.publisher:
+                samples = dict(db.execute("""SELECT count(*) AS count,min(at) AS oldest,
+                    coalesce(sum(granted=0),0) AS empty FROM claim_samples""").fetchone())
+        return dict(empty_claims=empty,claim_samples=samples,blocked=self.blocked())
 
     def _reporter(self):
         while not self._stop.is_set():

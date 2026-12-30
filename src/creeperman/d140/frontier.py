@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS attempts(
 CREATE INDEX IF NOT EXISTS by_task ON attempts(task_id,issued);
 CREATE TABLE IF NOT EXISTS direct_reports(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts, fingerprint TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS direct_holds(
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts,provider TEXT NOT NULL,
+ since REAL NOT NULL,error TEXT NOT NULL,staged_bytes INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS direct_service_hold ON direct_holds(provider);
 CREATE TABLE IF NOT EXISTS extensions(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts, stage INTEGER, progress INTEGER, until REAL,
  renewals INTEGER NOT NULL);
@@ -84,6 +88,9 @@ class ProviderBudget:
             expires = min(expires, valid_until)
         window, interval, outlet = None, 0, None
         if row["requests_max"] and not row["reuse"]:
+            if isinstance(self, Frontier) and db.execute(
+                    "SELECT 1 FROM direct_holds WHERE provider=? LIMIT 1", (row["provider"],)).fetchone():
+                return None
             require(not self.require_history or db.execute(
                 "SELECT 1 FROM identity WHERE name='legacy-queue'").fetchone(), "awaiting provider history")
             policy = self.providers.get(row["provider"])
@@ -266,6 +273,18 @@ class Frontier(ProviderBudget):
             return self.workers
         with database(self.path) as db:
             return registry.roster(self, db, self.clock())
+
+    def hold_reports(self, actor, pending, error):
+        """Record a provider hold through the existing writer, before another claim."""
+        def hold(db):
+            for body, size in pending:
+                row = db.execute("""SELECT t.provider FROM attempts a JOIN tasks t USING(task_id)
+                    WHERE a.attempt_id=? AND a.node_id=? AND a.grant_id=? AND a.task_id=?
+                    AND a.reported IS NULL""", (body["attempt_id"],actor,body["grant_id"],body["task_id"])).fetchone()
+                require(row and row[0] in self.providers, "unknown pending service")
+                db.execute("INSERT OR IGNORE INTO direct_holds VALUES(?,?,?,?,?)",
+                           (body["attempt_id"],row[0],self.clock(),error,size))
+        self._writers.run("direct_hold", hold, lambda db, exc: None, time.perf_counter())
 
     def enqueue(self, source, **options):
         """Local admission only. Rereading an inventory never resets a task or cost."""
@@ -612,6 +631,7 @@ class Frontier(ProviderBudget):
                                                  reserved=reservations)
             fallback = per_slot
             denied = resources.denied(self, profile)
+            denied.extend(r[0] for r in db.execute("SELECT DISTINCT provider FROM direct_holds"))
             auxiliary = bool(stream and stream["slot"])
             result["keep_input"] = None if auxiliary else continuation.reconcile(db, node, body, now)
             if claimants is not None and not multi_slot:
@@ -943,6 +963,9 @@ class Frontier(ProviderBudget):
             if deposit is not None:
                 require(deposit == fingerprint(body), "wrong deposit")
                 db.execute("INSERT INTO direct_reports VALUES(?,?)", (attempt["attempt_id"], deposit))
+                # One transaction both settles the charge and removes this
+                # attempt's hold. A rollback must leave the service blocked.
+                db.execute("DELETE FROM direct_holds WHERE attempt_id=?", (attempt["attempt_id"],))
             for index, manifest in enumerate(manifests):
                 db.execute("""INSERT INTO batches(batch_id,node_id,task_id,attempt_id,ordinal,
                     sha256,manifest,state,reported) VALUES(?,?,?,?,?,?,?,'PENDING',?)""",

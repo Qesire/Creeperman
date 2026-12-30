@@ -18,6 +18,7 @@ class Clock:
         self.lock = threading.Lock()
         self.clock = clock
         self.floor = self.started = self.until = self.last = 0.
+        self.robots = self.rate = self.spacing = 0.
         self.count = 0
 
     def take(self, interval, slack, sleep):
@@ -38,10 +39,17 @@ class Clock:
                     return False
             sleep(wait)
 
-    def observe(self, *, rate=0., robots=0., retry=0.):
+    def observe(self, *, rate=0., robots=0., retry=0., spacing=None):
         with self.lock:
             now = self.clock()
-            self.floor = max(self.floor,rate,robots)
+            # A later explicit rate can replace a stale estimate. Preserve
+            # robots constraints and every previously imposed quiet period.
+            self.robots = max(self.robots,robots)
+            if spacing is not None:
+                self.spacing = spacing
+            if rate:
+                self.rate = rate
+            self.floor = max(self.rate,self.robots,self.spacing)
             self.until = max(self.until,now+max(retry,robots))
 
 
@@ -119,5 +127,6 @@ def shared(grant):
     key = identifier(local["exit"]), identifier(grant["provider"])
     with _lock:
         clock = _clocks.setdefault(key,Clock())
-    clock.observe(rate=seconds(local["spacing"]), retry=seconds(local["hold"]))
+    gap = seconds(local["spacing"])
+    clock.observe(spacing=gap,rate=gap,retry=seconds(local["hold"]))
     return clock

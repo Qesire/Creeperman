@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS outlet_owners(
  issued REAL, deadline REAL);
 CREATE INDEX IF NOT EXISTS outlet_live ON outlet_owners(provider,deadline);
 CREATE INDEX IF NOT EXISTS outlet_owner_exit ON outlet_owners(exit,provider,node,deadline);
+CREATE TABLE IF NOT EXISTS outlet_receipts(
+ attempt TEXT PRIMARY KEY, provider TEXT, exit TEXT, issued REAL, deadline REAL, scope TEXT);
 CREATE TABLE IF NOT EXISTS outlet_index(id INTEGER PRIMARY KEY, config BLOB);
 """
 
@@ -124,6 +126,11 @@ def _adopt(db):
                         FROM {table} c JOIN origin_grants g ON g.attempt=c.{key}
                         JOIN outlet_policy p ON p.provider=g.provider CROSS JOIN outlet_nodes n
                         WHERE n.node='seeder'""")
+    # The old owner table contains only live leases. Bind those that still
+    # exist during a rolling upgrade, without guessing older expired routes.
+    db.execute("""INSERT OR IGNORE INTO outlet_receipts
+                  SELECT g.attempt,g.provider,g.exit,g.issued,g.deadline,p.scope
+                  FROM outlet_owners g JOIN outlet_policy p USING(provider)""")
 
 
 def routes(db, node):
@@ -136,7 +143,7 @@ def routes(db, node):
 
 
 def _indexed_routes(db, node, now, key=None):
-    sql = """SELECT p.*,n.node,n.exit,n.cloud,n.region,x.until,x.width,x.rate,
+    sql = """SELECT p.*,n.node,n.exit,n.cloud,n.region,x.until,x.width,x.rate,x.updated,
                     f.header_rate,f.robots,q.interval,
                     EXISTS(SELECT 1 FROM outlet_owners g
                            WHERE g.provider=p.provider AND g.deadline>:now) AS active
@@ -169,6 +176,11 @@ def _room(db, row, now, own):
         return 0
     if row["serial"] or max(row["interval"], row["header_rate"], row["robots"]) > 0:
         return int(not row["active"])
+    # Separate worker processes cannot share a Python request clock.
+    # A timed address has one active grant on that exit. Other exits still
+    # obey the provider's common budget, machine limits and service holds.
+    if own and max(row["spacing"], row["rate"]) > 0:
+        return 0
     if not own and row["active"] and (row["machines"] or row["per_cloud"] or row["per_region"]):
         # Only a first grant on an exit requires counting distinct admitted nodes.
         members, cloud, region = set(), set(), set()
@@ -182,7 +194,7 @@ def _room(db, row, now, own):
         if any(cap and len(group) >= cap for cap, group in (
                 (row["machines"], members), (row["per_cloud"], cloud), (row["per_region"], region))):
             return 0
-    return max(0, row["width"] - own)
+    return 1 if max(row["spacing"], row["rate"]) > 0 else max(0, row["width"] - own)
 
 
 def room(db, node, now):
@@ -207,8 +219,18 @@ def reserve(db, provider, node, attempt, now, expires):
             return None
         return False
     row = policy[0]
+    # An unreported lease may have sent its last GET just before expiry.
+    # Keep the remaining minimum gap even if another exit reaps its owner.
+    expired = db.execute("""SELECT g.exit,max(g.deadline)+max(x.rate,?) FROM outlet_owners g
+        JOIN outlet_path x USING(provider,exit) WHERE g.provider=? AND g.deadline<=?
+        GROUP BY g.exit HAVING max(g.deadline)+max(x.rate,?)>?""",
+        (row["spacing"],provider,now,row["spacing"],now)).fetchall()
+    db.executemany("UPDATE outlet_path SET until=max(until,?) WHERE provider=? AND exit=?",
+                   ((until,provider,name) for name,until in expired))
     db.execute("DELETE FROM outlet_owners WHERE provider=? AND deadline<=?", (provider, now))
     db.execute("DELETE FROM origin_grants WHERE provider=? AND deadline<=?", (provider, now))
+    if any(name == row["exit"] for name,_ in expired):
+        return False
     counts = db.execute("""SELECT
         (SELECT count(*) FROM origin_grants WHERE provider=:provider),
         (SELECT count(*) FROM outlet_owners WHERE provider=:provider)""", {"provider":provider}).fetchone()
@@ -220,12 +242,18 @@ def reserve(db, provider, node, attempt, now, expires):
     name = row["exit"]
     db.execute("INSERT INTO outlet_owners VALUES(?,?,?,?,?,?,?,?)",
                (attempt, provider, node, name, row["cloud"], row["region"], now, expires))
+    db.execute("INSERT INTO outlet_receipts VALUES(?,?,?,?,?,?)",
+               (attempt, provider, name, now, expires, row["scope"]))
     db.execute("INSERT INTO origin_grants VALUES(?,?,?)", (attempt, provider, expires))
     db.execute("UPDATE outlet_path SET peak=max(peak,?) WHERE provider=? AND exit=?",
                (1 + own, provider, name))
     db.execute("UPDATE origin_windows SET granted=granted+1,peak=max(peak,?) WHERE provider=?",
                (counts[0] + 1, provider))
-    return dict(exit=name,spacing=max(row["spacing"], row["rate"]),hold=max(0,row["until"]-now))
+    spacing = max(row["spacing"], row["rate"])
+    # The next isolated process cannot see the prior process's monotonic
+    # clock. Carry any remaining spacing to its first GET in the existing grant.
+    due = (row["updated"] + spacing) if row["updated"] is not None else 0
+    return dict(exit=name,spacing=spacing,hold=max(0,row["until"]-now,due-now))
 
 
 def _release(db, key, attempt):
@@ -234,14 +262,15 @@ def _release(db, key, attempt):
 
 def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     """Settle a reservation once. A dated provider demand outlives the owner."""
-    row = db.execute("""SELECT g.issued,g.deadline,x.*,p.scope,p.serial,p.incident,
-                        p.quiet,p.event,p.spacing,f.delay,q.interval,f.header_rate,f.robots
-        FROM outlet_owners g JOIN outlet_path x ON x.provider=g.provider AND x.exit=g.exit
+    row = db.execute("""SELECT g.issued,g.deadline,x.*,g.scope,p.scope AS current_scope,p.serial,p.incident,
+                        p.quiet,p.event,p.spacing,f.delay,q.interval,f.header_rate,f.robots,f.updated AS service_updated
+        FROM outlet_receipts g JOIN outlet_path x ON x.provider=g.provider AND x.exit=g.exit
         JOIN outlet_policy p ON p.provider=g.provider
         JOIN provider_feedback f ON f.provider=g.provider JOIN providers q ON q.provider=g.provider
         WHERE g.provider=? AND g.attempt=?""",(key,attempt)).fetchone()
     if not row:
         return False
+    db.execute("DELETE FROM outlet_receipts WHERE attempt=?", (attempt,))
     sample = cost.get("pace",{})
     wait = seconds(cost.get("retry_after_s",0))
     status = cost.get("last_status",0)
@@ -256,7 +285,7 @@ def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     # does, while financial accounting still debits its full reservation.
     if not unknown or closed or row["deadline"]<=now:
         _release(db,key,attempt)
-    scoped = row["scope"] in ("address","worker")
+    scoped = all(row[k] in ("address","worker") for k in ("scope", "current_scope"))
     hard_stop = status in (401,403) or (not scoped and (wait or status in (425,429,503)))
     pressure = bool(wait or status in (401,403,408,425,429,503) or (unknown and closed))
     good = sample.get("complete") and not unknown and not pressure and 200<=status<300 and count and span
@@ -267,6 +296,11 @@ def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     if good and elapsed and elapsed>0:
         duration = (duration+elapsed)/2 if duration else elapsed
     fresh = row["issued"]>=changed
+    # A newer, successful measurement may supersede an earlier header.
+    # Neither an omitted header nor an old response can relax the floor.
+    replace_rate = bool(rate and good and fresh and row["deadline"] > now
+                        and row["issued"] >= (row["updated"] or 0))
+    local_rate = rate if replace_rate else max(row["rate"],rate)
     if good and fresh:
         failures = 0
         # Count a healthy full flight only if its first receipt came from
@@ -297,9 +331,9 @@ def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     if status in (401,403) and not wait:
         hold = max(hold,row["quiet"])
     db.execute("""UPDATE outlet_path SET width=?,credit=?,bad=?,last_bad=?,reduced=?,
-        until=max(until,?+?),rate=max(rate,?),requests=requests+?,bytes=bytes+?,
+        until=max(until,?+?),rate=?,requests=requests+?,bytes=bytes+?,
         refused=refused+?,observations=observations+?,duration=?,updated=? WHERE provider=? AND exit=?""",
-        (width,credit,failures,newest,changed,now,hold,rate,cost["requests"],cost["bytes"],
+        (width,credit,failures,newest,changed,now,hold,local_rate,cost["requests"],cost["bytes"],
          int(pressure),count,duration,now,key,name))
     # Count separate incident waves, not a burst of already-issued siblings.
     global_wait = max(wait,hold) if hard_stop else 0
@@ -312,19 +346,22 @@ def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     if not scoped:
         global_wait=max(global_wait,rate,row["spacing"])
     # Header-based service limits are never multiplied by the node count.
-    global_rate = 0 if row["scope"]=="address" else rate
+    global_rate = row["header_rate"]
+    if row["scope"] != "address" or row["current_scope"] != "address":
+        global_rate = (rate if replace_rate and row["issued"] >= (row["service_updated"] or 0)
+                       else max(global_rate,rate))
     global_wait=max(global_wait,global_rate)
     db.execute("""UPDATE provider_feedback SET observations=observations+?,
-        robots=max(robots,?),header_rate=max(header_rate,?),
+        robots=max(robots,?),header_rate=?,
         duration=coalesce(?,duration),delay=CASE WHEN ? THEN (delay+?)/2 ELSE delay END,
         failures=CASE WHEN ? THEN failures+1 WHEN ? THEN 0 ELSE failures END,updated=? WHERE provider=?""",
-        (count,robots,global_rate,duration,bool(good),span/max(1,count),bool(global_wait),bool(good),now,key))
+        (count,robots,global_rate,duration,bool(good),span/max(1,count),bool(pressure and global_wait),bool(good),now,key))
     total = db.execute("""SELECT sum(width) FROM outlet_path x WHERE provider=? AND
         EXISTS (SELECT 1 FROM outlet_nodes n WHERE n.exit=x.exit)""",(key,)).fetchone()[0]
     db.execute("UPDATE origin_windows SET width=?,pressure=pressure+? WHERE provider=?",
                (1 if row["serial"] else total,int(bool(pressure and fresh)),key))
     db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
-               busy_until=0 WHERE provider=?""",(now,robots,global_wait,key))
+               busy_until=0 WHERE provider=?""",(now,max(robots,row["robots"]),global_wait,key))
     return True
 
 

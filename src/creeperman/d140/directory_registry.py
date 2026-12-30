@@ -13,6 +13,8 @@ from .common import bind, database, decode, identifier, integer, require, second
 DDL = """
 CREATE TABLE IF NOT EXISTS directory_services(
  generation INTEGER PRIMARY KEY, provider TEXT UNIQUE REFERENCES providers, entry BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS directory_policy_history(
+ generation INTEGER PRIMARY KEY, provider TEXT NOT NULL, entry BLOB NOT NULL, replaced REAL NOT NULL);
 """
 
 
@@ -77,12 +79,34 @@ class Registry:
             integer(grant["requests_max"], 2, pacing.ceiling(policy, "requests"))
             integer(grant["bytes_max"], 1, pacing.ceiling(policy, "bytes"))
             if name in existing:
-                # A local operator may raise a per-page reservation after a
-                # measured redirect. Never revise an aggregate or a clock.
+                # Only a revision of this same controller-owned file may
+                # change an aggregate or a clock. Retain all debits and
+                # holds. Never reinterpret old grants in a new time bucket.
                 old = decode(existing[name])
-                require(wire(dict(entry, grant=old["grant"])) == existing[name]
+                previous = old["policy"]
+                permitted = dict(previous, interval_s=policy["interval_s"],
+                                 requests=policy["requests"], bytes=policy["bytes"])
+                require(wire(dict(old, policy=permitted, grant=grant)) == wire(entry)
                         and all(grant[k] >= v for k, v in old["grant"].items()),
                         "reconcile before changing a registered directory service")
+                now = self.clock()
+                if previous != policy:
+                    state = db.execute("SELECT * FROM providers WHERE provider=?", (name,)).fetchone()
+                    require(state["policy"] == wire(previous), "registered directory policy changed")
+                    if state["active"]:
+                        require(state["busy_until"] <= now and not db.execute(
+                            "SELECT 1 FROM origin_grants WHERE provider=? AND deadline>?", (name, now)).fetchone(),
+                            "drain live grants before revising a directory budget")
+                    # A stronger floor starts from the last completed
+                    # response, or now if that old clock is unknown.
+                    due = state["next_epoch"]
+                    if state["active"] and policy["interval_s"] > previous["interval_s"]:
+                        stamp, = db.execute("SELECT updated FROM provider_feedback WHERE provider=?", (name,)).fetchone()
+                        due = max(due, (stamp or now) + policy["interval_s"])
+                    db.execute("""UPDATE providers SET policy=?,interval=?,next_epoch=? WHERE provider=?""",
+                               (wire(policy), policy["interval_s"], due, name))
+                db.execute("""INSERT INTO directory_policy_history
+                           SELECT generation,provider,entry,? FROM directory_services WHERE provider=?""", (now,name))
                 db.execute("""UPDATE directory_services SET entry=?,
                     generation=(SELECT max(generation)+1 FROM directory_services) WHERE provider=?""",
                            (wire(entry), name))
