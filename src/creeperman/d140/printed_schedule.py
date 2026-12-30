@@ -10,6 +10,7 @@ from . import checkpoint, edition_awards, portal, printed_sites, review_store
 from .common import database, decode, fingerprint, require, sha, wire
 
 REVIEW_PAGE = 4096
+HINT_PAGE = 4096
 DDL = """
 CREATE TABLE IF NOT EXISTS printed(
   batch TEXT, version TEXT, recipe TEXT, status TEXT, next REAL, count INTEGER,
@@ -24,6 +25,10 @@ CREATE TABLE IF NOT EXISTS printed_origin_cursor(recipe TEXT PRIMARY KEY, last I
 CREATE TABLE IF NOT EXISTS printed_hints(
   recipe TEXT,batch TEXT,version TEXT,seq INTEGER,
   PRIMARY KEY(recipe,batch,version));
+CREATE TABLE IF NOT EXISTS printed_blocked(
+  hostname TEXT,year INTEGER,recipe TEXT,batch TEXT,version TEXT,
+  PRIMARY KEY(hostname,year,recipe,batch,version)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS printed_blocked_by_receipt ON printed_blocked(recipe,batch,version);
 CREATE INDEX IF NOT EXISTS printed_priority ON printed_hints(recipe,seq);
 CREATE INDEX IF NOT EXISTS printed_retries ON printed(recipe,next) WHERE status NOT IN ('fresh','queued');
 """
@@ -52,24 +57,27 @@ def _prioritize(inbox, journal, followup, now, result):
         box.execute("ATTACH DATABASE ? AS ledger", (ledger.resolve().as_uri()+"?mode=ro",))
         view = box.execute("SELECT 1 FROM ledger.sqlite_master WHERE type='view' AND name='discovery_covered'")
         coverage = "discovery_covered" if view.fetchone() else "discovery_seen"
-        # The first scan reads the sparse explicit locators. Subsequent
-        # scans start at the receipt rowid and probe origins(batch,version).
-        if previous:
-            source = """reviews r CROSS JOIN annual.origins o
-                        ON o.batch=r.batch_id AND o.version=r.version"""
-        else:
-            source = """annual.origins o CROSS JOIN reviews r
-                        ON r.batch_id=o.batch AND r.version=o.version"""
-        rows = box.execute(f"""SELECT DISTINCT o.batch,o.version,r.rowid
-            FROM {source}
-            CROSS JOIN annual.targets t ON t.id=o.target
-            CROSS JOIN incoming i ON i.batch_id=o.batch
-            WHERE o.literal=1 AND r.rowid>? AND r.rowid<=?
-              AND i.state='PROCESSED' AND r.result=i.result
+        # Walk the authenticated receipt sequence in bounded ranges. Seek
+        # through the existing (batch,version) index only for issue receipts.
+        # Never read the whole origins table to choose the first candidate.
+        first = previous[0] if previous else 0
+        end = box.execute("""SELECT max(rowid) FROM (
+                        SELECT rowid FROM reviews WHERE rowid>? AND rowid<=?
+                        ORDER BY rowid LIMIT ?)""", (first, end, HINT_PAGE)).fetchone()[0]
+        if not end:
+            return
+        anchor = checkpoint._anchor(box, end)
+        rows = box.execute(f"""SELECT r.batch_id,r.version,r.rowid
+            FROM reviews r CROSS JOIN incoming i ON i.batch_id=r.batch_id
+            WHERE r.rowid>? AND r.rowid<=? AND i.state='PROCESSED' AND i.result=r.result
               AND json_extract(i.entry,'$.task.format')='periodical'
-              AND json_extract(i.entry,'$.task.edition.year')=t.year
-              AND NOT EXISTS(SELECT 1 FROM ledger.{coverage} s WHERE s.hostname=t.hostname AND s.year=t.year)
-            """, (previous[0] if previous else 0, end)).fetchall()
+              AND EXISTS (
+                  SELECT 1 FROM annual.origins o CROSS JOIN annual.targets t ON t.id=o.target
+                  WHERE o.batch=r.batch_id AND o.version=r.version AND o.literal=1
+                    AND t.year=json_extract(i.entry,'$.task.edition.year')
+                    AND NOT EXISTS (SELECT 1 FROM ledger.{coverage} s
+                                     WHERE s.hostname=t.hostname AND s.year=t.year))
+            ORDER BY r.rowid""", (first, end)).fetchall()
     with database(journal, write=True) as db:
         db.executemany("""INSERT OR IGNORE INTO printed VALUES(?,?,?,'queued',?,0,NULL,NULL)""",
                        ((b,v,recipe,now) for b,v,_ in rows))
@@ -81,6 +89,26 @@ def _prioritize(inbox, journal, followup, now, result):
     result["hint_batches"] = len(rows)
 
 
+def _reopen(inbox, journal, recipe, now):
+    """Only reopen receipts skipped because a specific proof covered them."""
+    with portal.readonly(inbox.root/"authority/ledger.sqlite") as ledger:
+        if not ledger.execute("SELECT 1 FROM sqlite_master WHERE name='discovery_evidence_holds'").fetchone():
+            return 0
+        ledger.execute("ATTACH DATABASE ? AS flow", (Path(journal).resolve().as_uri()+"?mode=ro",))
+        affected = ledger.execute("""SELECT DISTINCT b.batch,b.version
+            FROM discovery_evidence_holds h CROSS JOIN flow.printed_blocked b
+            WHERE b.hostname=h.hostname AND b.year=h.year AND b.recipe=?
+              AND NOT EXISTS (SELECT 1 FROM discovery_covered c
+                               WHERE c.hostname=b.hostname AND c.year=b.year)""", (recipe,)).fetchall()
+    if not affected:
+        return 0
+    with database(journal, write=True) as db:
+        return db.executemany("""UPDATE printed SET status='queued',next=?
+            WHERE recipe=? AND batch=? AND version=? AND pending IS NULL
+              AND status IN ('covered_or_unproven','submitted')""",
+            ((now,recipe,b,v) for b,v in affected)).rowcount
+
+
 def _schedule(inbox, journal, result, followup=None):
     """Advance live arrivals and historical receipts independently.
 
@@ -90,6 +118,7 @@ def _schedule(inbox, journal, result, followup=None):
     """
     recipe = printed_sites.RECIPE
     now = time.time()
+    result["reopened"] = _reopen(inbox, journal, recipe, now)
     try:
         _prioritize(inbox, journal, followup, now, result)
     except (OSError, ValueError, TypeError, sqlite3.Error) as error:
@@ -228,11 +257,15 @@ class _Published:
     """Probe A by its primary key instead of loading the whole ledger per turn."""
     def __init__(self, db):
         self.db = db
+        self.covered = set()
         current = db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='discovery_covered'").fetchone()
         self.source = "discovery_covered" if current else "discovery_seen"
 
     def __contains__(self, key):
-        return self.db.execute("SELECT 1 FROM " + self.source + " WHERE year=? AND hostname=?", key).fetchone() is not None
+        if self.db.execute("SELECT 1 FROM " + self.source + " WHERE year=? AND hostname=?", key).fetchone():
+            self.covered.add(key)
+            return True
+        return False
 
 
 def submit(inbox, context, frozen, followup, journal, approved, *, limit, seconds):
@@ -274,10 +307,13 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
         for b, v in offers:
             if time.monotonic() >= deadline:
                 break
+            blocked = None
             try:
                 item=edition_awards.packet(inbox,b,v)
                 with portal.readonly(inbox.root/"authority/ledger.sqlite") as db:
-                    plan=printed_sites.compile_plan(item,context,frozen,_Published(db))
+                    prior = _Published(db)
+                    plan=printed_sites.compile_plan(item,context,frozen,prior)
+                    blocked = prior.covered
                 status="submitted" if plan else "covered_or_unproven"
                 due=1e30
                 if plan and reserved:
@@ -298,6 +334,11 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
             key=fingerprint(plan) if plan else None
             count=len(plan["entries"]) if plan else 0
             with database(journal,write=True) as db:
+                if blocked is not None:
+                    db.execute("DELETE FROM printed_blocked WHERE recipe=? AND batch=? AND version=?",
+                               (printed_sites.RECIPE,b,v))
+                    db.executemany("INSERT INTO printed_blocked VALUES(?,?,?,?,?)",
+                                   ((h,y,printed_sites.RECIPE,b,v) for y,h in blocked))
                 db.execute("INSERT OR REPLACE INTO printed VALUES(?,?,?,?,?,?,?,?)",
                            (b,v,printed_sites.RECIPE,status,due,count,key,wire(plan) if plan else None))
                 db.execute("DELETE FROM printed_hints WHERE recipe=? AND batch=? AND version=?",

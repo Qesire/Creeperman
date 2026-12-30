@@ -408,3 +408,29 @@ def test_submit_recovers_same_approval_across_outbox_interruption(tmp_path, monk
                             (printed_sites.RECIPE,)).fetchone()
         assert tuple(latest) == ("covered_or_unproven", 0, None, None)
     assert list(approved.glob("*.json")) == [request]
+
+
+def test_hold_reopens_only_receipts_skipped_for_that_key(tmp_path):
+    from creeperman.discovery_policy import DDL
+    inbox = SimpleNamespace(root=tmp_path)
+    journal = tmp_path/"flow.sqlite"
+    ledger = tmp_path/"authority/ledger.sqlite"
+    ledger.parent.mkdir()
+    recipe = printed_sites.RECIPE
+    with database(ledger, schema=DDL) as db, database(journal, schema=printed_schedule.DDL) as flow:
+        for n in range(2):
+            key = (1999, f"member{n}.org")
+            db.execute("INSERT INTO discovery_seen VALUES(?,?,?,?,?)",(key[1],key[0],str(n),0,"0.1"))
+            prior = printed_schedule._Published(db)
+            assert key in prior and prior.covered == {key}
+            flow.execute("INSERT INTO printed VALUES(?,?,?,'covered_or_unproven',1e30,0,NULL,NULL)",
+                         (str(n),"v",recipe))
+            flow.execute("INSERT INTO printed_blocked VALUES(?,?,?,?,?)",(key[1],key[0],recipe,str(n),"v"))
+    assert not printed_schedule._reopen(inbox, journal, recipe, 12)
+    with database(ledger, write=True) as db:
+        db.execute("INSERT INTO discovery_evidence_holds VALUES('member1.org',1999,'r',1,'1','x','[]','a')")
+    assert printed_schedule._reopen(inbox, journal, recipe, 15) == 1
+    assert not printed_schedule._reopen(inbox, journal, recipe, 16)
+    with database(journal) as db:
+        assert [tuple(x) for x in db.execute("SELECT batch,status,next FROM printed ORDER BY batch")] == [
+            ("0","covered_or_unproven",1e30), ("1","queued",15)]
