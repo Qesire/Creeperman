@@ -1,14 +1,14 @@
 {
-  "at": 1798610613.5505776,
+  "at": 1798612006.167767,
   "baseline": 1798530181.0621235,
-  "revision": 11596,
-  "searches": 3179,
+  "revision": 11603,
+  "searches": 3232,
   "outstanding_plans": 125,
   "deferred_plans": 1,
   "automatic_streak": 0,
   "superseded_at_completion": true,
   "export": {
-    "main": 29570,
+    "main": 29578,
     "held": 555,
     "verified": 84
   },
@@ -85,13 +85,13 @@
       },
       "cohort": {
         "admitted": 8,
-        "blocked": 101,
+        "blocked": 102,
         "covered": 16,
-        "no_rule": 213,
+        "no_rule": 223,
         "previous": 1,
-        "retry": 26,
+        "retry": 27,
         "shared": 1,
-        "new": 453
+        "new": 441
       },
       "adopted_by_type": {
         "list": 2,
@@ -174,8 +174,8 @@
       "cohort": {
         "admitted": 20,
         "blocked": 70,
-        "covered": 3,
-        "no_rule": 122,
+        "covered": 4,
+        "no_rule": 121,
         "retry": 1,
         "new": 425
       },
@@ -324,9 +324,8 @@
         "held_eed": "14.1314"
       },
       "cohort": {
-        "blocked": 7,
+        "blocked": 8,
         "no_rule": 9,
-        "retry": 1,
         "new": 188
       },
       "adopted_by_type": {
@@ -396,7 +395,8 @@
       "other": {},
       "cohort": {
         "blocked": 21,
-        "no_rule": 44,
+        "covered": 1,
+        "no_rule": 43,
         "retry": 1,
         "new": 143
       },
@@ -905,10 +905,10 @@
         "printed_eed": "1333.9806"
       },
       "cohort": {
-        "blocked": 16,
-        "no_rule": 64,
-        "retry": 3,
-        "new": 367
+        "blocked": 17,
+        "no_rule": 74,
+        "retry": 7,
+        "new": 352
       },
       "adopted_by_type": {},
       "probes": {
@@ -978,9 +978,9 @@
       },
       "cohort": {
         "blocked": 25,
-        "no_rule": 32,
+        "no_rule": 33,
         "retry": 8,
-        "new": 113
+        "new": 112
       },
       "adopted_by_type": {},
       "probes": {
@@ -1050,9 +1050,9 @@
       },
       "cohort": {
         "blocked": 11,
-        "no_rule": 33,
+        "no_rule": 34,
         "retry": 10,
-        "new": 176
+        "new": 175
       },
       "adopted_by_type": {},
       "probes": {
@@ -1266,9 +1266,9 @@
       },
       "cohort": {
         "blocked": 17,
-        "no_rule": 34,
+        "no_rule": 35,
         "retry": 15,
-        "new": 251
+        "new": 250
       },
       "adopted_by_type": {},
       "probes": {
@@ -1620,9 +1620,9 @@
       },
       "cohort": {
         "blocked": 10,
-        "no_rule": 19,
+        "no_rule": 20,
         "retry": 18,
-        "new": 221
+        "new": 220
       },
       "adopted_by_type": {
         "list": 2
@@ -1641,18 +1641,18 @@
       "approved_rules": 0,
       "channels": {
         "wiby": {
-          "receipts": 41,
-          "results": 27,
-          "duplicate_urls": 20,
-          "new_domains": 6,
-          "duplicate_rate": 0.7407407407407407
+          "receipts": 89,
+          "results": 96,
+          "duplicate_urls": 78,
+          "new_domains": 14,
+          "duplicate_rate": 0.8125
         },
         "mwmbl": {
-          "receipts": 4,
-          "results": 33,
-          "duplicate_urls": 22,
-          "new_domains": 10,
-          "duplicate_rate": 0.6666666666666666
+          "receipts": 9,
+          "results": 90,
+          "duplicate_urls": 24,
+          "new_domains": 48,
+          "duplicate_rate": 0.26666666666666666
         },
         "connected": {}
       },
@@ -1689,19 +1689,22 @@
         "physical_bytes": 0
       },
       "other": {
-        "printed_keys": 3,
-        "printed_eed": "0.4140"
+        "exact_cdx_keys": 2,
+        "exact_cdx_eed": "1.2642",
+        "printed_keys": 9,
+        "printed_eed": "1.0153"
       },
       "cohort": {
-        "paid": 4,
+        "blocked": 5,
+        "no_rule": 13,
         "retry": 2,
-        "new": 10
+        "new": 39
       },
       "adopted_by_type": {},
       "probes": {
-        "probe_reports": 38,
-        "probe_requests": 62,
-        "unknown": 11
+        "probe_reports": 83,
+        "probe_requests": 140,
+        "unknown": 17
       }
     }
   ]
