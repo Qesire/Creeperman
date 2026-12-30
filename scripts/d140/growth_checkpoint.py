@@ -16,7 +16,7 @@ from creeperman.competition_export import export
 from creeperman.core import audit_binding, weights
 from creeperman.d140 import directory_found as found
 from creeperman.d140.directory_checkpoint import basis
-from creeperman.d140.common import decode, require, save, sha
+from creeperman.d140.common import decode, fingerprint, require, save, sha
 from creeperman.d140.portal import readonly
 from frozen_reconciliation import audit
 
@@ -30,6 +30,41 @@ def released(home):
                 versions.append(dict(at=row["at"], pin=row["qualification"]["pin"],
                                      tests=row["qualification"]["tests"], previous=row["previous"]))
     return versions
+
+
+def _checked_station(station, frozen):
+    """Keep physical work intact and recalculate only the income from accepted first receipts."""
+    from creeperman.d140 import directory_engine, directory_fresh
+    remove={(r["host"],r["year"]) for r in frozen["quarantine"]+frozen.get("uncredited",[])}
+    approved, rejected = [], []
+    for credit in station["credit_trace"]:
+        if (credit["host"],credit["year"]) in remove:
+            rejected.append(fingerprint(credit))
+        else:
+            approved.append(credit)
+    if not rejected:
+        return station, []
+    engines = directory_engine.ENGINES
+    start = station["baseline"]
+    timeline = directory_fresh.windows(approved,start,station["at"])
+    hours = timeline["hours"]
+    require(len(hours)==len(station["hours"]), "different acceptance windows")
+    for hour,work in zip(hours,station["hours"]):
+        require(all(hour[k]==work[k] for k in ("start","end","closed")), "different acceptance clock")
+        for field in ("channels","tasks","discovery_cohort","screening"):
+            hour[field]=work[field]
+        count = sum(v["receipts"] for k,v in hour["channels"].items() if k in engines)
+        earned = Decimal(hour["unattended_in_hour"]["net_eed"])
+        hour["resident_search_receipts_per_same_hour_eed"]=str(Decimal(count)/earned) if earned else None
+        hour["transferred_out_eed"]="0"
+    for credit in approved:
+        if start<=credit["found"]<=credit["published"]<=station["at"]:
+            h=hours[int((credit["found"]-start)//3600)]
+            if credit["published"]>=h["end"]:
+                h["transferred_out_eed"]=str(Decimal(h["transferred_out_eed"])+Decimal(credit["weight"]))
+    return (dict(station,credit_trace=approved,net=directory_fresh.summarize(approved),
+                 autonomous=directory_fresh.summarize([c for c in approved if c["engine"] in engines]),
+                 **timeline),rejected)
 
 
 def check_export(config, authority, pointer, station, frozen, directory):
@@ -48,6 +83,7 @@ def check_export(config, authority, pointer, station, frozen, directory):
             for host in p.read_text(encoding="ascii").splitlines()}
     held = {(r["host"],r["year"]) for r in frozen["quarantine"]}
     require(not keys.intersection(held), "quarantine leaked to main")
+    require(all((r["host"],r["year"]) in keys for r in frozen.get("released",[])), "unverified release")
     model_weights = weights(model)
     for row in station["credit_trace"]:
         key = row["host"],row["year"]
@@ -73,15 +109,16 @@ def reconcile(station, authority, home, frozen):
     trace=[]
     counts=defaultdict(int)
     active={(r["host"],r["year"]):r for r in station["credit_trace"]}
-    held={(r["host"],r["year"]) for r in frozen["quarantine"]}
+    held={(r["host"],r["year"]) for r in frozen["quarantine"]+frozen.get("uncredited",[])}
     with readonly(authority/"ledger.sqlite") as ledger, readonly(home/"candidates.sqlite") as source, \
          readonly(Path("state/frontier/frontier.sqlite")) as frontier:
         for row in ledger.execute("""
-                SELECT s.hostname,s.year,s.weight,p.created,j.revision,s.first_batch,r.record
+                SELECT s.hostname,s.year,s.weight,p.created,j.revision,s.first_batch,min(r.record)
                 FROM discovery_seen s JOIN source_reviewed_publication_batches j ON j.batch_id=s.first_batch
                 JOIN source_reviewed_publications p ON p.revision=j.revision
                 JOIN discovery_reviewed_records r ON r.batch_id=s.first_batch AND s.hostname=r.hostname AND s.year=r.year
-                WHERE s.prior=0 AND j.revision>? AND j.revision<=? AND p.created<=?""",
+                WHERE s.prior=0 AND j.revision>? AND j.revision<=? AND p.created<=?
+                GROUP BY s.hostname,s.year""",
                 (station["revision"],frozen["revision"],station["at"])):
             host,year,weight,at,rev,batch,record=row
             h=window(at)
@@ -166,7 +203,9 @@ def checkpoint(*,persist=False,scratch=None):
             station_raw=wire(station)+b"\n"
         frozen=audit(station=station,snapshot=(pointer,link))
         require(frozen["ledger_sha256"]==pointer["sha256"]
-                and station["program"]==sha(home/"program.json"), "different checkpoint snapshots")
+                and frozen["program"]==station["program"]==sha(home/"program.json"), "different checkpoint snapshots")
+        observed_basis=basis(station)
+        station, excluded=_checked_station(station,frozen)
         config=found.local._configuration(owner.inbox,found.cloud.settings(
             owner.root,Path(owner.cfg["controller"]["baseline"]),owner.inbox.kind))
         result=check_export(config,Path(tmp),pointer,station,frozen,Path(tmp))
@@ -174,7 +213,9 @@ def checkpoint(*,persist=False,scratch=None):
     series={k:station[k] for k in ("baseline","at","hours","program","knowledge_sha256","delivery","net",
             "autonomous","previous_knowledge","states","outstanding_plans","searches","automatic_streak")}
     series.update(schema="d141.growth-checkpoint.v1", authority=pointer["authority"],freeze=freeze,
-                  basis=basis(station), export=result, revision=pointer["revision"],
+                  basis=observed_basis, export=result, revision=pointer["revision"],
+                  evidence_generation=frozen["evidence_generation"], excluded_credit=excluded,
+                  verified_credit_sha256=fingerprint(station["credit_trace"]),
                   ledger_sha256=pointer["sha256"],releases=released(home),peer_channel=station.get("peer_channel"),
                   station_sha256=hashlib.sha256(station_raw).hexdigest(),trace=trace)
     current=decode((authority/"current-reviewed.json").read_bytes())

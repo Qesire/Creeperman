@@ -19,29 +19,52 @@ def basis(report):
                         report.get("peer_pending_trace",[])])
 
 
-def verified(home, report, *, history=False):
+def verified_report(home, report, *, history=False):
+    """Return only the credit rows included in the checked export, or no report."""
     try:
         stamp=decode((home/"growth-checkpoint.json").read_bytes())
         if (stamp["schema"]!="d141.growth-checkpoint.v1" or stamp["basis"]!=basis(report)
-                or stamp["export"]["verified"]!=len(report["credit_trace"])):
-            return False
+                or (home/"program.json").is_file() and sha(home/"program.json") != report["program"]
+                or "freeze" in stamp and stamp["freeze"] != sha(AUTHORITY/"frozen.json")):
+            return None
+        excluded = set(stamp.get("excluded_credit",[]))
+        credits = ([c for c in report["credit_trace"] if fingerprint(c) not in excluded]
+                   if excluded else report["credit_trace"])
+        if (stamp["export"]["verified"]!=len(credits) or len(credits)+len(excluded)!=len(report["credit_trace"])
+                or (excluded or "verified_credit_sha256" in stamp) and stamp.get("verified_credit_sha256")!=fingerprint(credits)):
+            return None
         current=decode((AUTHORITY/"current-reviewed.json").read_bytes())
-        if stamp["ledger_sha256"]==current["sha256"]:
-            return True
+        exact = (stamp["ledger_sha256"]==current["sha256"]
+                 and all(stamp[k]==current.get(k) for k in ("revision","authority") if k in stamp))
         # Only the search strategy may reuse a verified historical observation.
         # Both immutable releases must be identified in this same authority.
         # A changed credit, attribution, exclusion or program fails above.
-        if (not history or stamp["revision"]>=current["revision"]
-                or stamp["authority"]!=current["authority"]
-                or stamp["freeze"]!=sha(AUTHORITY/"frozen.json")):
-            return False
-        from .portal import readonly
-        with readonly(AUTHORITY/"ledger.sqlite") as db:
-            rows=dict(db.execute("SELECT revision,sha256 FROM source_reviewed_publications WHERE revision IN (?,?)",
-                                 (stamp["revision"],current["revision"])))
-        return rows=={stamp["revision"]:stamp["ledger_sha256"],current["revision"]:current["sha256"]}
+        if not exact and (not history or stamp["revision"]>=current["revision"]
+                or stamp["authority"]!=current["authority"] or not stamp.get("freeze")):
+            return None
+        if not exact or "evidence_generation" in stamp:
+            from .portal import readonly
+            with readonly(AUTHORITY/"ledger.sqlite") as db:
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                current_generation = (db.execute("SELECT coalesce(max(generation),0) FROM discovery_evidence_changes").fetchone()[0]
+                                      if "discovery_evidence_changes" in tables else 0)
+                if stamp.get("evidence_generation",0)!=current_generation:
+                    return None
+                if not exact:
+                    rows=dict(db.execute("SELECT revision,sha256 FROM source_reviewed_publications WHERE revision IN (?,?)",
+                                         (stamp["revision"],current["revision"])))
+                    if rows!={stamp["revision"]:stamp["ledger_sha256"],current["revision"]:current["sha256"]}:
+                        return None
+                    if "discovery_evidence_events" in tables and db.execute("""SELECT 1 FROM discovery_evidence_events
+                        WHERE revision>? AND revision<=? LIMIT 1""",(stamp["revision"],current["revision"])).fetchone():
+                        return None
+        return dict(report,credit_trace=credits) if excluded else report
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):
-        return False
+        return None
+
+
+def verified(home, report, *, history=False):
+    return verified_report(home,report,history=history) is not None
 
 
 def due(home,report):

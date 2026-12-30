@@ -60,9 +60,10 @@ def _performance(home):
         return {}
     report=_load_report(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
     if "credit_trace" in report:
-        from .directory_checkpoint import verified
+        from .directory_checkpoint import verified_report
         from .directory_outcomes import same_hour
-        if not verified(home,report,history=True):
+        checked=verified_report(home,report,history=True)
+        if checked is None:
             # Keep exploration alive while awaiting a new immutable export.
             return dict(report, unattended_by_format={}, same_hour_by_format={}, by_search={},
                         per_search={k:dict(v,unattended_net_eed="0",same_hour_net_eed="0")
@@ -70,6 +71,7 @@ def _performance(home):
         # The checkpoint authenticates the trace. Recompute rewards from it
         # instead of trusting a mutable aggregate, including on old reports.
         # Old traces lacking the format can still credit the physical query.
+        report=checked
         queries, formats = defaultdict(Decimal), defaultdict(Decimal)
         for credit in report["credit_trace"]:
             if (credit.get("engine") not in ENGINES or credit.get("search") is None
