@@ -4,6 +4,8 @@ An unseen public domain gets only a low-volume feed policy. Neither a card
 nor the existence of a working page authorizes a year or an approval.
 """
 import ctypes
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -221,12 +223,38 @@ def collect(db, *, reindex=False):
     return count
 
 
+_peer_view = ContextVar("directory_peer_view",default=None)
+
+
+@contextmanager
+def checking_sources():
+    """Share a first-sighting snapshot only inside one synchronous probe or review pass."""
+    token = _peer_view.set({})
+    try:
+        yield
+    finally:
+        _peer_view.reset(token)
+
+
+def peer_view(home,indexes,db,*,now,domain):
+    from .directory_peers import PeerSearch
+    cache = _peer_view.get()
+    key = home,indexes,domain
+    if cache is None:
+        return PeerSearch(home,indexes,db,now=now,domain=domain)
+    if key not in cache:
+        cache[key] = PeerSearch(home,indexes,db,now=now,domain=domain)
+    return cache[key]
+
+
 def check(row,*,before_probe=False):
     i = row["search"]
     if i is None:
         from . import directory_peers
         with portal.readonly(DB) as db, portal.readonly(FRONTIER) as hub:
-            directory_peers.verify_link(H,engine.INDEX,db,hub,row,now=time.time(),domain=domain)
+            now = time.time()
+            index = peer_view(H,engine.INDEX,db,now=now,domain=domain)
+            directory_peers.verify_link(H,engine.INDEX,db,hub,row,now=now,domain=domain,index=index)
         return
     idx,history,cards = next(engine.bound_cards(H,engine.INDEX,i))
     source = cards[row["card"]]
@@ -399,6 +427,7 @@ def scan_paid():
     return peers
 
 
+@checking_sources()
 def pass_once(owner=None,*,scan=True):
     require(shutil.disk_usage(H).free>4<<30,"controller reserve")
     with database(DB,schema=DDL,write=True) as db:

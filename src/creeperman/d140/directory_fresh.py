@@ -48,16 +48,12 @@ def windows(credits,start,now):
 
 def trace(now,initial,*,update_history=False):
     # First search appearance is fixed across unsuccessful candidates and resubmissions.
-    with portal.readonly(probes.DB) as db:
-        wanted={row[0] for row in db.execute("SELECT search FROM events")}
     earlier = probes.prior_domains()
-    first,cards,per_search,engines = outcomes.card_totals(
-        probes.engine.bound_cards(H,INDEX),earlier,probes.domain,wanted)
     actions,accepted = [],{}
     peer_tasks,peer_links,peer_stats = {},{},{}
     pending_parents={}
     with portal.readonly(probes.DB) as db:
-        outcomes.cohorts(db,per_search)
+        wanted={row[0] for row in db.execute("SELECT search FROM events")}
         states=dict(db.execute("SELECT state,count(*) FROM prospects GROUP BY state"))
         peer_index=None
         from . import directory_peers
@@ -70,10 +66,18 @@ def trace(now,initial,*,update_history=False):
             for site,obs in directory_peers.first_observations(db).items():
                 if site not in peer_links or obs["first_seen"] < peer_links[site]["first_seen"]:
                     peer_links[site]=obs
-        if not initialized or db.execute("""SELECT 1 FROM prospects p LEFT JOIN peer_scans s ON s.parent=p.url AND s.version=?
+        unscanned = not initialized or db.execute("""SELECT 1 FROM prospects p LEFT JOIN peer_scans s ON s.parent=p.url AND s.version=?
                 WHERE p.search IS NOT NULL AND p.state IN ('paid','no_rule','covered','admitted')
-                AND s.digest IS NULL LIMIT 1""",(directory_peers.SCAN,)).fetchone():
-            peer_index=directory_peers.PeerSearch(H,INDEX,db,now=now,domain=probes.domain)
+                AND s.digest IS NULL LIMIT 1""",(directory_peers.SCAN,)).fetchone()
+        if unscanned or None in wanted:
+            peer_index=directory_peers.PeerSearch(H,INDEX,db,now=now,domain=probes.domain,
+                                                  measure=(earlier,wanted))
+            first,cards,per_search,engines = peer_index.totals
+        else:
+            first,cards,per_search,engines = outcomes.card_totals(
+                probes.engine.bound_cards(H,INDEX),earlier,probes.domain,wanted)
+        outcomes.cohorts(db,per_search)
+        if unscanned:
             with portal.readonly(FRONTIER) as hub:
                 pending_parents=directory_peers.unscanned(db,hub,peer_index,initialized=initialized)
         peer_stats.update(pending_publishers=len(pending_parents),pending_tasks=[])
@@ -84,7 +88,6 @@ def trace(now,initial,*,update_history=False):
             if tag in earlier or r["provider"] in initial["providers"]:
                 continue
             if r["search"] is None:
-                peer_index=peer_index or directory_peers.PeerSearch(H,INDEX,db,now=now,domain=probes.domain)
                 try:
                     with portal.readonly(FRONTIER) as hub:
                         link=directory_peers.verify_link(H,INDEX,db,hub,dict(r,at=r["discovered"]),

@@ -288,6 +288,7 @@ class NewFlow(flow.Flow):
         return super().stage(job,context,packets,bound,stats,seen)
 
 
+@probes.checking_sources()
 def feed(owner=None):
     owner = owner or NewFlow()
     owner.reserved.clear()

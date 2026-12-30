@@ -10,7 +10,7 @@ import logging
 import time
 from urllib.parse import urlsplit
 
-from . import directory_engine as engine, directory_forager as probe
+from . import directory_engine as engine, directory_forager as probe, directory_outcomes as outcomes
 from . import directory_pattern as pattern, directory_replay as replay
 from .common import decode, fingerprint, require, wire
 
@@ -54,9 +54,10 @@ def links(raw, parent, domain):
 class PeerSearch:
     """One read snapshot. Refresh at each pass and before admitting any child."""
 
-    def __init__(self, home, indexes, candidates, *, now, known=(), domain=probe.domain):
+    def __init__(self, home, indexes, candidates, *, now, known=(), domain=probe.domain, measure=None):
         initial = decode((home / "initial.json").read_bytes())
         self.home, self.now, self.domain = home, now, domain
+        self.indexes = indexes
         earlier = home / "earlier-publishers.json"
         hosts = set(initial["hosts"])
         if earlier.is_file():
@@ -73,20 +74,13 @@ class PeerSearch:
             FROM prospects p JOIN origins o USING(domain)
             WHERE p.search IS NOT NULL AND p.state IN ('paid','no_rule','covered','admitted')""")]
         wanted = {p["search"] for p in sources}
-        first, roots = {}, {}
-        for i, row, cards in engine.bound_cards(home, indexes):
-            if i in wanted:
-                roots[i] = row, cards
-            for j, card in enumerate(cards):
-                try:
-                    site = domain(urlsplit(card["url"]).hostname)
-                except ValueError:
-                    continue
-                if site:
-                    # A supplemental first card cannot be laundered by a later
-                    # native hit. Resolve simultaneous arrivals conservatively.
-                    found = (row["at"], row["engine"] in engine.ENGINES, i, row["sha256"], j)
-                    first[site] = min(first.get(site, found), found)
+        if measure is not None:
+            prior, events = measure
+            wanted.update(events)
+        view = outcomes.CardIndex(engine.bound_cards(home,indexes),domain,wanted,measure=measure is not None)
+        first, roots = view.first, view.roots
+        if measure is not None:
+            self.totals = view.totals(prior,events)
         self.known = previous.union(first)
         self.previous = previous
         self.first = first
@@ -110,6 +104,20 @@ class PeerSearch:
             self.parents[p["url"]] = dict(p, search_sha256=row["sha256"],
                                           first_search=first[site][2], first_sha256=first[site][3],
                                           first_card=first[site][4])
+
+    def check_cards(self, candidates, url):
+        """A shared first-sighting map cannot authorize a changed source card."""
+        require(url in self.parents, "parent not eligible for resident expansion")
+        p = self.parents[url]
+        row = candidates.execute("""SELECT p.domain,p.search,p.card,p.at,o.host,o.provider,o.first_seen
+            FROM prospects p JOIN origins o USING(domain)
+            WHERE p.url=? AND p.state IN ('paid','no_rule','covered','admitted')""",(url,)).fetchone()
+        require(row and tuple(row)==tuple(p[k] for k in ("domain","search","card","at","host","provider","first_seen")),
+                "changed peer parent identity")
+        for i,expected in {(p["search"],p["search_sha256"]), (p["first_search"],p["first_sha256"])}:
+            current = next(engine.bound_cards(self.home,self.indexes,i),None)
+            require(current and current[0]==i and current[1]["sha256"]==expected,
+                    "changed peer source card")
 
     def issue(self, frontier, url):
         """Bind observation time to the physical response, even on a later re-index."""
@@ -173,7 +181,7 @@ def collect(home, indexes, db, hub, *, now, domain=probe.domain, batch=96):
             return stats
         pending=[retry[0]]
         stats["pending"]=1
-    index = PeerSearch(home, indexes, db, now=now, domain=domain)
+    index = probe.peer_view(home, indexes, db, now=now, domain=domain)
     deadline = time.monotonic()+(12 if len(pending)>64 else 5)
     for url in pending[:batch]:
         if time.monotonic() >= deadline or probe.paused() or (home/"DRAIN").exists():
@@ -263,6 +271,7 @@ def verify_link(home,indexes,db,hub,row,*,now,domain=probe.domain,index=None):
     link = db.execute("SELECT * FROM peer_links WHERE url=?",(row["url"],)).fetchone()
     require(link and row["search"] is None and link["domain"]==row["domain"]
             and link["card"]==row["card"],"unbound peer candidate")
+    shared = index is not None
     index = index or PeerSearch(home,indexes,db,now=now,domain=domain)
     require(link["domain"] not in index.previous, "previous peer publisher")
     packets = {}
@@ -270,6 +279,8 @@ def verify_link(home,indexes,db,hub,row,*,now,domain=probe.domain,index=None):
     for prefix in ("first_", ""):
         parent = link[prefix+"parent"]
         if parent not in packets:
+            if shared:
+                index.check_cards(db,parent)
             packets[parent] = index.issue(hub,parent)
         packet = packets[parent]
         n = link[prefix+"card"]

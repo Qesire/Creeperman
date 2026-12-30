@@ -38,6 +38,18 @@ ORIGINAL = b"""<html><body>
 
 
 @pytest.fixture
+def full_scans(monkeypatch):
+    original = engine.bound_cards
+    scans = []
+    def watch(home,indexes,*start):
+        if not start:
+            scans.append(indexes)
+        yield from original(home,indexes,*start)
+    monkeypatch.setattr(engine,"bound_cards",watch)
+    return scans
+
+
+@pytest.fixture
 def observed(tmp_path, monkeypatch):
     monkeypatch.setattr(engine,"ENGINES",{"wiby":engine.ENGINES["wiby"]})
     save(tmp_path/"initial.json",dict(at=1,hosts=["known.example.org"],providers=[],revision=25))
@@ -187,10 +199,10 @@ def test_physical_parent_is_indexed_once_and_links_stay_outside_search(observed,
     assert not probe.peer_pins(db)
 
 
-def test_peer_register_and_review_check_original_every_time(observed,tmp_path,monkeypatch):
+def test_peer_register_and_review_check_original_every_time(observed,tmp_path,monkeypatch,full_scans):
     db,hub,path=observed
     peers.collect(tmp_path,tmp_path,db,hub,now=21,domain=domain)
-    child=probe.choose_probes(db,30)[0]
+    child,other=probe.choose_probes(db,30)[:2]
     db.commit()
     hub.commit()
     for src,filename in ((db,"candidates.sqlite"),(hub,"frontier.sqlite")):
@@ -202,15 +214,76 @@ def test_peer_register_and_review_check_original_every_time(observed,tmp_path,mo
     monkeypatch.setattr(probe,"H",tmp_path)
     monkeypatch.setattr(engine,"INDEX",tmp_path)
     monkeypatch.setattr(probe,"domain",domain)
-    probe.check(child,before_probe=True)
-    probe.check(child)
-    save(path,dict(decode(path.read_bytes()),content="YQ=="),replace=True)
+    full_scans.clear()
     for pre in (True,False):
-        with pytest.raises(ValueError,match="unverified original"):
+        with probe.checking_sources():
             probe.check(child,before_probe=pre)
+            probe.check(other,before_probe=pre)
+            assert len(full_scans)==(1 if pre else 2)
+    with probe.checking_sources():
+        probe.check(child)
+        save(path,dict(decode(path.read_bytes()),content="YQ=="),replace=True)
+        with pytest.raises(ValueError,match="unverified original"):
+            probe.check(other)
+        assert len(full_scans)==3
 
 
-def test_peer_admission_rejoins_delivery_only_after_search_accounting(observed,tmp_path,monkeypatch):
+@pytest.mark.parametrize("position",[0,1])
+def test_pass_rechecks_source_cards_and_discards_index_after_interruption(observed,tmp_path,full_scans,position):
+    db,hub,_=observed
+    search=dict(schema=engine.SCHEMA,state="requested",strategy="directory",query="1998 links",completed=1)
+    engine.intake(tmp_path,tmp_path,search,lambda *args:([dict(URL=PARENT,Title="1998 Guide")],"b"*64),
+                  clock=lambda:40)
+    db.execute("UPDATE prospects SET search=1,at=40")
+    db.execute("UPDATE origins SET first_seen=41")
+    hub.execute("UPDATE discovery_attempts SET issued=45,reported=47,expires=60")
+    peers.collect(tmp_path,tmp_path,db,hub,now=50,domain=domain)
+    child=probe.choose_probes(db,60)[0]
+    full_scans.clear()
+    card=tmp_path/"cards"/f"{position:04d}.json"
+    before=card.read_bytes()
+    with pytest.raises(ValueError,match="changed search receipt"):
+        with probe.checking_sources():
+            index=probe.peer_view(tmp_path,tmp_path,db,now=60,domain=domain)
+            assert index.parents[PARENT]["first_search"]==0 and index.parents[PARENT]["search"]==1
+            peers.verify_link(tmp_path,tmp_path,db,hub,child,now=60,index=index,domain=domain)
+            card.write_bytes(before+b" ")
+            peers.verify_link(tmp_path,tmp_path,db,hub,child,now=61,index=index,domain=domain)
+    assert len(full_scans)==1
+    card.write_bytes(before)
+    save(tmp_path/"knowledge-hosts.json",dict(schema="d141.historical-hosts.v1",
+                                            sources=["legacy"],hosts=["library.example.edu"]))
+    with probe.checking_sources():
+        index=probe.peer_view(tmp_path,tmp_path,db,now=70,domain=domain)
+        with pytest.raises(ValueError,match="not eligible"):
+            peers.verify_link(tmp_path,tmp_path,db,hub,child,now=70,index=index,domain=domain)
+    assert len(full_scans)==2
+
+
+def test_next_pass_reads_earlier_supplemental_observation(observed,tmp_path,full_scans):
+    db,_,_=observed
+    with probe.checking_sources():
+        assert PARENT in probe.peer_view(tmp_path,tmp_path,db,now=30,domain=domain).parents
+    engine.import_cards(tmp_path,tmp_path,[dict(strategy="review",query="supplemental",
+        start=2,at=5,results=[dict(url=PARENT,title="1999 Links")])])
+    with probe.checking_sources():
+        assert PARENT not in probe.peer_view(tmp_path,tmp_path,db,now=40,domain=domain).parents
+    assert len(full_scans)==2
+
+
+def test_pass_rechecks_parent_identity_without_another_scan(observed,tmp_path,full_scans):
+    db,hub,_=observed
+    with probe.checking_sources():
+        peers.collect(tmp_path,tmp_path,db,hub,now=21,domain=domain)
+        child=probe.choose_probes(db,30)[0]
+        index=probe.peer_view(tmp_path,tmp_path,db,now=30,domain=domain)
+        db.execute("UPDATE origins SET provider='replacement'")
+        with pytest.raises(ValueError,match="changed peer parent identity"):
+            peers.verify_link(tmp_path,tmp_path,db,hub,child,now=30,index=index,domain=domain)
+    assert len(full_scans)==1
+
+
+def test_peer_admission_rejoins_delivery_only_after_search_accounting(observed,tmp_path,monkeypatch,full_scans):
     from creeperman.d140 import directory_fresh as fresh, directory_outcomes as outcomes
     db,hub,_=observed
     peers.collect(tmp_path,tmp_path,db,hub,now=21,domain=domain)
@@ -240,7 +313,9 @@ def test_peer_admission_rejoins_delivery_only_after_search_accounting(observed,t
     monkeypatch.setattr(fresh,"H",tmp_path)
     monkeypatch.setattr(fresh,"INDEX",tmp_path)
     monkeypatch.setattr(probe,"domain",domain)
+    full_scans.clear()
     first,approved,searches,stats=fresh.trace(40,decode((tmp_path/"initial.json").read_bytes()),update_history=True)
+    assert len(full_scans)==1
     assert "example.net" not in first
     history=decode((tmp_path/"search-history.json").read_bytes())["searches"]
     assert len(searches)==len(history)==1 and not history[0]["attribution"]["providers"]
@@ -259,7 +334,7 @@ def test_peer_admission_rejoins_delivery_only_after_search_accounting(observed,t
 
 
 @pytest.mark.parametrize("scan_first",[True,False])
-def test_peer_collision_before_adoption_preserves_first_report(observed,tmp_path,monkeypatch,scan_first):
+def test_peer_collision_before_adoption_preserves_first_report(observed,tmp_path,monkeypatch,scan_first,full_scans):
     from creeperman.d140 import directory_fresh as fresh
     db,hub,_=observed
     if scan_first:
@@ -292,7 +367,10 @@ def test_peer_collision_before_adoption_preserves_first_report(observed,tmp_path
             copy=sqlite3.connect(tmp_path/filename)
             src.backup(copy)
             copy.close()
-        return fresh.trace(60,decode((tmp_path/"initial.json").read_bytes()))
+        full_scans.clear()
+        result=fresh.trace(60,decode((tmp_path/"initial.json").read_bytes()))
+        assert len(full_scans)==1
+        return result
     if not scan_first:
         _,accepted,_,stats=read_trace()
         assert stats["peer_channel"]["pending_tasks"]==["later"]

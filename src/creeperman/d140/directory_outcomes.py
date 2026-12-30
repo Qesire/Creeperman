@@ -10,37 +10,49 @@ from urllib.parse import urlsplit
 from .common import decode, require
 
 
+class CardIndex:
+    """One verified stream. Keep only the requested cards and first positions."""
+
+    def __init__(self, receipts, domain, wanted, *, engines_native=None, measure=False):
+        if engines_native is None:
+            from .directory_engine import ENGINES as engines_native
+        self.first, self.roots = {}, {}
+        self.channels, self.duplicates, self.engines = {}, Counter(), Counter()
+        seen = set()
+        for i, row, results in receipts:
+            if i in wanted:
+                self.roots[i] = row, results
+            if measure:
+                self.channels[i] = row["engine"]
+                self.engines[row["engine"]] += len(results)
+            for j, result in enumerate(results):
+                url = result["url"]
+                if measure:
+                    self.duplicates[i] += int(url in seen)
+                    seen.add(url)
+                try:
+                    site = domain(urlsplit(url).hostname)
+                except ValueError:
+                    continue
+                if site:
+                    # At equal time, an assisted observation always wins.
+                    key = (row["at"], row["engine"] in engines_native, i, row.get("sha256"), j)
+                    if site not in self.first or key < self.first[site]:
+                        self.first[site] = key
+
+    def totals(self, prior, wanted):
+        first = {site:(at, i, self.channels[i]) for site,(at, _, i, _, _) in self.first.items()}
+        cards = {i:results for i,(_,results) in self.roots.items() if i in wanted}
+        stats = {str(i):dict(new_domains=0, duplicate_urls=self.duplicates[i], unattended_net_eed="0",
+                             same_hour_net_eed="0", delayed_net_eed="0") for i in self.channels}
+        for site, (_, i, _) in first.items():
+            if site not in prior:
+                stats[str(i)]["new_domains"] += 1
+        return first, cards, stats, dict(self.engines)
+
+
 def card_totals(receipts, prior, domain, wanted, *, engines_native=None):
-    if engines_native is None:
-        from .directory_engine import ENGINES as engines_native
-    first, cards, stats = {}, {}, {}
-    seen = set()
-    engines = Counter()
-    for i, row, results in receipts:
-        if i in wanted:
-            cards[i] = results
-        engines[row["engine"]] += len(results)
-        stat = stats[str(i)] = dict(new_domains=0, duplicate_urls=0, unattended_net_eed="0",
-                                    same_hour_net_eed="0", delayed_net_eed="0")
-        for result in results:
-            url = result["url"]
-            stat["duplicate_urls"] += int(url in seen)
-            seen.add(url)
-            try:
-                site = domain(urlsplit(url).hostname)
-            except ValueError:
-                continue
-            if site:
-                key = (row["at"], i, row["engine"])
-                # At the same instant, an assisted observation must never
-                # acquire a resident identity merely by journal insertion order.
-                old=first.get(site)
-                if old is None or (key[0],key[2] in engines_native,key[1]) < (old[0],old[2] in engines_native,old[1]):
-                    first[site] = key
-    for site, (_, i, _) in first.items():
-        if site not in prior:
-            stats[str(i)]["new_domains"] += 1
-    return first, cards, stats, dict(engines)
+    return CardIndex(receipts,domain,wanted,engines_native=engines_native,measure=True).totals(prior,wanted)
 
 
 def cohorts(db, per_search):
