@@ -51,7 +51,7 @@ def _offers(db, queue, source, checksum, now):
                  WHERE state='pending' AND attempt_id IS NULL""")}
     table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_dispatch'").fetchone()
     if table:
-        for (job,) in db.execute("SELECT job FROM portfolio_dispatch"):
+        for (job,) in db.execute("SELECT job FROM portfolio_dispatch WHERE restored IS NULL"):
             pending.pop(job, None)
     for job, raw in queue.execute("SELECT id,task FROM source_jobs WHERE state='queued' ORDER BY id"):
         if job not in pending:

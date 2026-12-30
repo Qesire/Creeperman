@@ -237,15 +237,33 @@ def _demand(frontier, db, now, request, *, observe_pages=False, directory_limit=
 
 
 def stock(db, limits):
-    """Identical bounded series counts for live D112 and frozen next-query replay."""
+    """Exact local count for scheduling, historical replay and the series projection."""
     if (db.execute("SELECT 1 FROM sqlite_schema WHERE name='edition_live'").fetchone()
             and db.execute("SELECT 1 FROM identity WHERE name='edition-counts-v1'").fetchone()):
         return dict(db.execute("""SELECT series,count(*) FROM edition_live GROUP BY series
-                     ORDER BY 2 DESC,1 LIMIT ?""",(min(1024, limits.rpc // 256),)))
+                     ORDER BY 2 DESC,1"""))
     rows = db.execute("""SELECT json_extract(description,'$.edition.series'),count(*) FROM tasks
         WHERE state IN ('READY','LEASED') AND json_extract(description,'$.format')='periodical'
-        GROUP BY 1 ORDER BY 2 DESC,1 LIMIT ?""", (min(1024, limits.rpc // 256),))
+        GROUP BY 1 ORDER BY 2 DESC,1""")
     return dict(rows)
+
+
+def _stock_reply(db, limits):
+    """Apply the RPC size budget only to the wire copy, retaining the exact total."""
+    counts = stock(db, limits)
+    total = sum(counts.values())
+    size = limits.rpc - 2048
+    partial = {}
+    # Series identifiers are ASCII and do not require escaping. Reserve room
+    # for the tail marker, whose name cannot be a catalogue series identifier.
+    for name, count in counts.items():
+        size -= len(name) + len(str(count)) + 4
+        if size < 0:
+            partial["$omitted"] = total - sum(partial.values())
+            break
+        partial[name] = count
+    return dict(stock=partial, stock_total=total, stock_series=len(counts),
+                stock_truncated="$omitted" in partial)
 
 
 def yield_to_index(db, provider, now):
@@ -331,7 +349,7 @@ def claim(frontier, db, node, body, now):
                                            for host in frontier.providers[key]["hosts"]})
         if lane == "periodical":
             # Stock affects D112 selection, not entitlement to an edition.
-            result["stock"] = stock(db, frontier.limits)
+            result.update(_stock_reply(db, frontier.limits))
             if frontier.publisher:
                 from .publication import room
                 # Demand decides whether to fetch a new page. A sealed D112

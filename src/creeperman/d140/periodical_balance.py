@@ -23,8 +23,10 @@ _SELECTOR = re.compile(
 _YEARS = tuple(range(1996, 2002))
 
 
-def eligible(topic):
-    return bool(topic) and topic.startswith((windows.PREFIX, "refill69-", "adjacent71-"))
+def eligible(program, ordinary):
+    """Only the actual positive collection predicate identifies this scope."""
+    query, _ = program.parse(ordinary[1])
+    return _scope(query[len(program.CONSTRAINT):]) is not None
 
 
 @lru_cache(maxsize=8192)
@@ -125,8 +127,9 @@ def plan(program, db, ordinary, history, attempted, complete, *, live, hints, st
     """Choose a fresh next page or an unvisited year of a productive collection.
 
     The eligibility proof for an alternative is a positive, fully emitted
-    single-collection search. A missing stock entry is the same zero used by
-    the native D112 chooser. Historical hints can order years but never
+    single-collection search. On a truncated RPC snapshot the producer
+    provides a conservative upper bound for a missing series. Historical hints
+    can order years but never
     override this instantaneous count with an old snapshot of the queue.
     """
     query, number = program.parse(ordinary[1])
@@ -185,6 +188,8 @@ def plan(program, db, ordinary, history, attempted, complete, *, live, hints, st
                        live_stock=stock.get(name, 0), all_stock=available,
                        projected_numerator=expected.numerator, projected_denominator=expected.denominator,
                        parent=prior)
+        if "$omitted" in stock and name not in stock:
+            details["live_stock_upper_bound"] = details.pop("live_stock")
         offers.append((key, topic, link, n, details))
 
     for name, rows in pages.items():

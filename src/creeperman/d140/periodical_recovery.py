@@ -198,12 +198,15 @@ def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=
     at most one priority probe per interval and retain paid-page precedence.
     """
     reason = _status(db, ordinary, program)
-    boundary = db.execute("""SELECT min(id) FROM searches WHERE state='OSError'
+    # A known, dry collection competes on its own measured yield regardless
+    # of the label on the request or an overflow on another collection.
+    balance = bool(interval and ordinary and not reason and periodical_balance.eligible(program, ordinary))
+    boundary = None if balance else db.execute("""SELECT min(id) FROM searches WHERE state='OSError'
             AND url LIKE '%&page=5' AND json_extract(cost,'$.last_status')=507
             AND json_extract(cost,'$.unknown')=0""").fetchone()[0]
-    if not boundary and (not ordinary or not reason):
+    if not boundary and not balance and (not ordinary or not reason):
         return (None if reason else ordinary), None
-    if boundary and ordinary and program.parse(ordinary[1])[1] > windows._WINDOW:
+    if boundary and ordinary and reason == "observed_507" and program.parse(ordinary[1])[1] > windows._WINDOW:
         reason = "outside_window"
     priority = bool(boundary and interval)
     if priority:
@@ -212,7 +215,6 @@ def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=
                     ORDER BY id DESC LIMIT ?""", (boundary, periodical_resume.PREFIX+"%", interval-1)).fetchall()
         priority = ((reason or len(recent) == interval-1)
                     and not any((r[0] or "").startswith(PREFIX) for r in recent))
-    balance = bool(boundary and interval and ordinary and not reason and periodical_balance.eligible(ordinary[0]))
     if not reason and not priority and not balance:
         return ordinary, None
     attempted, used, complete, queried, probes = set(), set(), set(), set(), []
@@ -251,7 +253,7 @@ def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=
 
     if priority and (first := trial()):
         return first
-    if boundary and interval and (reason or balance):
+    if balance or (boundary and interval and reason):
         signals = velocity.load(feedback, kind)
         proposal = velocity.plan(program, db, None if reason else ordinary, history, attempted, complete,
                                  direct=_direct, signals=signals, seed=seed, annual=annual, live=live, stock=stock)

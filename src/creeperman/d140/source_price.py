@@ -96,7 +96,7 @@ def _stream(db, cache, stream, limit, stats, revision=None):
 @lru_cache(maxsize=4096)
 def _keys(leaf):
     # Never blend a control, unrelated carrier or role into its namesake.
-    return leaf.key,fingerprint([leaf.rank,leaf.carrier,leaf.role,leaf.series])
+    return leaf.key,fingerprint([leaf.rank,leaf.carrier,leaf.role,leaf.series_id or leaf.series])
 
 
 def _add(target, leaf, values):
@@ -250,7 +250,7 @@ def _issues(folder, followup, owner, kind, find, limit, first, live, stats):
                 continue
             job = find(row["batch"])
             if not job or job[0] != row["task"] or job[2].role != "ocr" or (
-                    source_tree.label(row["series"]) != job[2].series or job[2].year != row["year"]):
+                    not job[2].matches_series(row["series"]) or job[2].year != row["year"]):
                 continue
             # The issue-year hypothesis owns one point, not six possible
             # capture years. Never count a repaired token as a literal URL.
@@ -275,8 +275,8 @@ def _issues(folder, followup, owner, kind, find, limit, first, live, stats):
                 # Lifetime series totals include already attributed settlements.
                 # Keep them out of the numerator of the rolling score.
                 for name, value in info["annual"].items():
-                    annual[source_tree.label(name)] = dict(net=integer(value["host_years"]),
-                                                          eed_units=_units(value["eed"]))
+                    annual[fingerprint(name)] = dict(net=integer(value["host_years"]),
+                                                     eed_units=_units(value["eed"]))
     return annual
 
 
@@ -301,7 +301,7 @@ def _trusted(path, book, revision, owner, kind, find, limit, first, live, stats)
                 count["converted"] += 1
                 continue
             job = find(row["batch"])
-            if not job or (row["series"] and source_tree.label(row["series"]) != job[2].series):
+            if not job or (row["series"] and not job[2].matches_series(row["series"])):
                 continue
             data = dict(trusted=1,trusted_units=integer(row["units"]))
             _add(live,job[2],data)
@@ -383,8 +383,8 @@ def _price(cache, front, first, limit, live, annual, now, stats):
         score, reason = potential.rating(leaf,facts,parent,service)
         reasons[reason] += 1
         evidence = dict(schema=SCHEMA,facts=dict(facts),parent=dict(parent),service=service)
-        if leaf.role == "ocr" and leaf.series in annual:
-            evidence["series_annual"] = annual[leaf.series]
+        if leaf.role == "ocr" and leaf.series_id in annual:
+            evidence["series_annual"] = annual[leaf.series_id]
         payload = wire(evidence)
         if row["updated"] <= now and (score,reason,payload) != (row["strength"],row["reason"],row["evidence"]):
             changes.append((score,reason,payload,now,row["id"],row["leaf"],row["updated"],row["evidence"]))
@@ -408,9 +408,10 @@ def _repair(cache, front, frontier, policy, limit):
             WHERE p.task>? ORDER BY p.task LIMIT ?""", (cursor,limit)):
         scanned += 1
         cursor = task
-        if indexed is None or provider == "print" or shape.startswith("directory-"):
+        if indexed is None or provider == "print" or shape == "@periodical" or shape.startswith("directory-"):
             # Older guide slots used one arm per URL and older print slots
-            # included the literal, repeated lot_ prefix.
+            # included the literal, repeated lot_ prefix. Legacy OCR slots
+            # conflated series whose display labels normalize to the same text.
             # Inspect them on the same bounded pass, including later retries.
             row = front.execute("""SELECT p.*,t.description FROM published p
                 JOIN tasks t ON t.task_id=p.task WHERE p.task=?""", (task,)).fetchone()
@@ -542,9 +543,9 @@ def tick(controller):
     require(node.role == "frontier" and node.kind == controller.node.kind, "wrong frontier")
     opts = node.values["frontier"]
     followup = controller.node.path(controller.cfg["followup"]) if controller.cfg.get("followup") else None
-    # Keep the former projection for rollback. Rebuild normalized query
-    # families from authoritative attempt and publication receipts.
-    return refresh(controller.status.parent/"source-price-v3.sqlite",node.root/"frontier.sqlite",
+    # Retain the old cache for rollback. Split series by original identity
+    # from immutable attempts and publication receipts, without rebooking.
+    return refresh(controller.status.parent/"source-price-v4.sqlite",node.root/"frontier.sqlite",
                    controller.owner["authority"],node.kind,now=time.time(),root=controller.root,
                    followup=followup,baseline=(opts.get("baseline") or {}).get("authority"),
                    consumer=opts["consumer_id"])

@@ -50,7 +50,7 @@ def choose(program, db, ordinary, now):
         return ordinary
 
     roots, present, failures, blocked = {}, {}, Counter(), set()
-    proof = False
+    overflow = set()
     for row in db.execute("""SELECT topic,url,found,state,at,received,added,cost FROM searches ORDER BY id"""):
         topic, url, found, state, at, seen, added, raw = row
         if (topic or "").startswith("resume-d112-"):
@@ -68,13 +68,15 @@ def choose(program, db, ordinary, now):
             if number == _WINDOW+1 and query in roots and raw:
                 cost = decode(raw)
                 if cost.get("last_status") == 507 and not cost.get("unknown", True):
-                    proof = True
-    if not proof:
+                    overflow.add(query)
+    if not overflow or (ordinary and program.parse(ordinary[1])[0] not in overflow):
         return ordinary
     # Preserve every other query family, even when the chooser keeps returning
     # the same over-deep continuation. Never synthesize a successful page.
     possible = []
     for parent, merit in roots.items():
+        if parent not in overflow:
+            continue
         for query in spans(program, parent):
             for page in range(1, _WINDOW + 1):
                 key = query, page

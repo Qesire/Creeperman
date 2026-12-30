@@ -27,18 +27,19 @@ def boundary(db, p, *, unknown=False, expr="collection:reference", added=1):
                   cost=dict(unknown=unknown, last_status=507, requests=2))
 
 
-def test_real_boundary_and_scope_are_required(tmp_path):
+def test_paid_follow_is_independent_of_another_queries_boundary(tmp_path):
     owner, _, _ = setup(tmp_path)
     p = owner.program
     with database(owner.path) as db:
         record(db, p, "collection:random", added=2500)
         record(db, p, "collection:magazine")
-        assert capacity.plan(p, db) is None
+        initial = capacity.plan(p, db)
+        assert initial.trace["boundary_search"] is None
         boundary(db, p, unknown=True)
-        assert capacity.plan(p, db) is None
-        number = boundary(db, p)
+        assert capacity.plan(p, db) == initial
+        boundary(db, p)
         plan = capacity.plan(p, db)
-        assert plan.trace["boundary_search"] == number
+        assert plan == initial
         assert p.parse(plan.choice[1]) == (p.CONSTRAINT + "collection:magazine", 2)
         assert plan.trace["observed"]["completed"] is plan.trace["observed"]["net_units"] is None
         assert plan.trace["metric"] == "catalogue_topic"

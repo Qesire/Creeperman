@@ -112,7 +112,7 @@ def _quality(query, facts, live, annual):
 
 
 def plan(program, db, *, live=None, annual=None, cohorts=None, outcomes=None):
-    """Propose a fresh ordinary turn after observed deep-page saturation.
+    """Continue measured productive queries, splitting only a proven overflow.
 
     Bound the number of consecutive promoted searches. The next ordinary turn
     (including its own recovery or title trial) and the continuation shelf keep
@@ -125,8 +125,8 @@ def plan(program, db, *, live=None, annual=None, cohorts=None, outcomes=None):
                       (periodical_resume.PREFIX + "%", issue_growth.PREFIX + "%")).fetchall()
     if len(last) == 2 and all((r[0] or "").startswith(PREFIX) for r in last):
         return None
-    if not db.execute("""SELECT 1 FROM searches WHERE state='OSError' AND url LIKE '%&page=5'
-            AND json_extract(cost,'$.last_status')=507 AND json_extract(cost,'$.unknown')=0 LIMIT 1""").fetchone():
+    if not db.execute("""SELECT 1 FROM searches WHERE state='ok' AND received=2500
+            AND found>2500 AND added>0 LIMIT 1""").fetchone():
         return None
     history, tried, overflow = defaultdict(dict), set(), {}
     for row in db.execute("""SELECT id,topic,url,sha,found,received,added,sent,total,state,cost,receipt
@@ -144,14 +144,13 @@ def plan(program, db, *, live=None, annual=None, cohorts=None, outcomes=None):
             if (root and root["found"] > 10000 and cost.get("last_status") == 507
                     and not cost.get("unknown", True)):
                 overflow[query] = row["id"]
-    if not overflow:
-        return None
-    proof = min(overflow.values())
     candidates = []
 
     def add(parent, child, number, remaining, source):
         if (child, number) in tried or not source["added"] or not source["received"]:
             return
+        if parent == child and not (source["total"] == source["sent"] == source["added"]):
+            return  # A legacy or partially emitted page is not a completed supply turn.
         facts = _signals(source, cohorts or {}, outcomes or {})
         quality = _quality(parent[len(program.CONSTRAINT):], facts, live or {}, annual or {})
         if not quality:
@@ -177,7 +176,7 @@ def plan(program, db, *, live=None, annual=None, cohorts=None, outcomes=None):
         added = sum(r["added"] or 0 for r in seen)
         score = size * added / received
         key = (-tier, -rate, -score, child != parent, -number, child)
-        trace = dict(schema=SCHEMA, boundary_search=proof, parent=fingerprint(parent),
+        trace = dict(schema=SCHEMA, boundary_search=overflow.get(parent), parent=fingerprint(parent),
                      mode="follow" if parent == child else "split", page=number,
                      parent_remaining=remaining, later_year_additions=overlap,
                      parent_added=added, parent_received=received,
@@ -189,7 +188,7 @@ def plan(program, db, *, live=None, annual=None, cohorts=None, outcomes=None):
             if n < 4 and row["received"] == 2500 and row["found"] > 2500*n:
                 add(parent, parent, n+1, row["found"] - 2500*n, row)
         root = pages.get(4)
-        if not root or root["found"] <= 10000 or root["received"] != 2500:
+        if parent not in overflow or not root or root["found"] <= 10000 or root["received"] != 2500:
             continue
         for child in windows.spans(program, parent):
             observed = history.get(child, {})

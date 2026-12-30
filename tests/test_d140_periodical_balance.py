@@ -68,19 +68,23 @@ def test_witnessed_yield_beats_repeated_empty_windows_and_stale_hint_stock(tmp_p
         assert choose(p, db) == (ordinary(p), None)
 
 
-def test_no_new_route_without_verified_boundary_or_an_admission(tmp_path):
+def test_measured_drought_is_independent_of_external_boundary_and_topic(tmp_path):
     owner, _, _ = setup(tmp_path)
     p = owner.program
     with database(owner.path) as db:
-        boundary(db, p, expr=DEEP, unknown=True)
         empty(db, p)
-        record(db, p, 'year:1999 AND collection:"taxonomyarchive"', found=50, added=40)
         assert choose(p, db) == (ordinary(p), None)
+        record(db, p, 'year:1999 AND collection:"taxonomyarchive"', found=50, added=40)
+        expected, trace = choose(p, db)
+        assert expected[0] == "refill69-taxonomyarchive"
+        assert trace["metric"] == "witnessed_supply" and trace["boundary_search"] is None
+        boundary(db, p, expr=DEEP, unknown=True)
+        assert choose(p, db)[0] == expected
         boundary(db, p, expr=DEEP)
         assert choose(p, db, interval=0) == (ordinary(p), None)
         route = ("native", ordinary(p)[1])
-        assert choose(p, db, route=route) == (route, None)
-        assert choose(p, db, interval=1)[1]["metric"] == "training_titles"
+        assert choose(p, db, route=route)[0] == expected
+        assert choose(p, db, interval=1)[0] == expected
         record(db, p, INNER, n=2, state="OSError", added=0)
         assert choose(p, db) == (ordinary(p), None)
 

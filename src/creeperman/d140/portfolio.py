@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS portfolio_dispatch(
  job TEXT PRIMARY KEY REFERENCES carrier_scan, ticket TEXT NOT NULL REFERENCES discovery_portfolio,
  previous INTEGER NOT NULL, assigned INTEGER NOT NULL, at REAL NOT NULL, restored REAL);
 CREATE INDEX IF NOT EXISTS by_portfolio ON portfolio_dispatch(ticket,at);
+CREATE TABLE IF NOT EXISTS portfolio_dispatch_history(
+ job TEXT NOT NULL, generation INTEGER NOT NULL, ticket TEXT NOT NULL REFERENCES discovery_portfolio,
+ previous INTEGER NOT NULL, assigned INTEGER NOT NULL, at REAL NOT NULL, restored REAL NOT NULL,
+ PRIMARY KEY(job,generation), UNIQUE(ticket));
 CREATE TABLE IF NOT EXISTS portfolio_receipt(
  id TEXT PRIMARY KEY, ticket TEXT NOT NULL REFERENCES discovery_portfolio, evidence TEXT NOT NULL,
  requests INTEGER NOT NULL, bytes INTEGER NOT NULL, wall_ms INTEGER NOT NULL,
@@ -173,11 +177,24 @@ def assign(db, plan, *, now):
         t = v["ticket"]
         require(t["action"] == "inventory" and t["scope"] == job and not t["dependency"]
                 and priority > previous, "wrong inventory operation")
-        row = db.execute("SELECT state,priority FROM carrier_scan WHERE job=?", (job,)).fetchone()
+        row = db.execute("SELECT state,priority FROM carrier_scan WHERE job=? AND attempt_id IS NULL",
+                         (job,)).fetchone()
         if not row or tuple(row) != ("pending", previous):
             continue
-        if db.execute("SELECT 1 FROM portfolio_dispatch WHERE job=?", (job,)).fetchone():
+        active = db.execute("SELECT ticket,restored FROM portfolio_dispatch WHERE job=?", (job,)).fetchone()
+        if active and active[1] is None:
             continue
+        if active:
+            # Preserve the withdrawn ticket and its receipts. A new activation
+            # owns a distinct generation of this same verified inventory job.
+            require(t == ticket(t["rank"], job, "inventory", t["input_hash"]), "ticket identity changed")
+            generation = db.execute("""SELECT coalesce(max(generation),0)+1
+                FROM portfolio_dispatch_history WHERE job=?""", (job,)).fetchone()[0]
+            db.execute("""INSERT INTO portfolio_dispatch_history
+                SELECT job,?,ticket,previous,assigned,at,restored FROM portfolio_dispatch
+                WHERE job=? AND restored IS NOT NULL""", (generation, job))
+            db.execute("DELETE FROM portfolio_dispatch WHERE job=? AND restored IS NOT NULL", (job,))
+            t = ticket(t["rank"], job, "inventory", fingerprint([t["input_hash"], generation + 1, active[0]]))
         key = enqueue(db, t, now)
         db.execute("INSERT INTO portfolio_dispatch VALUES(?,?,?,?,?,NULL)", (job, key, previous, priority, now))
         require(db.execute("UPDATE carrier_scan SET priority=? WHERE job=? AND priority=? AND state='pending'",
@@ -191,7 +208,8 @@ def withdraw(db, jobs, now):
     for job in jobs:
         r = db.execute("SELECT previous,assigned,ticket FROM portfolio_dispatch WHERE job=? AND restored IS NULL",
                        (digest(job),)).fetchone()
-        if r and db.execute("UPDATE carrier_scan SET priority=? WHERE job=? AND state='pending' AND priority=?",
+        if r and db.execute("""UPDATE carrier_scan SET priority=? WHERE job=? AND state='pending'
+                            AND attempt_id IS NULL AND priority=?""",
                             (r[0], job, r[1])).rowcount:
             db.execute("UPDATE portfolio_dispatch SET restored=? WHERE job=?", (now, job))
             db.execute("UPDATE discovery_portfolio SET state='withdrawn' WHERE id=?", (r[2],))

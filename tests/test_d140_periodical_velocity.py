@@ -54,11 +54,14 @@ def test_verified_history_only_and_no_free_text_or_empty_groups(tmp_path):
     p = owner.program
     with database(owner.path) as db:
         empty(db, p)
-        assert pick(p, db, feed) == (ordinary(p), None)
+        expected, before_boundary = pick(p, db, feed)
+        assert before_boundary["metric"] == "measured_web_supply"
+        assert before_boundary["boundary_search"] is None
         boundary(db, p, expr=DEEP)
         assert pick(p, db, feed, interval=0) == (ordinary(p), None)
         before = db.total_changes
         choice, trace = pick(p, db, feed)
+        assert choice == expected
         assert pick(p, db, feed) == (choice, trace) and db.total_changes == before
         assert choice[0].startswith(velocity.PREFIX)
         assert trace["metric"] == "measured_web_supply"

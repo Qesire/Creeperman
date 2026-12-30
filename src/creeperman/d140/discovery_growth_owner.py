@@ -82,6 +82,7 @@ class Session:
         self.next_scan = 0
         self.delay = 0
         self.base_families = None
+        self.failed_at = None
 
     def _report(self, state, **details):
         report = dict(schema=STATUS, state=state, checked_at=time.time(),
@@ -89,7 +90,16 @@ class Session:
         save(self.status, report, replace=True)
         return report
 
-    def _stop(self, frontier, producer, reason):
+    @staticmethod
+    def _generation(frontier):
+        try:
+            return runtime._generation(frontier.db, time.time())
+        except (KeyError, TypeError, ValueError):
+            # The projection error may itself be in the generation marker.
+            # The bounded timer still provides recovery in this case.
+            return None
+
+    def _stop(self, frontier, producer, reason, **details):
         was_on = self.driver is not None
         self.driver = None
         if self.base_families is not None:
@@ -97,7 +107,7 @@ class Session:
         removed = runtime.deactivate(frontier, seeds=producer._growth_seeds or {"seeds": []},
                                      scopes=producer._growth_scopes or {"scopes": []})
         if reason or was_on or removed or self.path.exists() or self.status.exists():
-            return self._report("invalid" if reason else "disabled", reason=reason, removed=removed)
+            return self._report("invalid" if reason else "disabled", reason=reason, removed=removed, **details)
         return None
 
     def refresh(self, frontier, producer):
@@ -107,7 +117,19 @@ class Session:
             signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         except FileNotFoundError:
             signature = None
-        if self.signature != signature:
+        changed = self.signature != signature
+        if changed:
+            self.failed_at = None
+            self.delay = self.next_scan = 0
+        elif self.failed_at is not None:
+            now = time.monotonic()
+            if now < self.next_scan:
+                if now < self.next_check:
+                    return None
+                self.next_check = now + self.minimum
+                if self.generation == self._generation(frontier):
+                    return None
+        if changed or self.failed_at is not None:
             if self.base_families is None and "families" in producer._setup:
                 self.base_families = tuple(producer._setup["families"])
             try:
@@ -118,13 +140,14 @@ class Session:
             except (KeyError, TypeError, ValueError, OSError) as exc:
                 report = self._stop(frontier, producer, type(exc).__name__)
                 self.signature = signature
+                self.failed_at = None
                 return report
             if selected is None:
                 report = self._stop(frontier, producer, None)
                 self.signature = signature
                 return report
             self.driver, self.minimum, self.maximum = selected
-            self.delay = self.next_scan = 0
+            self.next_scan = 0
             self.signature = signature
         start = time.monotonic()
         if self.driver is None or start < self.next_scan:
@@ -136,13 +159,26 @@ class Session:
         except (KeyError, TypeError, ValueError) as exc:
             # A malformed private projection must neither enlarge permissions
             # nor bring down the native discovery service.
-            return self._stop(frontier, producer, "projection_" + type(exc).__name__)
+            if self.failed_at is None:
+                self.failed_at = start
+                self.delay = 0
+            now = time.monotonic()
+            self.delay = min(self.maximum, max(self.minimum, (now - start) * 4, self.delay * 2))
+            report = self._stop(frontier, producer, "projection_" + type(exc).__name__,
+                                stalled_s=now - self.failed_at, next_scan_s=self.delay)
+            self.generation = self._generation(frontier)
+            self.next_check, self.next_scan = now + self.minimum, now + self.delay
+            return report
         elapsed = time.monotonic() - start
+        recovery = {}
+        if self.failed_at is not None:
+            recovery["recovered_after_s"] = start + elapsed - self.failed_at
+            self.failed_at = None
         # Back off scans, never network grants. New evidence or a changed
         # configuration returns to the fast path. Bound long scans by cost.
         self.delay = min(self.maximum, max(self.minimum, elapsed * 4, 0 if report["changed"] else self.delay * 2))
         self.next_scan = start + elapsed + self.delay
-        if not report["changed"]:
+        if not report["changed"] and not recovery:
             return None
         if "retry" in report:
             # Another connection changed the decision inputs during the
@@ -155,4 +191,4 @@ class Session:
                 producer._setup["families"] = updated
         return self._report("retry" if "retry" in report else "enabled", result=report,
                             duration_ms=round(1000 * elapsed), next_scan_s=self.delay,
-                            config_sha256=fingerprint(self.config))
+                            config_sha256=fingerprint(self.config), **recovery)

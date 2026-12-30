@@ -68,20 +68,22 @@ def snapshot(db):
                 child = growth.public_link(json.loads(raw).get("url"))
                 if not child or child == url or urlsplit(child).netloc != host:
                     continue
-                k = child, url
-                if k not in links:
-                    title, years = _metadata(raw)
-                    links[k] = [child, url, title, years, fingerprint([doc, rid, loc])]
+                proof = fingerprint([doc, rid, loc])
+                title, years = _metadata(raw)
+                links[child, url, proof] = [child, url, title, years, proof]
         for cid, url, kind, state in db.execute(
                 "SELECT id,url,kind,state FROM source_candidates WHERE url>=? AND url<? ORDER BY url,id", bounds):
             if not growth.public_link(url):
                 continue
-            witness = db.execute("""SELECT o.body,o.parent,o.resource_id,o.locator
+            witnesses = db.execute("""SELECT o.body,o.parent,o.resource_id,o.locator
                 FROM source_candidate_witnesses w JOIN observations o USING(parent,resource_id,locator)
-                WHERE w.candidate_id=? ORDER BY o.parent,o.resource_id,o.locator LIMIT 1""", (cid,)).fetchone()
-            title, years = _metadata(witness[0] if witness else None)
-            proof = fingerprint(list(witness[1:])) if witness else None
-            candidates.append([url, kind, state, title, years, proof])
+                WHERE w.candidate_id=? ORDER BY w.parent,w.resource_id,w.locator""", (cid,))
+            start = len(candidates)
+            for body, parent, rid, loc in witnesses:
+                title, years = _metadata(body)
+                candidates.append([url, kind, state, title, years, fingerprint([parent, rid, loc])])
+            if len(candidates) == start:
+                candidates.append([url, kind, state, "", [], None])
     return dict(schema=growth.SURVEY, pages=sorted(pages), robots=sorted(robots), seen=sorted(seen),
                 candidates=candidates, links=sorted(links.values()), omitted={})
 

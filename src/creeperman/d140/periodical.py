@@ -218,8 +218,18 @@ def _catalogue_rows(program, raw, link, docs, scores, stats=None):
     inaccessible works. A missing format or invalid date is local to one row.
     """
     proof = dict(url=link, sha256=program.sha(raw), count=len(docs))
+    # The pinned expander builds a set from collection. Reject malformed
+    # records by item identity before that step, keeping the exact signed
+    # bytes, original offsets and all public-access checks intact.
+    malformed = [i for i, doc in enumerate(docs)
+                 if not isinstance(doc.get("collection", []), list)
+                 or any(isinstance(c, (dict, list)) for c in doc.get("collection", []))]
+    require(not malformed or len(malformed) < len(docs), "invalid catalogue collections")
+    excluded = {docs[i]["identifier"] for i in malformed if isinstance(docs[i].get("identifier"), str)}
+    if malformed and stats is not None:
+        stats["malformed_collections"] = len(malformed)
     rows = []
-    for item, series, meta in program.expand([(raw, proof)], set()):
+    for item, series, meta in program.expand([(raw, proof)], excluded):
         i, stamp, year = meta["doc_index"], meta["date"], meta["year"]
         doc = docs[i]
         title = doc.get("title")
@@ -255,6 +265,20 @@ def _stat(path, maximum):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_size <= maximum, "invalid D112 asset")
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+class _PartialStock(dict):
+    """Bound unlisted counts by the smallest visible series and remaining mass.
+
+    The gate sends the largest series first. The non-series key also keeps
+    sum(stock.values()) exact for the supply planner and persisted decision.
+    """
+    def __init__(self, counts):
+        super().__init__(counts)
+        self.unknown_max = min(counts.values())
+
+    def get(self, key, default=None):
+        return super().get(key, self.unknown_max)
 
 
 class ChangedWitness(ValueError):
@@ -391,7 +415,7 @@ def _insert_editions(program, db, rows, number, stats):
     return new
 
 
-def _ordered(program, db, raw, link, topic, scores, live):
+def _ordered(program, db, raw, link, topic, scores, live, *, fresh_sample=True):
     """Reuse D112 publish ordering. A title alias cannot consume a different item."""
     docs, _ = _page(raw, link)
     stats = Counter(duplicates=0, guide_hits=0, alias_only=0)
@@ -405,6 +429,12 @@ def _ordered(program, db, raw, link, topic, scores, live):
         else:
             rows.append(row)
 
+    if fresh_sample:
+        # Deduct known identities before they can consume a bounded sample.
+        # The insertion transaction still checks for intervening additions.
+        known = _present(db, (row[0] for row in rows), _KNOWN)
+        stats["duplicates"] += len(known)
+        rows = [row for row in rows if row[0] not in known]
     if topic.startswith(("wide71-", "guide74-", "yield75-", "program76-", periodical_windows.PREFIX)):
         rows = program.interleave_series(rows)
     rows = program.prioritize76(program.guide_order(rows, docs), docs)
@@ -645,7 +675,8 @@ class Producer:
             if "continuation" in features:
                 stats = periodical_resume.stage(self, db, event, features, raw, proof, scores)
             else:
-                rows, docs, stats = _ordered(self.program, db, raw, event["url"], event["topic"], scores, live)
+                rows, docs, stats = _ordered(self.program, db, raw, event["url"], event["topic"], scores, live,
+                                             fresh_sample=features.get("fresh_sample") is True)
                 if growth:
                     rows = issue_growth.prioritize(rows, docs, policy=growth, matches=matches)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
@@ -759,6 +790,8 @@ class Producer:
         if now < due:
             return {"state": "cooldown", "retry_after_s": due - now}
         annual = {}
+        if "$omitted" in stock:
+            stock = _PartialStock(stock)
         scores, live, hints = ranking(program, db, now, self.seed, self.feedback, self.kind, annual=annual)
         boost = periodical_capacity.plan(program, db, live=live, annual=annual,
                                          cohorts=self.measured, outcomes=self.query_outcomes)
@@ -793,7 +826,7 @@ class Producer:
             return {"state": "sources_exhausted"}
         _query_page(link)
         features = {"seed": fingerprint(self.seed), "release": _MANIFEST, "hints": hints, "stock": stock,
-                    "live": live, "cohorts": fingerprint(program.REFERENCE112)}
+                    "live": live, "cohorts": fingerprint(program.REFERENCE112), "fresh_sample": True}
         if boost:
             features["capacity"] = boost.trace
         if recovery and not previous:

@@ -83,8 +83,7 @@ def _profile(url, parent, pending):
         return None
     if p.netloc == "archive95.net":
         if _EDITION.fullmatch(path) and origin == path[:-5] and parent in pending:
-            title, years = pending[parent][1:3]
-            if years and any(1996 <= y <= 2001 for y in years):
+            if any(1996 <= y <= 2001 for _, _, years, _ in pending[parent] for y in years):
                 return "edition-list", 76
     if p.netloc == "lab.kb.nl" and origin.startswith("/dataset/web-collection-"):
         if re.fullmatch(r"/sites/default/files/documenten/[\w.-]*euronet[\w.-]*\.csv", path, re.I):
@@ -183,7 +182,7 @@ def plan(snapshot, *, seeds, scopes, providers, routes, retained=(), consumed=()
             ignored.add(identity(url))
         elif proof and kind in {"catalog_record", "directory_page", "collection_listing", "archive_index",
                                "source_file", "archive_derivative"}:
-            pending[url] = (kind, title, years, digest(proof))
+            pending.setdefault(url, []).append((kind, title, years, digest(proof)))
     settled = _reviewed_signals(feedback)
     positive = set(settled)
     pages, files, queries = {}, {}, {}
@@ -227,7 +226,12 @@ def plan(snapshot, *, seeds, scopes, providers, routes, retained=(), consumed=()
             in_scope = any(source_pages.in_scope(url, sc) for sc in scopes["scopes"])
             pages[k] = dict(fact, requires_exact_path=not in_scope)
 
-    for url, (obj_kind, title, years, proof) in sorted(pending.items()):
+    # Keep title, date and locator together. Each operation is still unique.
+    # Prefer a dated witness for the same question, independent of row order.
+    questions = set()
+    records = ((url, item) for url in sorted(pending)
+               for item in sorted(pending[url], key=lambda x: (not x[2], x[3])))
+    for url, (obj_kind, title, years, proof) in records:
         if identity(url) in refused | ignored or urlsplit(url).netloc not in routes:
             diagnostics["inactive_subject"] += 1
             continue
@@ -242,6 +246,10 @@ def plan(snapshot, *, seeds, scopes, providers, routes, retained=(), consumed=()
                 diagnostics["await_native_detail"] += 1
                 continue
         for subject, derivatives, historical in _anchors(url, title, years):
+            key = identity(url), subject.casefold()
+            if key in questions:
+                continue
+            questions.add(key)
             if identity(url) in positive:
                 # A new, accepted observation opens sibling evidence types
                 # under the same name. The history check still owns identity.

@@ -117,7 +117,7 @@ def compare(state, kind, seed_path, stock_path, output, *, at, feedback=None, me
     seed = decode(seed_path.read_bytes())
     periodical._stat(stock_path, MIB)
     stock = decode(stock_path.read_bytes())
-    require(len(stock) <= 1024, "invalid stock snapshot")
+    require(isinstance(stock, dict), "invalid stock snapshot")
     for series, n in stock.items():
         require(periodical._SERIES.fullmatch(series), "invalid stock series")
         integer(n)

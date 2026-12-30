@@ -56,8 +56,22 @@ class Leaf:
     def key(self):
         return fingerprint([VERSION, asdict(self)])
 
+    @property
+    def series_id(self):
+        # Keep the existing serialized Leaf shape. Legacy topic-only subsets
+        # have no series component and never inherit the new series totals.
+        key, separator, _ = self.subset.partition(".")
+        if self.role == "ocr" and separator:
+            return key
+        return None
+
     def public(self):
         return dict(asdict(self), lane=self.lane, trial=portfolio.DIRECTIONS[self.rank][1])
+
+    def matches_series(self, name):
+        if self.series_id is not None:
+            return self.series_id == fingerprint(name)
+        return self.series == label(name)
 
 
 def _rank(text, default):
@@ -119,7 +133,8 @@ def classify(task):
     item = task.get("source_id") or ""
     contract = task.get("contract")
     if fmt == "periodical":
-        series = label(ed.get("series")) or family or provider
+        raw_series = ed.get("series") or task.get("origin_family") or task.get("provider")
+        series = label(raw_series) or family or provider
         topic = ed.get("topic") or series
         words = _words(series+" "+label(topic))
         from .issue_growth import hint, PREFIX
@@ -128,7 +143,7 @@ def classify(task):
             words = _words(series)
         rank, category = match or (_rank(words, "C"), label(topic) or "issue")
         return Leaf(rank, provider, "ocr", series, category,
-                    _region(family, words), year, _part(topic))
+                    _region(family, words), year, fingerprint(raw_series) + "." + _part(topic))
     if contract == "member-range-v1":
         inner = task.get("acquisition", {}).get("qualifiers", {}).get("container", {}).get("path", "")
         group = PurePosixPath(inner).parent.as_posix()
