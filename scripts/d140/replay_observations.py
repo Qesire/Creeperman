@@ -6,6 +6,8 @@ network, queues, cache, approvals, B/A checks or writes. A page receipt proves
 acquisition, not membership. Never infer a member by ranking today's prospects.
 """
 import argparse
+import hashlib
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -111,7 +113,94 @@ def catalog(home, frontier, *, snapshot=None, snapshot_sha256=None):
     return rows
 
 
-def inspect(raw, url):
+FIELDS = ("attempt_id", "url_sha256", "provider", "issued", "reported", "sha256", "bytes")
+EXCLUDED = {"covered_v13", "already_admitted"}
+
+
+def manifest(path, pin):
+    """Read the original two-stage private JSONL. Never resample today's prospects."""
+    data = path.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == digest(pin), "different manifest digest")
+    inventory, previous, result = {}, {}, None
+    for line in data.splitlines():
+        row = decode(line)
+        stage = row.pop("stage", None)
+        require(result is None and stage in ("inventory", "replay", "result"), "unexpected manifest stage")
+        if stage == "result":
+            result = row
+            continue
+        aid = row.get("attempt_id")
+        target = inventory if stage == "inventory" else previous
+        require(isinstance(aid, str) and aid and aid not in target, "missing or duplicate attempt")
+        target[aid] = row
+    require(result and inventory and inventory.keys() == previous.keys(), "incomplete manifest")
+    for aid, row in inventory.items():
+        require(row.get("membership") in EXCLUDED | {"possible", "snapshot", "unchanged_v13"}
+                and not ({"body","decision","positions","gap"} & row.keys())
+                and all(k in previous[aid] and previous[aid][k] == v for k,v in row.items()),
+                "inconsistent manifest identity")
+        digest(row["url_sha256"])
+        if row["bytes"] is not None:
+            require(all(k in row for k in FIELDS) and digest(row["sha256"]), "incomplete receipt")
+    old = list(previous.values())
+    require(all(result.get(k) == v for k,v in summarize(old).items())
+            and ("rows_sha256" not in result or result["rows_sha256"] == fingerprint(old)),
+            "different manifest summary")
+    return list(inventory.values()), previous, result
+
+
+def _derive(url, raw, observed, version):
+    """Observe actual return values in this thread. Never modify the parser.
+
+    Position keys are local to one document, including any section retry.
+    An anchor examined for scope need not be a Web URL. A dated position
+    need not survive website checks. Do not attribute a more specific cause.
+    """
+    calls, positions, dated = Counter(), set(), set()
+    watch = {id(getattr(pattern, name).__code__):name for name in
+             ("_scope_map", "_scoped_rule", "bookmark_list", "dated_section", "content")}
+    def returned(frame, event, value):
+        if event != "return":
+            return
+        name = watch.get(id(frame.f_code))
+        if not name:
+            return
+        calls[name] += 1
+        if name == "_scope_map" and isinstance(value, dict):
+            positions.update(value)
+            dated.update(k for k, v in value.items() if v)
+        elif name == "_scoped_rule" and value and value[0]:
+            calls["with_entries"] += 1
+    tracing = sys.getprofile() is None
+    if tracing:
+        sys.setprofile(returned)
+    try:
+        rule, entries = pattern.derive(url, raw, observed=observed, structure_version=version)
+    finally:
+        if tracing:
+            sys.setprofile(None)
+    details = {}
+    if calls["_scope_map"]:
+        details.update(scope_passes=calls["_scope_map"], scope_positions=len(positions),
+                       dated_positions=len(dated))
+    if not rule:
+        gap = "undetermined"
+        if calls["with_entries"]:
+            gap = "rule_not_retained"
+        elif calls["_scope_map"]:
+            gap = ("no_scope_positions" if not positions else
+                   "no_date_bound" if not dated else "dated_without_entry")
+        elif calls["bookmark_list"]:
+            gap = "bookmark_no_rule"
+        elif calls["dated_section"]:
+            gap = "calendar_no_rule"
+        elif tracing and not calls["content"]:
+            gap = "before_content"
+        details["gap"] = gap
+    return rule, entries, details
+
+
+def inspect(raw, url, *, version=pattern.VERSION):
     """Run exactly the current interpretation and native position checks."""
     hosts, years = pattern.observations(raw)
     web = sum(kind in ("address", "printed") for marks in hosts.values() for _, kind in marks)
@@ -119,10 +208,12 @@ def inspect(raw, url):
     view = dict(address_positions=web, year_positions=dates,
                 observation_sha256=fingerprint([hosts, years]), names=len(hosts),
                 signals=("both" if dates else "address_only") if web else ("year_only" if dates else "neither"))
-    rule, entries = pattern.derive(url, raw, observed=(hosts, years))
+    rule, entries, details = _derive(url, raw, (hosts, years), version)
+    view.update(details)
     view["derived"] = len(entries)
     if not rule:
         return dict(view, decision="no_rule")
+    view.update(publication_basis=rule["publication"]["basis"], rule_sha256=fingerprint(rule))
     if not rule["publication"]["basis"]:
         return dict(view, decision="missing_publication")
     parser = found.Rules()
@@ -149,7 +240,7 @@ def inspect(raw, url):
     return dict(view, decision="source_candidate" if keys else "direct_issue" if native else "native_miss")
 
 
-def replay(home, frontier, row):
+def replay(home, frontier, row, *, version=pattern.VERSION):
     if row["bytes"] is None:
         return dict(body="missing_receipt")
     try:
@@ -171,7 +262,7 @@ def replay(home, frontier, row):
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):
         return dict(body="invalid")
     try:
-        return dict(body="verified", **inspect(raw, proof["url"]))
+        return dict(body="verified", **inspect(raw, proof["url"], version=version))
     except (ValueError, TypeError, KeyError, IndexError, OSError, AttributeError, RecursionError,
             OverflowError, AssertionError) as exc:
         return dict(body="verified", decision="replay_error", error=type(exc).__name__)
@@ -216,24 +307,90 @@ def summarize(rows):
     return summary
 
 
+def _compare(row, previous):
+    """Use literal native positions and exact keys, never raw host/year joins."""
+    def state(r):
+        return r.get("decision") or r.get("body") or "excluded"
+    diff = dict(previous_sha256=fingerprint(previous),
+                transition=state(previous)+"->"+state(row))
+    if not all(r.get("body") == "verified" and r.get("decision") not in (None,"replay_error")
+               for r in (previous,row)):
+        return diff
+    def positions(r):
+        return {(p["host_sha256"],p["year"],tuple(p["position"])):p["witness_sha256"]
+                for p in r.get("positions",()) if not p["issue"]}
+    before, after = positions(previous), positions(row)
+    old, new = {k[:2] for k in before}, {k[:2] for k in after}
+    return dict(diff, added_positions=len(after.keys()-before.keys()),
+                lost_positions=len(before.keys()-after.keys()),
+                changed_witnesses=sum(before[k] != after[k] for k in before.keys() & after.keys()),
+                added_keys=len(new-old), lost_keys=len(old-new),
+                same_observations=row.get("observation_sha256") == previous.get("observation_sha256"))
+
+
+def _diagnostics(rows):
+    by_group = defaultdict(list)
+    for row in rows:
+        by_group[row["membership"]].append(row)
+    return {key: dict(
+        gap=dict(Counter(r["gap"] for r in group if "gap" in r)),
+        transitions=dict(Counter(r["transition"] for r in group if "transition" in r)),
+        frontier=dict(Counter(r["frontier"] for r in group if "frontier" in r)),
+        comparable=sum("added_keys" in r for r in group),
+        **{field:sum(r.get(field, 0) for r in group) for field in
+           ("added_positions","lost_positions","changed_witnesses","added_keys","lost_keys")})
+        for key, group in by_group.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", type=Path, default=Path("private/cloud/search-factory"))
     parser.add_argument("--frontier", type=Path, default=Path("state/frontier/frontier.sqlite"))
     parser.add_argument("--snapshot", type=Path, help="original candidates.sqlite backup from the sample")
     parser.add_argument("--snapshot-sha256", help="independently retained backup digest")
+    parser.add_argument("--manifest", type=Path, help="pinned two-stage inventory/replay JSONL")
+    parser.add_argument("--manifest-sha256", help="independently retained complete JSONL digest")
+    parser.add_argument("--structure-version", type=int, default=pattern.VERSION,
+                        choices=range(11, pattern.VERSION+1))
     parser.add_argument("--inventory", action="store_true")
     parser.add_argument("--rows", action="store_true")
     args = parser.parse_args()
-    rows = catalog(args.home, args.frontier, snapshot=args.snapshot, snapshot_sha256=args.snapshot_sha256)
+    prior = {}
+    version = args.structure_version
+    if args.manifest or args.manifest_sha256:
+        require(args.manifest and args.manifest_sha256 and not args.snapshot and not args.snapshot_sha256,
+                "specify one complete manifest and digest")
+        rows, prior, original = manifest(args.manifest, args.manifest_sha256)
+        with portal.readonly(args.frontier) as db:
+            paid = {r["attempt_id"]: r for r in db.execute(RECEIPTS, (STOP,))}
+    else:
+        rows = catalog(args.home, args.frontier, snapshot=args.snapshot, snapshot_sha256=args.snapshot_sha256)
+    if args.rows and prior:
+        for row in rows:
+            print(wire(dict(stage="inventory", **row)).decode())
     for row in rows:
-        if not args.inventory and row["membership"] not in ("covered_v13", "already_admitted"):
-            row.update(replay(args.home, args.frontier, row))
+        if prior:
+            receipt = paid.get(row["attempt_id"])
+            row["frontier"] = ("missing" if receipt is None or receipt["bytes"] is None else
+                               "same" if all(row.get(k) == receipt[k] for k in FIELDS) else "changed")
+        if not args.inventory and row["membership"] not in EXCLUDED:
+            if row.get("frontier","same") == "same":
+                row.update(replay(args.home, args.frontier, row, version=version))
+            else:
+                row.update(body=row["frontier"]+"_receipt")
+        if prior and not args.inventory:
+            row.update(_compare(row, prior[row["attempt_id"]]))
         if args.rows:
-            print(wire(dict(kind="receipt", **row)).decode(), flush=True)
+            item = dict(stage="replay", **row) if prior else dict(kind="receipt", **row)
+            print(wire(item).decode(), flush=True)
     report = summarize(rows)
+    if prior:
+        report.update(stage="result", manifest_sha256=args.manifest_sha256,
+                      previous_version=original.get("structure_version"))
     report.update(kind="summary", inventory=args.inventory, snapshot_sha256=args.snapshot_sha256,
-                  structure_version=pattern.VERSION, rows_sha256=fingerprint(rows),
+                  structure_version=version, loaded_version=pattern.VERSION, rows_sha256=fingerprint(rows),
+                  diagnostics=_diagnostics(rows), receipt_set_sha256=fingerprint(sorted(
+                      [r.get(k) for k in FIELDS] for r in rows)),
                   program={Path(m.__file__).name: sha(Path(m.__file__))
                            for m in (pattern, found, found.review, found.source_execution, directory_replay)},
                   script=sha(Path(__file__)))

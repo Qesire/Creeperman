@@ -40,10 +40,10 @@ CREATE TABLE IF NOT EXISTS source_reviewed_publication_batches(
 
 
 def _station_stamp(path):
-    info = path.stat()
+    # Same-size rewrites can share all filesystem timestamps.
     program = path.with_name("program.json")
     pin = sha(program) if program.is_file() and not program.is_symlink() else None
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, pin]
+    return [sha(path), pin]
 
 
 def audit_due(root):

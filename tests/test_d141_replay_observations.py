@@ -214,3 +214,100 @@ def test_before_sample_admission_needs_exact_registered_task_body_and_time(stati
     rows, report = cli(station, monkeypatch, capsys)
     assert rows["old"]["membership"] == "already_admitted" and "body" not in rows["old"]
     assert rows["changed"]["membership"] == "possible" and report["possible_urls"] == 1
+
+
+def _initial(station, tmp_path):
+    """Build the first controller format. It had no per-run version field."""
+    rows = audit.catalog(*station)
+    lines = [dict(stage="inventory", **r) for r in rows]
+    for row in rows:
+        if row["membership"] != "covered_v13":
+            row.update(audit.replay(*station, row, version=11))
+            for field in ("gap","scope_passes","scope_positions","dated_positions",
+                          "rule_sha256","publication_basis"):
+                row.pop(field, None)
+        lines.append(dict(stage="replay", **row))
+    lines.append(dict(stage="result", **audit.summarize(rows)))
+    path = tmp_path/"pinned.jsonl"
+    path.write_bytes(b"".join(wire(r)+b"\n" for r in lines))
+    return path
+
+
+def test_replay_exact_old_cohort_without_prospects_or_reclassification(station, tmp_path, monkeypatch, capsys):
+    add(station, "twice")
+    add(station, "other", body=b'<a href="https://alpha.org">See</a> in 1999.', updated=T+5)
+    add(station, "seen", state="covered", detail=audit.V13+":4")
+    path = _initial(station, tmp_path)
+    flags = ("--manifest",str(path),"--manifest-sha256",sha(path))
+    add(station, "late_insert", reported=T-30)
+    readonly = audit.portal.readonly
+    def frozen_only(db):
+        assert Path(db) == station[1]
+        return readonly(db)
+    monkeypatch.setattr(audit.portal,"readonly",frozen_only)
+    rows, old = cli(station, monkeypatch, capsys, *flags, "--structure-version","11")
+    assert all(r["frontier"] == "same" for r in rows.values())
+    assert old["identified"] == 1 and old["possible_urls"] == 1 and old["previous_version"] is None
+    assert old["diagnostics"]["unchanged_v13"]["added_positions"] == 0
+    assert old["diagnostics"]["possible"]["gap"] == {"no_date_bound":1}
+    assert old["structure_version"] == 11 and "body" not in rows["seen"]
+    rows, new = cli(station, monkeypatch, capsys, *flags, "--structure-version","12")
+    assert new["manifest_sha256"] == old["manifest_sha256"] == sha(path)
+    assert new["receipt_set_sha256"] == old["receipt_set_sha256"]
+    assert set(rows) == {"twice","other","seen"}
+    assert rows["twice"]["added_positions"] == 1 and rows["twice"]["added_keys"] == 0
+    assert rows["twice"]["transition"] == "source_candidate->source_candidate"
+    assert rows["other"]["decision"] == "no_rule" and rows["other"]["scope_positions"] == 1
+
+
+@pytest.mark.parametrize("failure", ["digest","truncated","duplicate","changed","wrong_summary"])
+def test_manifest_rejects_changed_or_inconsistent_inputs(station, tmp_path, failure):
+    add(station,"a")
+    path = _initial(station, tmp_path)
+    pin = sha(path)
+    rows = [decode(line) for line in path.read_bytes().splitlines()]
+    if failure == "duplicate":
+        rows.insert(1,rows[0])
+    elif failure == "changed":
+        rows[1]["provider"] = "other"
+    elif failure == "wrong_summary":
+        rows[-1]["identified"] += 1
+    else:
+        rows.pop()
+    path.write_bytes(b"".join(wire(r)+b"\n" for r in rows))
+    with pytest.raises(ValueError, match="manifest|duplicate"):
+        audit.manifest(path, pin if failure == "digest" else sha(path))
+
+
+def test_changed_receipt_missing_body_and_later_version_are_not_losses(station, tmp_path, monkeypatch, capsys):
+    add(station,"source")
+    add(station,"timing")
+    add(station,"changed")
+    missing = add(station,"missing")
+    add(station,"gone")
+    path = _initial(station, tmp_path)
+    add(station,"after", page="changed", reported=T+50)
+    missing.unlink()
+    with sqlite3.connect(station[1]) as db:
+        db.execute("UPDATE discovery_attempts SET provider='directory-found-b' WHERE attempt_id='source'")
+        db.execute("UPDATE discovery_attempts SET reported=reported+1 WHERE attempt_id='timing'")
+        db.execute("DELETE FROM discovery_responses WHERE attempt_id='gone'")
+    rows, report = cli(station, monkeypatch, capsys, "--manifest",str(path),"--manifest-sha256",sha(path))
+    assert {aid:r["body"] for aid,r in rows.items()} == dict(source="changed_receipt",
+        timing="changed_receipt",changed="different_attempt",missing="missing",gone="missing_receipt")
+    assert report["diagnostics"]["unchanged_v13"]["comparable"] == 0
+    assert all("lost_keys" not in row for row in rows.values())
+
+
+def test_no_rule_reports_only_stages_returned_by_parser():
+    url = "https://publisher.org/index.html"
+    before = sys.getprofile()
+    empty = audit.inspect(b"<p>address@example.org</p>",url)
+    assert empty["gap"] == "no_scope_positions" and not empty["scope_positions"]
+    unresolved = audit.inspect(b'<a href="https://alpha.org">Alpha</a> in 1999.',url)
+    assert unresolved["signals"] == "both" and unresolved["gap"] == "no_date_bound"
+    assert unresolved["scope_positions"] == 1 and not unresolved["dated_positions"]
+    other = audit.inspect(b'<title>1999 edition - Beacon Magazine</title><a href="/path">Index</a>',url)
+    assert other["gap"] == "dated_without_entry" and other["dated_positions"] == 1
+    assert audit.inspect(b"\x00",url)["gap"] == "before_content"
+    assert sys.getprofile() is before

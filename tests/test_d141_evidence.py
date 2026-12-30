@@ -3,6 +3,7 @@ from contextlib import closing
 from decimal import Decimal
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import time
@@ -224,7 +225,10 @@ def test_only_fenced_writer_applies_lagged_legacy_audit_once(configured,tmp_path
         station.write_bytes(canonical(dict(report,ledger_sha256="f"*64)))
         assert c.publish_reviewed() is None and c._meta("station_audit")["rejected"] == "ValueError"
         assert not c.f.db.execute("SELECT 1 FROM discovery_evidence_holds").fetchone()
+        stamp = station.stat()
         station.write_bytes(canonical(report))
+        assert station.stat().st_size == stamp.st_size
+        os.utime(station, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         from creeperman.source_settlement import audit_due
         assert audit_due(root)
         published = c.publish_reviewed()
