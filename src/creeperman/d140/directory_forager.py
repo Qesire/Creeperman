@@ -357,11 +357,13 @@ def choose_probes(db,now,*,previous=()):
           ), origins_queue AS (
              SELECT *,row_number() OVER (ORDER BY unseen DESC,at DESC,score DESC,url) AS age_rank,
                     row_number() OVER (PARTITION BY unseen ORDER BY score DESC,tries,at DESC,url) AS best,
-                    row_number() OVER (PARTITION BY unseen,min(score,2) ORDER BY tries,at,url) AS oldest
+                    row_number() OVER (PARTITION BY unseen,min(score,2) ORDER BY tries,at,url) AS oldest,
+                    row_number() OVER (PARTITION BY unseen,min(score,2) ORDER BY tries,at DESC,url) AS recent
              FROM ranked WHERE pos=1
           )
           SELECT * FROM origins_queue ORDER BY (unseen AND age_rank<=2 AND score>1) DESC,
-              (unseen AND age_rank=1 AND score=1) DESC,(unseen AND best=1) DESC,
+              (unseen AND age_rank=1 AND score<=1) DESC,(unseen AND best=1) DESC,
+              (unseen AND score<=1 AND recent=1) DESC,
               (unseen AND score<=1 AND oldest=1) DESC,(unseen AND best<=4) DESC,
               (best=1) DESC,unseen DESC,score DESC,tries,at DESC,url
           LIMIT 96""",(json.dumps(list(previous)),now)).fetchall()

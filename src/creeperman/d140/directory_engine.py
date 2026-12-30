@@ -119,6 +119,35 @@ def next_page(rows, home, strategy=None, *, earned_only=False):
         return q,1-n
 
 
+def explore_page(rows, metrics):
+    """Use an exploration turn on a full page exposing new independent domains.
+
+    A new publisher can justify testing the next page, never a reward. Stop
+    growing a chain on a short page or when its newest page only repeats
+    prior publishers. Use the same unpaid pagination limit as next_page.
+    """
+    last = {}
+    for i, row in enumerate(rows):
+        if row.get("engine") != "wiby" or not row.get("effective_query"):
+            continue
+        q, page = row["effective_query"], row.get("page", 1)
+        if q not in last or page > last[q][0]:
+            last[q] = (page, i, row.get("count", 0))
+    options = []
+    for q, (page, i, count) in last.items():
+        m = metrics.get(str(i), {})
+        fresh = m.get("new_domains", 0)
+        if page >= 3 or count < 10 or not fresh or m.get("duplicate_urls", 0) >= count:
+            continue
+        # Only a physical new-domain observation can advance unpaid search.
+        # Ranking is independent of listing qualification and first credit.
+        cost = 1 + m.get("total_requests", 0)
+        options.append((m.get("new_admissions", 0) / cost, fresh / cost, -page, i, q))
+    if options:
+        *_, negative, i, q = max(options)
+        return q, 1 - negative
+
+
 def call(engine, query, page=1):
     req = request.Request(endpoint(engine,query,page), headers={
         "User-Agent":"Creeperman/1.0 (directory research)", "Accept":"application/json"})
@@ -505,7 +534,7 @@ def _search_turn(home, engine, rows, plan, prior, managed):
                 source=rows[int(pattern.split("-")[1])]
                 return query,1,pattern,"compact",source["strategy"],None
         if engine=="wiby" and due(("next_page",),8,first=turn%8==5):
-            page=next_page(rows,home,earned_only=True)
+            page=next_page(rows,home,earned_only=True) or explore_page(rows,metrics)
             if page:
                 return page[0],page[1],None,"next_page",tag,None
         if due(("adjacent","earned_format"),8,first=turn%8==3):

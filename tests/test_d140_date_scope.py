@@ -676,3 +676,105 @@ def test_preformatted_address_positions_across_chunks(verify):
     rows=verify(raw,11)
     assert len(rows)==600 and all(r["year"]==1999 for r in rows)
     assert len({tuple(r["selector"]["position"]) for r in rows})==600
+
+
+@pytest.mark.parametrize("tag",["b","strong","div","h1","p","small","em"])
+def test_v12_published_issue_line_is_independent_of_wrapper(verify,tag):
+    body=f"<{tag}>1999 edition - Beacon Magazine</{tag}>"+ALPHA
+    row,=verify(body,12)
+    assert row["year"]==1999
+    assert row["witness"]["publication"]["document"]=="1999 edition - Beacon Magazine"
+    assert pattern.qualified_entries(URL,body.encode())==[row]
+    if tag!="h1":
+        assert not verify(body,11)
+
+
+@pytest.mark.parametrize("tag",["p","footer","span","aside","strong","header"])
+def test_v12_signature_is_evidence_only_when_visible_and_owned(verify,tag):
+    plain="<title>Links</title><p>"+DATE+"</p>"+ALPHA
+    signed=plain+f"<{tag}>Published by Beacon Society</{tag}>"
+    row,=verify(signed,12)
+    assert row["witness"]["publication"]["issuer"]["name"]=="Beacon Society"
+    assert pattern.qualified_entries(URL,signed.encode())==[row]
+    assert not pattern.qualified_entries(URL,(plain+f"<{tag} hidden>Published by Beacon Society</{tag}>").encode())
+    assert not pattern.qualified_entries(URL,(plain+"<li><span>Published by Beacon Society</span></li>").encode())
+
+
+@pytest.mark.parametrize("title",["Beacon Magazine","Beacon Web Directory","New links in January 1999"])
+def test_v12_date_and_navigational_record_survive_named_title_changes(verify,title):
+    body=f"<title>{title}</title><p>Last updated January 5, 1999</p>"+ALPHA
+    row,=verify(body,12)
+    assert row["year"]==1999 and row["selector"]["hostname"]=="alpha.example.com"
+    assert pattern.qualified_entries(URL,body.encode())==[row]
+    assert not pattern.qualified_entries(URL,body.replace("Last updated","Opening hours").encode())
+
+
+@pytest.mark.parametrize("field,stamp",[
+    ("dc.date.issued","1999"),("dcterms.issued","1999-06"),
+    ("article:published_time","1999-06-08T01:03:01Z"),("datePublished","1999-06-08")])
+def test_v12_issued_date_is_replayed_at_printed_precision(verify,field,stamp):
+    declaration=f'<meta name="{field}" content="{stamp}">'
+    body=ISSUER+"<title>Beacon Magazine</title>"+declaration+ALPHA
+    assert not verify(body,11)
+    row,=verify(body,12)
+    assert row["year"]==1999 and stamp in row["witness"]["date_basis"]
+    assert not verify(body.replace(stamp,"1999-02-29"),12)
+    assert not verify(body.replace(field,"keywords"),12)
+    assert not verify(ISSUE+declaration.replace(stamp,"2000")+ALPHA,12)
+    assert not verify(ISSUER+"<article>"+declaration+"</article>"+ALPHA,12)
+
+
+def test_v12_volume_and_issue_are_not_subject_or_range(verify):
+    work="Beacon Magazine, Vol. 7, No. 3 (1999)"
+    row,=verify("<title>"+work+"</title>"+ALPHA,12)
+    assert row["year"]==1999 and work in row["witness"]["date_basis"]
+    for name in ("Review of "+work,"Links to "+work,work.replace("1999","1999/2000")):
+        assert not verify(ISSUER+"<title>"+name+"</title>"+ALPHA,12)
+    for text in ("We cite a 1999 issue","The object is a 1999 edition.",
+                 "Book Club reviewed another publication, 1999 edition"):
+        assert not verify(ISSUER+"<p>"+text+"</p>"+ALPHA,12)
+    for tag in ("footer","aside"):
+        assert not verify(ISSUER+f"<{tag}><h1>1999 edition - Beacon</h1></{tag}>"+ALPHA,12)
+    late=ISSUER+"<article>"+ALPHA+"</article><b>1999 edition - Other magazine</b>"
+    assert not verify(late,12)
+
+
+def test_v12_multiple_web_positions_survive_before_a_single_award(verify):
+    body=ISSUE+ALPHA+ALPHA.replace('com/','com/page')+"<h3>https://alpha.example.com/</h3>"
+    old,=verify(body,11)
+    rows=verify(body,12)
+    assert len(rows)==len({tuple(r["selector"]["position"]) for r in rows})==3
+    assert {(_entry(r)[2]) for r in rows}=={_entry(old)[2]}
+    assert pattern.qualified_entries(URL,body.encode())==rows
+    thumb=ISSUE+ALPHA.replace("Alpha",'<img alt="Alpha" src="image.gif">')
+    assert not verify(thumb,11)
+    assert verify(thumb,12)[0]["witness"]["listing"]=="Alpha"
+    assert not verify(ISSUE+"<footer>"+ALPHA+"</footer>",12)
+
+
+def test_v12_one_dateline_can_cover_many_actual_addresses(verify):
+    addresses='<a href="https://alpha.org">Alpha</a> https://beta.org/'
+    body=ISSUER+"<li>Last updated 1999 "+addresses+"</li>"
+    assert not verify(body,11)
+    rows=verify(body,12)
+    assert {r["selector"]["hostname"] for r in rows}=={"alpha.org","beta.org"}
+    assert not verify(body.replace("Last updated","This site only, Last updated"),12)
+    assert not verify(body.replace("Last updated","Lab opening hours Last updated"),12)
+    assert not verify(body.replace("Last updated 1999","Example only: Last updated 1999"),12)
+    assert not verify(ISSUE+"<p>alpha.org and beta.org</p>",12)
+
+
+def test_v12_native_graph_keeps_each_per_anchor_date_without_duplicate_title(verify):
+    body=('''<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<!-- This is an automatically generated file. -->
+<title>Research Society Bookmarks</title><dl>
+<dt><span><a href="http://garden.org/" add_date="899388863">Study</a></span>
+<dt><a href="http://garden.org/more" add_date="899388863">More</a>
+<dt><h3 add_date="899388863">Folder</h3>
+<dt><a href="http://undated.org/">No item date</a></dl>''')
+    old,=verify(body,11)
+    assert not old["witness"]["publication"]["basis"]
+    rows=verify(body,12)
+    assert len(rows)==2 and pattern.qualified_entries(URL,body.encode())==rows
+    assert {r["selector"]["hostname"] for r in rows}=={"garden.org"}
+    assert {r["year"] for r in rows}=={1998}

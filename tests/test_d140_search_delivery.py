@@ -716,3 +716,15 @@ def test_dated_list_uses_existing_receipt_and_budget(tmp_path,monkeypatch):
     assert decode((station/"engines.json").read_bytes())["mwmbl"]["count"] == 900
     blocked=engine.intake(station,station,demand(2),lambda *_:pytest.fail("over quota"),clock=lambda:2678399)
     assert blocked["state"]=="cooldown"
+
+
+def test_unpaid_followups_use_last_full_native_page_with_genuine_new_domains():
+    page = dict(engine="wiby", effective_query="regional catalog", count=10)
+    metrics = {"0": dict(new_domains=4), "1": dict(new_domains=7), "2": dict(new_domains=0)}
+    assert engine.explore_page([page, dict(page,engine="connected")],metrics)==("regional catalog",2)
+    assert engine.explore_page([page, dict(page,count=7,page=2)],metrics) is None
+    assert engine.explore_page([page, dict(page,page=2),dict(page,page=3)],metrics) is None
+    assert engine.explore_page([page,dict(page,effective_query="next"),dict(page,page=2)],metrics)==("next",2)
+    assert engine.explore_page([page, dict(page,engine="mwmbl"),dict(page,page=2)],metrics) is None
+    assert engine.explore_page([page],{"0":dict(new_domains=1,duplicate_urls=10)}) is None
+    assert engine.explore_page([page],{}) is None

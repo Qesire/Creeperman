@@ -33,7 +33,7 @@ BLOCK = re.compile(r"(?i)\b(?:advertis\w*|sponsor\w*|archive copy|page not found
 NAV = re.compile(r"(?i)^(?:home|main|about|email|contact|privacy|next|prev\w*|more|here|click here|"
                  r"back\b.*|return\b.*|top|go|link|site|web ?site|this page|more info|banner|download)$")
 ALLOWED = {"com","edu","net","org","gov","int","mil","arpa"}
-VERSION = 11
+VERSION = 12
 _STAMP_V4 = re.compile(STAMP.pattern+r"|(?:最后更新|最後更新|最終更新(?:日)?|更新日期)\s*[:：]?\s*")
 _MOVED = re.compile(r"(?i)\b(?:(?:has |have |now )?(?:moved|relocated|migrated) (?:to|from|here)|"
                     r"new (?:web )?(?:address|url|domain)|(?:address|url|domain) (?:has )?changed)\b"
@@ -117,12 +117,43 @@ def stamp(text,*,legacy=False,scoped=False,version=3):
 
 class _Original(_Page):
     """Track native file declarations as HTML tokens, never text in an example."""
-    def __init__(self,raw):
+    def __init__(self,raw,*,version=11):
+        self.version=version
         self.declarations=[]
         self.generator=None
         self.publication_contact=None
+        self.masthead_date=False
+        self.issue_line=None
+        self.daily={}
+        self.signatures=[]
         self.text_nodes={}
         super().__init__(raw)
+
+    def handle_starttag(self,tag,attrs):
+        if self.version<12 or tag not in {"footer","aside"}:
+            return super().handle_starttag(tag,attrs)
+        # The shared parser discards footers, including publisher signatures.
+        # Preserve their text for attribution only. Keep the same hidden and
+        # duplicate-attribute checks as every visible block.
+        super().handle_starttag("div",attrs)
+        _,item=self.stack[-1]
+        self.stack[-1]=(tag,item)
+        if item:
+            item.tag=tag
+
+    def _pop(self):
+        tag,item=self.stack[-1]
+        super()._pop()
+        if self.version>=12 and item and tag in {"footer","aside"}:
+            # A signature can identify responsibility, but a sidebar's
+            # heading, edition, links and metadata cannot date the article.
+            if not any(t in _RECORDS|{"section","article","a"} for t,_ in self.stack):
+                for note in self.tags[item.start:]:
+                    if 0<note.text_end-note.text_start<=180:
+                        self.signatures.append((note,self.text(note)))
+            del self.tags[item.start:]
+            for i in range(item.text_start,item.text_end):
+                self.parts[i]=""
 
     def handle_data(self,data):
         before=len(self.parts)
@@ -188,12 +219,12 @@ def observations(raw):
     return names,years
 
 
-def content(raw):
+def content(raw,*,version=11):
     try:
         text = raw.decode("utf8")
     except UnicodeDecodeError:
         text = raw.decode("latin1")
-    page = _Original(text.encode())
+    page = _Original(text.encode(),version=version)
     page.sha256 = hashlib.sha256(raw).hexdigest()
     return text,page
 
@@ -357,18 +388,28 @@ def bookmark_list(url,page,title,*,scoped=False,version=3):
         return (datetime.fromtimestamp(int(value),timezone.utc).year
                 if re.fullmatch(r"\d{8,10}",value) else -1)
     newer=not scoped and any(era(a,k)>2001 for a in anchors for k in ("last_modified","last_visit","add_date"))
+    records=iter(page.find("dt"))
+    candidate=next(records,None)
+    parent=None
     for anchor in anchors:
         if anchor.start in notices:
             continue
-        if anchor.start==0 or page.tags[anchor.start-1].tag!="dt":
-            continue
+        if version>=12:
+            while candidate and candidate.start<anchor.start:
+                parent=candidate
+                candidate=next(records,None)
+            if not parent or parent.end<=anchor.start:
+                continue
+        else:
+            if anchor.start==0 or page.tags[anchor.start-1].tag!="dt":
+                continue
+            parent=page.tags[anchor.start-1]
         if version>=4:
             while group and group.end<=anchor.start:
                 group=next(collections,None)
-            if not group or group.start>=anchor.start-1:
+            if not group or group.start>=parent.start:
                 continue
-        parent=page.tags[anchor.start-1]
-        if _norm("".join(page.parts[parent.text_start:anchor.text_start])):
+        if version<12 and _norm("".join(page.parts[parent.text_start:anchor.text_start])):
             continue
         raw=anchor.attrs.get("add_date") or ""
         href=anchor.attrs.get("href") or ""
@@ -392,7 +433,7 @@ def bookmark_list(url,page,title,*,scoped=False,version=3):
             continue
         if scoped:
             dst=_website(anchor,label,host,year,version=version)
-            if not dst or (year,dst) in seen or changed>year:
+            if not dst or version<12 and (year,dst) in seen or changed>year:
                 continue
             item=_entry(page,url,anchor,RECIPE,year,listing=label,edition=stamp.date().isoformat(),
                         entry_location="Named bookmark at "+anchor.at,
@@ -552,19 +593,30 @@ def _publication(url,page,title,shapes,version):
                    or version>=6 and "dt/a[add_date]" in shapes and page.generated
                    and h.tag=="h1" and title.casefold()==page.text(h).casefold())),None)
     issuer=None
-    for t in page.tags:
+    local_end=-1
+    def signatures():
+        for t in page.tags:
+            yield t,None
+        yield from page.signatures
+    for t,signature in signatures():
+        if version>=12:
+            if signature is None and (t.tag in _RECORDS or t.tag in {"article","section","a"}):
+                local_end=max(local_end,t.end)
+            if signature is None and t.start<local_end:
+                continue  # A byline on a listed item is not the page's publisher.
         name=(t.attrs.get("name") or "").lower()
         if t.tag=="meta" and name in {"publisher","dc.publisher","dc.creator","author"}:
             value=_norm(t.attrs.get("content") or "")
-        elif t.tag in ("p","address","small","div") and t.text_end-t.text_start<=8:
+        elif (t.tag in ("p","address","small","div") and t.text_end-t.text_start<=8 or
+              version>=12 and t.tag not in ("title","body","html") and 0<t.text_end-t.text_start<=180):
             byline=re.fullmatch(r"(?i)(?:(?:edited|compiled|maintained|published|curated|created) by|"
-                                r"(?:editor|publisher|maintainer|author)\s*:)\s*(.{2,160})",page.text(t))
+                                r"(?:editor|publisher|maintainer|author)\s*:)\s*(.{2,160})",signature or page.text(t))
             if not byline:
                 continue
             value=byline[1]
         else:
             continue
-        if 2<=len(value)<=160 and re.search(r"[^\W\d_]",value):
+        if (1 if version>=12 else 2)<=len(value)<=160 and re.search(r"[^\W\d_]",value):
             issuer=dict(name=value,at=t.at,field=name if t.tag=="meta" else t.tag)
             break
     def distinctive(label):
@@ -590,8 +642,11 @@ def _publication(url,page,title,shapes,version):
             # schema and the retained DT/A record establish a dated link
             # graph edge, not a target capture or a claim of continuous use.
             basis="named_native_bookmark_graph"
+        elif (version>=12 and page.generated and masthead and distinctive(title)
+              and all(page.text(h).casefold()==title.casefold() for h in page.find("h1"))):
+            basis="named_native_bookmark_graph"
     elif all(s.startswith("daily/") for s in shapes):
-        # dated_section has already matched title, H1, month and calendar.
+        # The publication month and per-entry calendar have been matched.
         kind="daily_website_index"
         basis="daily_edition_masthead"
     elif issuer:
@@ -610,8 +665,18 @@ def _publication(url,page,title,shapes,version):
     if (version>=11 and not basis and kind=="dated_site_directory" and masthead
             and _edition_year(title,version) in YEARS and distinctive(title)-{"edition","issue"}):
         basis="named_edition"
+    if (version>=12 and not basis and kind=="dated_site_directory" and masthead
+            and page.masthead_date and distinctive(title)-{"edition","issue"}):
+        # The retained original already identifies the named work and dates
+        # its actual link records. No repeated caption or fixed genre name.
+        basis="named_dated_publication"
+    at=masthead.at if masthead else None
+    if (version>=12 and page.issue_line and not masthead
+            and distinctive(page.issue_line[0])-{"edition","issue"}):
+        title,at=page.issue_line
+        basis=basis or "named_edition"
     return dict(host=urlsplit(url).hostname,document=title[:180],kind=kind,
-                at=masthead.at if masthead else None,issuer=issuer,basis=basis,
+                at=at,issuer=issuer,basis=basis,
                 heading=dict(text=page.text(heading)[:180],at=heading.at) if heading else None,
                 scope="listed website at exact position and cited edition only")
 
@@ -657,6 +722,9 @@ def _edition_year(text,version=VERSION):
         return None
     if version>=11 and (re.fullmatch(r"(?i)\s*(?:edition|issue)[\s.)]*",after) or
             re.match(r"^\s*年\s*(?:版|第\s*[0-9一二三四五六七八九十百零〇两兩]+\s*期)",after)):
+        return int(year)
+    if (version>=12 and re.search(r"(?i)\bvol(?:ume)?\.?\s*\d+[, ]+\s*(?:no\.?|issue)\s*\d+\s*\($",before)
+            and after.strip()==")"):
         return int(year)
     if (re.fullmatch(r"(?i)\s*(?:edition|issue)[\s.)]*",after) and
             any(m.end()==len(before.rstrip(" (·:—–-,")) for p in (DIRECTORY,_LIST_V4)
@@ -722,7 +790,7 @@ def _printed(page,text,observed):
         # into one visible node with the opening element's source position.
         if tag.text_end>tag.text_start or tag.tag in ("br","hr"):
             page.text_nodes[tag.pos]=tag.text_start
-        if tag.tag in _HEADINGS or tag.tag in ("title","a"):
+        if tag.tag in ("title","a") or page.version<12 and tag.tag in _HEADINGS:
             blocked.update(range(tag.text_start,tag.text_end))
     refs=References()
     def scan():
@@ -778,6 +846,18 @@ def _printed(page,text,observed):
     return result
 
 
+def _issued(value):
+    """A publisher's explicit issued field may have year, month or day precision."""
+    raw=_norm(value or "")
+    if re.fullmatch(r"[0-9]{4}(?:-(?:0[1-9]|1[0-2]))?",raw):
+        return int(raw[:4])
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ].*)?",raw):
+        try:
+            return datetime.fromisoformat(raw.replace("Z","+00:00")).year
+        except ValueError:
+            return None
+
+
 def _scope_map(page,title,section,version,printed=None):
     """Bind date claims before selecting targets. No dates cross a list item or sibling heading."""
     from ..source_text import URL_RE
@@ -801,23 +881,39 @@ def _scope_map(page,title,section,version,printed=None):
     invalid=set()
     ambiguous=set()
     row_links=Counter()
+    opened=set()
+    individual=set()
     subjects[None]=[]
     printed=printed or {}
     multiple_h1=version>=11 and len(page.find("h1"))>1
     headings=[]
     ancestors={}
     visible_parts={}
+    calendar=None
+    day=None
+    daily={}
+    previous=32
+    if version>=12 and (month:=re.fullmatch(r"(?i)new links in ([a-z]+ (?:199[6-9]|200[01]))",title)):
+        try:
+            calendar=datetime.strptime(month[1],"%B %Y")
+        except ValueError:
+            pass
     current=None
     record=None
     stack=[]
     regions=[]
     cursor=0
+    if version>=12:
+        # Empty text nodes on image links still have a native HTML selector.
+        edges.add(len(parts)+1)
     edges=sorted(edges)
     for lo,hi in zip(edges,edges[1:]):
         here=[]
         while cursor<len(page.tags) and page.tags[cursor].text_start<hi:
             t=page.tags[cursor]
             cursor+=1
+            if calendar and t.tag in _HEADINGS|{"hr","address","article","section","footer"}:
+                day=None
             if version>=4:
                 while regions and regions[-1].end<=t.start:
                     regions.pop()
@@ -875,11 +971,49 @@ def _scope_map(page,title,section,version,printed=None):
         for link in here:
             by_anchor[link.start]=(key,chapter.start if chapter else None)
             row_links[key]+=1
+            if version>=12:
+                opened.add(None)
+                if chapter:
+                    opened.add(chapter.start)
+                    opened.update(ancestors.get(chapter.start,()))
+            if day:
+                daily[link.start]=(key,day)
         subjects.setdefault(key,[]).append(_chronology(text) if version>=6 else text)
         if owner and (version<6 and BLOCK.search(text) or version>=4 and _MOVED.search(text)
                       or version>=11 and _DENIAL.search(text)):
             invalid.add(key)
         if not text or (block and block.tag=="title"):
+            continue
+        if calendar and not owner and DATE.fullmatch(text):
+            # A monthly index can supply a day to each following linked
+            # record. Its markup and the language of each caption are free.
+            try:
+                at=datetime.strptime(text,"%B %d, %Y")
+                if (at.year,at.month)!=(calendar.year,calendar.month) or at.day>=previous:
+                    raise ValueError("inconsistent index calendar")
+            except ValueError:
+                calendar=day=None
+                daily.clear()
+            else:
+                previous=at.day
+                day=(at.year,at.date().isoformat(),"daily heading at document text "+str(lo))
+            continue
+        if not owner:
+            day=None
+        if (version>=12 and not owner and key not in opened and not (block and block.tag in _HEADINGS)
+                and (edition:=_edition_year(text,version)) is not None
+                and (text.startswith(str(edition)) or text.startswith(title+" ") and title
+                     or re.match(r"(?i)^(?:edition|issue)\s*[:-]?\s*\d{4}$",text))):
+            # An explicit issue line above its contents is a dateline,
+            # whether set in bold, a paragraph or ordinary body text.
+            if edition not in YEARS:
+                invalid.add(key)
+            else:
+                at=block.at if block else "document text "+str(lo)
+                stamps.setdefault(key,[]).append((edition,text,"edition at "+at))
+                if key is None:
+                    page.masthead_date=True
+                    page.issue_line=(text,at)
             continue
         heading=current and page.text(current)
         if not owner and (not current or current is block):
@@ -910,6 +1044,8 @@ def _scope_map(page,title,section,version,printed=None):
         elif owner:
             if prefix and not re.fullmatch(r"(?i)(?:this [\w -]{1,36} only|(?:this )?(?:entry|site|listing)(?: was)?)",prefix):
                 continue
+            if prefix:
+                individual.add(key)
         elif precise:
             # "Links list" under a dated chapter refers to this chapter.
             # Only a direct page declaration may reach sibling sections.
@@ -926,12 +1062,39 @@ def _scope_map(page,title,section,version,printed=None):
             invalid.add(key)
             continue
         year,basis=found
+        if version>=12 and key is None and chapter is None:
+            page.masthead_date=True
         if contact:
             page.publication_contact=contact
         kind="entry" if owner else "section" if key is not None else "page"
         location=(block or scope)
         at=location.tag+" "+location.at if location else "document text "+str(lo)
         stamps.setdefault(key,[]).append((year,basis,kind+" at "+at))
+    if version>=12:
+        for start,(key,claim) in daily.items():
+            if key not in stamps:
+                stamps[key]=[claim]
+            elif stamps[key][0]!=claim:
+                continue
+            page.daily[start]=claim[1]
+        # A typed issuance date describes its own publication. Ignore nested
+        # records, referenced resources and unrelated generic date fields.
+        local_end=-1
+        for t in page.tags:
+            if t.tag in _RECORDS or t.tag in {"article","section","a","footer"} or "itemscope" in t.attrs:
+                local_end=max(local_end,t.end)
+            if t.tag!="meta" or t.start<local_end:
+                continue
+            field=(t.attrs.get("name") or t.attrs.get("property") or t.attrs.get("itemprop") or "").lower()
+            if field not in {"dc.date.issued","dcterms.issued","article:published_time","datepublished"}:
+                continue
+            value=t.attrs.get("content") or ""
+            year=_issued(value)
+            if year not in YEARS:
+                invalid.add(None)
+                continue
+            page.masthead_date=True
+            stamps.setdefault(None,[]).append((year,field+"="+value,"edition at "+t.at))
     if version>=8:
         for head in page.tags:
             if head.tag not in _HEADINGS|{"title"} or page.find("a",head):
@@ -959,7 +1122,7 @@ def _scope_map(page,title,section,version,printed=None):
             stamps.setdefault(None,[]).append(claim)
     valid={}
     for key,n in row_links.items():
-        if n>1 and key in stamps:
+        if (version<12 or key in individual) and n>1 and key in stamps:
             ambiguous.add(key)
     invalid.update(ambiguous)
     for key,claims in stamps.items():
@@ -1018,10 +1181,13 @@ def _scoped_entries(url,page,title,section,version,printed=None):
             continue
         year,locator=mapped[link.start]
         label=page.text(link)
+        if version>=12 and not label:
+            label=next((_norm(img.attrs["alt"]) for img in page.find("img",link)
+                        if img.attrs.get("alt")),link.attrs.get("title") or "")
         if version>=11 and _DENIAL.search(label):
             continue
         host=_website(link,label,site,year,version=version)
-        if not host or (year,host) in seen:
+        if not host or version<12 and (year,host) in seen:
             continue
         literal=version>=10 and label==link.attrs.get("href")
         if rows:
@@ -1052,26 +1218,27 @@ def _scoped_entries(url,page,title,section,version,printed=None):
         if any(child.tag=="a" or version<11 and not literal and child.tag not in ("b","i","font","strong","em","span")
                for child in page.tags[link.start+1:link.end]):
             continue
-        value=_entry(page,url,link,RECIPE,year,listing=label,edition=str(year),
+        value=_entry(page,url,link,RECIPE,year,listing=label,edition=page.daily.get(link.start,str(year)),
                      entry_location="Named list item at "+link.at,
                      date_basis=title[:170]+" / "+locator)
         if value:
             seen.add((year,host))
-            choices.append((parent.tag,value))
+            choices.append(("daily/"+parent.tag if link.start in page.daily else parent.tag,value))
     for fields in (printed or {}).values():
         for item in fields:
             if not mapped.get(item.start):
                 continue
             year,locator=mapped[item.start]
-            if (year,item.hostname) in seen or predates_delegation(item.hostname,year):
+            if version<12 and (year,item.hostname) in seen or predates_delegation(item.hostname,year):
                 continue
             seen.add((year,item.hostname))
             selector=dict(locator="document",position=item.pos,hostname=item.hostname,reference=item.reference)
             witness=dict(recipe=RECIPE,source_url=url,input_sha256=page.sha256,
                          original_url=item.reference,hostname=item.hostname,reference_kind=item.tag,
-                         listing=item.reference,edition=str(year),entry_location=item.at,
+                          listing=item.reference,edition=page.daily.get(item.start,str(year)),entry_location=item.at,
                          date_basis=title[:170]+" / "+locator)
-            choices.append((item.tag,dict(year=year,selector=selector,witness=witness)))
+            shape="daily/"+item.tag if item.start in page.daily else item.tag
+            choices.append((shape,dict(year=year,selector=selector,witness=witness)))
     return _scoped_rule(url,page,title,choices,"Scoped publisher date in each witness",version)
 
 
@@ -1098,7 +1265,7 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION,observed=None):
     scoped=not legacy and structure_version in range(3,VERSION+1)
     if not raw or len(raw)>(900000 if legacy else 4*2**20) or b"\x00" in raw:
         return None,[]
-    text,page = content(raw)
+    text,page = content(raw,version=structure_version if not legacy else 1)
     title = page.title()
     headings = [title]+[page.text(x) for x in page.find("h1")]
     if not title and not legacy and not page.find("title") and len(headings)==2:
@@ -1113,7 +1280,7 @@ def derive(url,raw,*,legacy=False,structure_version=VERSION,observed=None):
             if len(page.declarations)!=1:
                 return None,[]
             return bookmark_list(url,page,title,scoped=True,version=structure_version)
-        if re.fullmatch(r"(?i)new links in [a-z]+ (?:199[6-9]|200[01])",title):
+        if structure_version==11 and re.fullmatch(r"(?i)new links in [a-z]+ (?:199[6-9]|200[01])",title):
             return dated_section(url,page,title,scoped=True,version=structure_version)
         # Source bytes, the native reference and a locally applicable date
         # decide the entry. No title vocabulary, base path or section count

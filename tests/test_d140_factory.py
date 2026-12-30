@@ -326,7 +326,7 @@ def test_labeled_calendar_keeps_publisher_day_and_named_sections(monkeypatch):
 <li>Group: <a href="http://flora.edu/lab/">Flora</a> (plant growth)
 <li>Report: <a href="http://media.org/">Magazine</a>
 <li>Group: <a href="http://later.wiki/">Changed host</a></ul>"""
-    rule,items=pattern.derive(URL,sample)
+    rule,items=pattern.derive(URL,sample,structure_version=11)
     assert rule["shapes"]==["daily/ul/li/group:a"] and rule["train"]==rule["holdout"]==1
     assert [i["selector"]["hostname"] for i in items]==["lab.org","flora.edu"]
     assert all(i["witness"]["edition"]=="1997-03-08" for i in items)
@@ -338,10 +338,19 @@ def test_labeled_calendar_keeps_publisher_day_and_named_sections(monkeypatch):
     assert found.pretest(URL,sample,rule,parser)==items
     for bad in (sample.replace(b"March 21",b"March 6"),sample.replace(b"March 21",b"April 3"),
                 sample.replace(b"Group:",b"Journal CFP:")):
-        assert not pattern.derive(URL,bad)[1]
+        assert not pattern.derive(URL,bad,structure_version=11)[1]
     for changed,host in ((sample.replace(b"Group:",b"See:",1),"flora.edu"),
                          (sample.replace(b"flora.edu",b"lab.org"),"lab.org")):
-        assert [r["selector"]["hostname"] for r in pattern.derive(URL,changed)[1]]==[host]
+        assert [r["selector"]["hostname"] for r in pattern.derive(URL,changed,structure_version=11)[1]]==[host]
+    # The date belongs to each listed address regardless of caption.
+    # Distinct observations of the same key survive until native review.
+    for body in (sample, sample.replace(b"Group:",b"See:"), sample.replace(b"Group:",b"Journal CFP:"),
+                 sample.replace(b"flora.edu",b"lab.org")):
+        rule,rows=pattern.derive(URL,body)
+        assert [r["witness"]["edition"] for r in rows]==["1997-03-21"]+["1997-03-08"]*3
+        assert len({tuple(r["selector"]["position"]) for r in rows})==4
+        assert "later.wiki" not in {r["selector"]["hostname"] for r in rows}
+        assert found.pretest(URL,body,rule,parser)==rows
 
 
 def test_original_address_beats_an_inferred_acronym():
@@ -611,3 +620,17 @@ def test_earned_export_search_uses_path_and_bounded_anonymous_budget(tmp_path,mo
         assert state["next"]-clock==(60 if n<30 else 300)
         clock=state["next"]
     assert state["count"]==31
+
+
+def test_probe_round_includes_recent_and_older_unranked_documents():
+    import sqlite3
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript(forager.DDL)
+    for n in range(60):
+        host = f"source{n}.org"
+        db.execute("INSERT INTO prospects VALUES(?,?,0,0,?,?,'new',0,0,'',0)",
+                   ("https://"+host+"/",host,0.5 if n%2 else 7,n))
+    first = forager.choose_probes(db,100)[:8]
+    assert {1,59,58}.issubset({row["at"] for row in first})
+    db.close()
