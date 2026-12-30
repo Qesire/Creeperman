@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from creeperman import cdx
 from creeperman.competition_export import _classify
+from creeperman.core import canonical, sha
 from creeperman.source_review import ReviewContext
 from creeperman.d140 import annual_awards, annual_http
 from creeperman.d140.common import decode, fingerprint, require, wire
@@ -69,53 +70,84 @@ def audit(state=Path("state"), *, station=None, snapshot=None):
         require(ident and ident[0] == wire([binding.kind, binding.authority["id"], cdx.ENDPOINT,
                                              cdx.QUERY_SCOPE, annual_http.POLICY]), "different CDX network")
         tmp = stack.enter_context(tempfile.TemporaryDirectory())
-        context = stack.enter_context(closing(ReviewContext({}, Path.cwd(), Path(tmp))))
-        require(context.tlds and not context.diagnostics and pointer["authority"] == binding.authority["id"],
+        options = decode((root.parent / "review.json").read_bytes())
+        config = dict(source_review=options, audit=str((root/"audit.json").resolve()),
+                      model=str((root/"model.json").resolve()))
+        context = stack.enter_context(closing(ReviewContext(config, Path.cwd(), Path(tmp))))
+        require(context.tlds and not context.diagnostics and pointer["authority"] == binding.authority["id"]
+                and context.binding==binding.authority and context.rule_version==frozen["rule_version"]
+                and context.policy_sha256==frozen["policy_sha256"],
                 "different review authority")
         publication = root / pointer["ledger"]
         require(publication.resolve().parent == root.resolve() and not publication.is_symlink(), "unsafe pointer")
         source = publication if snapshot is None else snapshot[1]
         seen = {(x[0],x[1]):x[2:] for x in ledger.execute(
-            """SELECT s.hostname,s.year,s.prior,s.weight,j.revision FROM discovery_seen s
+            """SELECT s.hostname,s.year,s.prior,s.weight,j.revision,s.first_batch FROM discovery_seen s
                LEFT JOIN source_reviewed_publication_batches j ON s.first_batch=j.batch_id""")}
+        selected, blocked = {}, {}
+        tables = {r[0] for r in ledger.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "discovery_evidence_events" in tables:
+            for host,year,batch in ledger.execute("""SELECT hostname,year,batch_id FROM discovery_evidence_events
+                   WHERE revision<=? ORDER BY revision""",(pointer["revision"],)):
+                selected[host,year]=batch
+        if "discovery_evidence_holds" in tables:
+            for host,year,digest,reasons in ledger.execute("""SELECT hostname,year,record_sha256,reasons
+                   FROM discovery_evidence_holds WHERE revision<=?""",(pointer["revision"],)):
+                blocked[host,year,digest]=json.loads(reasons)
+        report = None if station is None else (station if isinstance(station,dict) else decode(Path(station).read_bytes()))
+        station_keys = {(r["host"],r["year"]) for r in report["excluded_published"]} if report else set()
         groups = defaultdict(lambda: [0,Decimal(0)])
         annual, holds, chronology = [], [], []
-        published = {}
+        published, proofs, originals = {}, {}, {}
         for row in _published_rows(source,pointer["sha256"]):
             host, year = row["hostname"], row["year"]
-            prior, weight, revision = seen.pop((host,year))
+            prior, weight, revision, first = seen.pop((host,year))
+            require(revision and revision<=pointer["revision"],"unpublished key in reviewed file")
             published[host,year]=revision
-            lane, why = _classify(row, pointer["authority"], context, policy_sha256=frozen["policy_sha256"])
+            batch = selected.get((host,year),first)
+            digest = hashlib.sha256(canonical(row)).hexdigest()
+            lane, why = _classify(row, pointer["authority"], context, policy_sha256=frozen["policy_sha256"],
+                                  originals=originals, root=publication.parent)
+            reasons = set(blocked.get((host,year,digest), ()))
             if predates_delegation(host,year):
                 chronology.append(dict(host=host,year=year,weight=weight,prior=prior,revision=revision,
                                        original_lane=lane,reason="predates_tld_delegation"))
+                reasons.add("predates_tld_delegation")
             group = groups["/".join(["prior" if prior else "increment",lane,why or "pass"])]
             group[0] += 1
             group[1] += Decimal(weight)
             if lane != "main":
-                holds.append([host,year,weight,int(prior),revision,why])
-            if prior or row.get("reviewer") != "d140-exact-archive-v2":
-                continue
-            try:
-                detail = replay(row, queue, network, binding)
-            except (KeyError, ValueError, TypeError, sqlite3.Error, StopIteration, IndexError) as error:
-                detail = "replay_error_" + type(error).__name__
-            if lane=="main" and detail!="exact_cdx_replayed":
-                holds.append([host,year,weight,int(prior),revision,detail])
-            annual.append(dict(revision=revision, host=host, year=year, weight=weight,
-                               reviewer=row.get("reviewer"), replay=detail))
+                reasons.add(why or "outside_core_year")
+            if row.get("reviewer") == "d140-exact-archive-v2":
+                try:
+                    detail = replay(row, queue, network, binding)
+                except (KeyError, ValueError, TypeError, sqlite3.Error, StopIteration, IndexError) as error:
+                    detail = "replay_error_" + type(error).__name__
+                if detail!="exact_cdx_replayed":
+                    reasons.add(detail)
+                annual.append(dict(revision=revision, host=host, year=year, weight=weight,
+                                   reviewer=row.get("reviewer"), replay=detail))
+            if reasons or (host,year) in station_keys:
+                proofs[host,year] = dict(batch=batch, first_batch=first, record_sha256=digest,
+                    evidence_id=row.get("evidence_id"),source_sha256=row.get("source_sha256"),
+                    record_locator=row.get("record_locator"),date_locator=row.get("date_locator"))
+                holds.extend([host,year,weight,int(prior),revision,r] for r in sorted(reasons))
         require(sum(g[0] for g in groups.values()) == pointer["host_years"], "publication count mismatch")
-        require(not any(not revision or revision <= pointer["revision"] for _,_,revision in seen.values()),
+        require(not any(not revision or revision <= pointer["revision"] for _,_,revision,_ in seen.values()),
                 "published keys absent from reviewed file")
         attempts = [list(r) for r in queue.execute(
             "SELECT explicit,count(*),sum(attempts>0) FROM targets WHERE priority>=8 GROUP BY explicit")]
-        directory_holds=[]
+        directory_holds, replaced = [], []
         if station is not None:
-            report=station if isinstance(station,dict) else decode(Path(station).read_bytes())
             for row in report["excluded_published"]:
                 require(published.get((row["host"],row["year"]))==row["revision"],
                         "station and publication disagree")
-                directory_holds.append(row)
+                proof = proofs[row["host"],row["year"]]
+                require(row["batch"]==proof["first_batch"],"station credit differs from first batch")
+                if row["batch"]==proof["batch"] or row["source_sha256"]==proof["source_sha256"]:
+                    directory_holds.append(row)
+                else:
+                    replaced.append(dict(original=row,current=proof))
             for row in report["credit_trace"]:
                 require(published.get((row["host"],row["year"]))==row["revision"],
                         "station credit missing from publication")
@@ -127,7 +159,12 @@ def audit(state=Path("state"), *, station=None, snapshot=None):
         current=decode((root/"current-reviewed.json").read_bytes())
         require(pointer==current or (snapshot is not None and pointer["authority"]==current["authority"]
                                     and current["revision"]>pointer["revision"]), "publication advanced")
-        return dict(quarantine=quarantine(holds,directory_holds,chronology),station_checked=station is not None,
+        require(context.unchanged(),"review policy changed during reconciliation")
+        require(all(sha(p)==digest for p,digest in originals.items()),"original material changed during reconciliation")
+        items = quarantine(holds,directory_holds,chronology)
+        for item in items:
+            item.update(proofs[item["host"],item["year"]])
+        return dict(quarantine=items,station_checked=station is not None,replaced_directory_holds=replaced,
                     directory_holds=directory_holds,at=time.time(), revision=pointer["revision"], ledger_sha256=pointer["sha256"],
                     count=pointer["host_years"], policy_sha256=frozen["policy_sha256"], groups=groups,
                     annual=annual, annual_attempts=attempts, chronology=chronology, fields=["hostname","year","weight","prior",

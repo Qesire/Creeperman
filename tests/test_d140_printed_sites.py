@@ -5,6 +5,8 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import socket
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -150,6 +152,71 @@ def test_queued_review_must_still_be_current_at_submission(tmp_path):
     assert edition_awards.settle(inbox, settings, request, fence=lambda: None)["net"] == 1
     assert set(current(inbox.root)) == {("single.org", 1999)}
     assert not _submit(tmp_path, settings, inbox)["checked"]
+
+
+def test_explicit_receipt_outside_both_pages_is_reviewed_without_first_mention_index(tmp_path, monkeypatch):
+    settings, inbox, _, _, _ = _packet(tmp_path, b"Letters editor@letters.org\n")
+    fleet = Documents(tmp_path / "fixture",limits=inbox.limits)
+    receipts = []
+    for i,text in enumerate((b"See https://independent.org/\n", b"See https://other.org/\n")):
+        fleet.now += 86400
+        key = f"printed-{i}-1999"
+        body = text + b" " * 2200
+        fleet.submit(witness(fleet.root,key))
+        assert fleet.collect(ia_metadata(key,"Weekly news",body),body)["state"] == "complete"
+        inbox.pull(fleet.central, {"w":fleet.box})
+        packet, = local.consume(inbox,settings,processes=1)["batches"]
+        receipts.append(packet["batch_id"])
+    queue = annual_queue.Queue(inbox.root,tmp_path/"followup.sqlite")
+    with _context(settings,inbox) as ctx:
+        assert not queue.project(probe.Frozen(ctx.index,ctx.binding["id"],ctx.data_kind))["blocked"]
+    with database(queue.path,write=True) as db:
+        assert db.execute("SELECT count(*) FROM origins WHERE batch=? AND literal=1",(receipts[0],)).fetchone()[0]
+        db.execute("DROP TABLE issue_points")
+    monkeypatch.setattr(printed_schedule,"REVIEW_PAGE",1)
+    monkeypatch.setattr(socket.socket,"connect",lambda *_:pytest.fail("unexpected network"))
+    journal, approved = tmp_path/"flow.sqlite",tmp_path/"approved"
+    def run():
+        with _context(settings,inbox) as ctx:
+            return printed_sites.submit(inbox,ctx,sha(inbox.root/"authority/frozen.json"),queue.path,
+                                        journal,approved,limit=1,seconds=12)
+    first = run()
+    assert first.get("hint_error") is None and first["hint_batches"] == 2
+    assert first["more_reviews"] and first["offered"][0] == first["approvals"] == 1
+    path, = edition_awards._pending(inbox,approved)
+    assert decode(path.read_bytes())["batch"] == receipts[0]
+    assert edition_awards.settle(inbox,settings,path,fence=lambda:None)["net"] == 1
+    assert set(current(inbox.root)) == {("independent.org",1999)}
+    second = run()
+    assert second["hint_batches"] == 0 and second["approvals"] == 1
+    path, = edition_awards._pending(inbox,approved)
+    assert decode(path.read_bytes())["batch"] == receipts[1]
+    with database(journal) as db:
+        assert db.execute("SELECT count(*) FROM printed_hints").fetchone()[0] == 0
+
+
+def test_single_slot_turns_keep_unmarked_and_retry_work_live(tmp_path,monkeypatch):
+    journal = tmp_path/"flow.sqlite"
+    inbox = SimpleNamespace(root=tmp_path,path=tmp_path/"inbox.sqlite")
+    recipe = printed_sites.RECIPE
+    with database(journal,schema=printed_schedule.DDL) as db, database(inbox.path,schema="""
+        CREATE TABLE incoming(batch_id TEXT PRIMARY KEY,entry BLOB,state TEXT,result BLOB);
+        CREATE TABLE reviews(batch_id TEXT,version TEXT,result BLOB,PRIMARY KEY(batch_id,version));
+    """) as box:
+        db.execute("INSERT INTO printed_cursor VALUES(?,'queued',0,NULL,0,0)",(recipe,))
+        for batch,status in (("explicit","queued"),("new","fresh"),("ordinary","queued"),("failed","OSError")):
+            db.execute("INSERT INTO printed VALUES(?,?,?,?,0,0,NULL,NULL)",(batch,"v",recipe,status))
+            box.execute("INSERT INTO incoming VALUES(?,'{}','PROCESSED','same')",(batch,))
+            box.execute("INSERT INTO reviews VALUES(?,'v','same')",(batch,))
+        db.execute("INSERT INTO printed_hints VALUES(?,'explicit','v',1)",(recipe,))
+    monkeypatch.setattr(printed_schedule,"_rank",lambda *_:1)
+    counts = dict(offered=[0,0,0,0])
+    offered = []
+    for _ in range(6):
+        with closing(printed_schedule._offers(inbox,journal,time.time(),time.monotonic()+5,counts)) as offers:
+            offered.append(next(offers)[0])
+    assert offered == ["explicit","new","explicit","ordinary","explicit","failed"]
+    assert counts["offered"] == [3,1,1,1]
 
 
 def test_only_approvals_consume_slots_and_cold_empty_issues_stay_cold(tmp_path, monkeypatch):

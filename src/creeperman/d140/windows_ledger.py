@@ -170,10 +170,21 @@ def verify(root, authority):
         db.execute("PRAGMA trusted_schema=OFF")
         check(db.execute("PRAGMA integrity_check").fetchall()==[("ok",)], "broken SQLite")
         check(matches(db,pointer), "incorrect SQLite revision")
-        rows = db.execute("""SELECT min(r.record),s.hostname,s.year FROM discovery_seen s
-            JOIN discovery_reviewed_records r ON r.batch_id=s.first_batch AND r.hostname=s.hostname
-            AND r.year=s.year JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch
-            WHERE p.revision<=? GROUP BY s.hostname,s.year ORDER BY s.hostname,s.year""", (pointer["revision"],))
+        # Standalone verifier, including a cold backup made before proof
+        # replacement existed. An unpublished replacement cannot leak in.
+        choice, batch, evidence = "", "s.first_batch", ""
+        if db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                AND name='discovery_evidence_events'""").fetchone():
+            choice = """LEFT JOIN discovery_evidence_events e ON e.hostname=s.hostname AND e.year=s.year
+                AND e.revision=(SELECT max(v.revision) FROM discovery_evidence_events v
+                    WHERE v.hostname=s.hostname AND v.year=s.year AND v.revision<=:revision)"""
+            batch = "coalesce(e.batch_id,s.first_batch)"
+            evidence = "AND (e.batch_id IS NULL OR r.evidence_id=e.evidence_id)"
+        rows = db.execute(f"""SELECT min(r.record),s.hostname,s.year FROM discovery_seen s
+            JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch {choice}
+            JOIN discovery_reviewed_records r ON r.batch_id={batch} AND r.hostname=s.hostname
+            AND r.year=s.year {evidence} WHERE p.revision<=:revision
+            GROUP BY s.hostname,s.year ORDER BY s.hostname,s.year""", {"revision": pointer["revision"]})
         members_sha, content_sha, count = hashlib.sha256(),hashlib.sha256(),0
         for raw,host,year in rows:
             members_sha.update(canonical([host,year]))

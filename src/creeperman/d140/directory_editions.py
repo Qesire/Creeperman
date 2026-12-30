@@ -106,10 +106,6 @@ def compile_plans(packets, body, context, frozen, prior, *, reviewer, receipt, c
         if len(refs.get(key, ())) != 1:
             stats["ambiguous"] += 1
             continue
-        if pair in seen:
-            stats["duplicate"] += 1
-            continue
-        seen.add(pair)
         if context.index.contains(year, host):
             stats["baseline"] += 1
             continue
@@ -155,6 +151,10 @@ def compile_plans(packets, body, context, frozen, prior, *, reviewer, receipt, c
         # haven't also passed the writer's qualification and export checks.
         valid = []
         for entry in entries:
+            pair = year,entry["selector"]["hostname"]
+            if pair in seen:
+                stats["duplicate"] += 1
+                continue
             try:
                 edition_awards.decisions(item, dict(plan, entries=[entry]), context, frozen)
             except ValueError as exc:
@@ -162,6 +162,7 @@ def compile_plans(packets, body, context, frozen, prior, *, reviewer, receipt, c
                     raise
                 stats["policy_rejected"] += 1
             else:
+                seen.add(pair)
                 valid.append(entry)
         if valid:
             plan["entries"] = valid

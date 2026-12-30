@@ -38,7 +38,8 @@ def partition(plans, ctx):
             name = e["selector"]["hostname"]
             why = classify(ctx, year, name)
             if why is not None:
-                require(why == "unrecognized_terminal_tld", "publisher host syntax needs attention")
+                require(why in {"unrecognized_terminal_tld", "predates_tld_delegation"},
+                        "publisher host syntax needs attention")
                 bad.append([year, name, why])
         if bad:
             require(len(bad) == len(plan["entries"]), "mixed publisher intent requires a new selection")

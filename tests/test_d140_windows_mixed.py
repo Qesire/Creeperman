@@ -42,6 +42,15 @@ def test_live_reader_keeps_old_heartbeat_while_business_receipt_survives(tmp_pat
     current = decode(path.read_bytes())
     assert current["last"]["state"] == "working"
     assert current["heartbeat_conflicts"] == current["sample"] == current["requests"] == 1
+    next_row = dict(completed(),task_id="7"*64,attempt_id="8"*32,slot=2)
+    next_file = next_row["task_id"]+".json"
+    (tmp_path/"watch"/next_file).touch()
+    activity.last = 0
+    activity(next_row)
+    assert decode((deposit.parent/next_file).read_bytes())["out"]["attempt_id"] == next_row["attempt_id"]
+    current = decode(path.read_bytes())
+    assert current["sample"] == current["requests"] == current["used_slots"] == 2
+    assert current["heartbeat_conflicts"] == 1
 
 
 def conflict(code):
@@ -91,3 +100,77 @@ def test_replayed_deposit_cannot_be_replaced(tmp_path):
     with pytest.raises(ValueError, match="conflicting deposit"):
         activity(dict(completed(), attempt_id="9"*32))
     assert deposit.read_bytes() == saved
+
+
+def test_current_worker_check_starts_without_previous_launcher_or_pulse(tmp_path):
+    """A disposable release tree with only the declared Python modules and wheel assets."""
+    import shutil
+    import subprocess
+    import sys
+    import tomllib
+    import zipfile
+    from creeperman.d140 import native
+    from creeperman.d140.common import save, sha
+    from creeperman.d140.outbox import Outbox
+
+    root = Path(__file__).resolve().parents[1]
+    installed, wheel = tmp_path/"installed", tmp_path/"fixture.whl"
+    package = root/"src/creeperman"
+    settings = tomllib.loads((root/"pyproject.toml").read_text(encoding="utf8"))["tool"]["setuptools"]
+    modules = list(package.rglob("*.py"))
+    resources = [file for name,patterns in settings["package-data"].items() for pattern in patterns
+                 for file in (root/"src"/Path(*name.split("."))).glob(pattern)]
+    with zipfile.ZipFile(wheel,"x") as z:
+        for src in modules + resources:
+            relative = src.relative_to(root/"src")
+            target = installed/relative
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(src,target)
+            z.write(target,relative.as_posix())
+        for directory,files in settings["data-files"].items():
+            for name in files:
+                src = root/name
+                target = installed/directory/src.name
+                target.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(src,target)
+                z.write(target,"creeperman-0.2.0.data/data/"+directory+"/"+src.name)
+    package_info = installed/"creeperman-0.2.0.dist-info"
+    package_info.mkdir()
+    (package_info/"METADATA").write_text("Name: creeperman\nVersion: 0.2.0\n",encoding="utf8")
+    (package_info/"RECORD").write_text("share/creeperman/scripts/d139/autosupply61/SHA256SUMS,,\n",encoding="utf8")
+    launcher = tmp_path/"windows_mixed.py"
+    shutil.copyfile(Path(mixed.__file__), launcher)
+    cfg, original, staged = tmp_path/"worker.json", tmp_path/"journal/original.json", tmp_path/"staged.json"
+    pin = sha(wheel)
+    token = tmp_path/"fixture.token"
+    token.write_bytes(b"synthetic-offline-check")
+    cap = "periodical"
+    parser = native.version(cap)
+    adapter = native.adapter(dict(format=cap,parser_version=parser))
+    settings = dict(role="worker",node_id="synthetic-worker",data_kind="recorded",push=True,capabilities=[cap],
+                    baseline_authority="b"*64,baseline_index="unused",state=str(tmp_path/"state"),
+                    control=dict(origin="https://offline.invalid",token_file=str(token)))
+    save(cfg,settings)
+    save(original,dict(settings,state=str(original.parent/"state")))
+    save(tmp_path/"journal-transfer.json",dict(previous=sha(original),transfer=True))
+    save(staged,dict(sha256=pin,modules=len(modules),adapters={adapter:parser}))
+    Outbox(tmp_path/"state",settings["node_id"],settings["data_kind"],soft=1000,hard=2000,reserve=0)
+    # No inherited PYTHONPATH or launcher directories. Check mode must not
+    # claim work or even create a control connection.
+    bootstrap = """
+import runpy,sys
+from pathlib import Path
+def offline(event,args):
+    if event in ('socket.connect','socket.getaddrinfo'):
+        raise AssertionError('network in offline worker check')
+sys.addaudithook(offline)
+sys.path.insert(0, str(Path('installed').resolve()))
+runpy.run_path('windows_mixed.py',run_name='__main__')
+"""
+    args = [sys.executable,"-IB","-c",bootstrap,"check","--config",str(cfg),"--original",str(original),
+            "--wheel",str(wheel),"--staged",str(staged),"--release",pin,
+            "--authority",settings["baseline_authority"],"--config-sha256",sha(cfg),"--token-sha256",sha(token)]
+    result = subprocess.run(args,cwd=tmp_path,capture_output=True,text=True,timeout=90)
+    assert result.returncode == 0, result.stderr
+    assert "verified Windows worker "+pin[:12] in result.stdout
+    assert not (tmp_path/"activity.json").exists()

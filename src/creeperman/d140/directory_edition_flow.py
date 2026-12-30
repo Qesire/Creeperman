@@ -42,6 +42,13 @@ def permitted(family, url):
             historical_review.identify(url) == ("review_required", (parser.RECIPE,)))
 
 
+def coverage(db):
+    """The ledger owns proof selection. Legacy ledgers have no per-proof holds."""
+    current = db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='discovery_covered'").fetchone()
+    source = "discovery_covered" if current else "discovery_seen"
+    return set(map(tuple,db.execute("SELECT year,hostname FROM " + source)))
+
+
 def eligible(family, entry, year, index):
     """The edition compiler has already established family, receipt and year."""
     from .directory_pattern import direct_issue
@@ -208,15 +215,7 @@ class Flow:
                 calendar = directory_replay.verified_page(db,decode(path.read_bytes()))
             require(calendar[1]["url"]==root,"wrong calendar")
         with portal.readonly(self.ledger) as db:
-            seen = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen")))
-        candidates = historical_review.PARSERS[family].entries(url,raw)
-        if not candidates:
-            self.update(job,"unmatched","no dated listing")
-            return []
-        if all((p["year"],p["selector"]["hostname"]) in seen or
-               context.index.contains(p["year"],p["selector"]["hostname"]) for p in candidates):
-            self.update(job,"covered",len(candidates))
-            return []
+            seen = coverage(db)
         packets = directory_replay.packets_for(self.inbox,parts)
         try:
             plans, stats = compiler.compile_plans(packets, raw, context, self.pin, seen,
@@ -225,6 +224,12 @@ class Flow:
             if calendar is None:
                 raise
             self.update(job,"changed",str(exc))
+            return []
+        if not plans and (stats.get("baseline") or stats.get("accepted")):
+            self.update(job,"covered",stats["matched"])
+            return []
+        if not stats.get("matched"):
+            self.update(job,"unmatched","no dated listing")
             return []
         return self.stage(job,context,packets,plans,stats,seen)
 
@@ -241,7 +246,7 @@ class Flow:
         require(parts and parts[0]["batch_id"]==job["batch"],"incomplete daily receipt")
         packets = directory_replay.packets_for(self.inbox,parts)
         with portal.readonly(self.ledger) as db:
-            seen = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen")))
+            seen = coverage(db)
         plans, stats = compiler.compile_plans(packets,None,ctx,self.pin,seen,reviewer=LABEL,
                                              receipt=None,calendar=calendar)
         if not stats["matched"]:

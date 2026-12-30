@@ -2,6 +2,8 @@
 from contextlib import closing
 from hashlib import sha256
 from itertools import islice
+from pathlib import Path
+import sqlite3
 import time
 
 from . import checkpoint, edition_awards, portal, printed_sites, review_store
@@ -18,10 +20,68 @@ CREATE INDEX IF NOT EXISTS printed_outbox ON printed(approval) WHERE pending IS 
 CREATE TABLE IF NOT EXISTS printed_cursor(
   recipe TEXT, lane TEXT, last INTEGER, anchor TEXT, ceiling INTEGER,
   turn INTEGER DEFAULT 0, PRIMARY KEY(recipe,lane));
+CREATE TABLE IF NOT EXISTS printed_origin_cursor(recipe TEXT PRIMARY KEY, last INTEGER, anchor TEXT);
+CREATE TABLE IF NOT EXISTS printed_hints(
+  recipe TEXT,batch TEXT,version TEXT,seq INTEGER,
+  PRIMARY KEY(recipe,batch,version));
+CREATE INDEX IF NOT EXISTS printed_priority ON printed_hints(recipe,seq);
+CREATE INDEX IF NOT EXISTS printed_retries ON printed(recipe,next) WHERE status NOT IN ('fresh','queued');
 """
 
 
-def _schedule(inbox, journal, result):
+def _prioritize(inbox, journal, followup, now, result):
+    """Use the optional origin index once, then only new receipt ranges.
+
+    Any explicit URL in the issue year outside covered A deserves a prompt
+    original check. Neither a projection nor a first mention is proof.
+    """
+    recipe = printed_sites.RECIPE
+    if followup is None or not Path(followup).is_file():
+        return
+    with portal.readonly(journal) as db:
+        previous = db.execute("SELECT last,anchor FROM printed_origin_cursor WHERE recipe=?", (recipe,)).fetchone()
+    with portal.readonly(inbox.path) as box:
+        box.execute("ATTACH DATABASE ? AS annual", (Path(followup).resolve().as_uri()+"?mode=ro",))
+        end, anchor = box.execute("SELECT last,anchor FROM annual.progress WHERE id=1").fetchone()
+        if previous and previous[0] >= end:
+            return
+        require(checkpoint._anchor(box, end) == anchor, "different annual review history")
+        if previous:
+            require(checkpoint._anchor(box, previous[0]) == previous[1], "different annual cursor")
+        ledger = inbox.root/"authority/ledger.sqlite"
+        box.execute("ATTACH DATABASE ? AS ledger", (ledger.resolve().as_uri()+"?mode=ro",))
+        view = box.execute("SELECT 1 FROM ledger.sqlite_master WHERE type='view' AND name='discovery_covered'")
+        coverage = "discovery_covered" if view.fetchone() else "discovery_seen"
+        # The first scan reads the sparse explicit locators. Subsequent
+        # scans start at the receipt rowid and probe origins(batch,version).
+        if previous:
+            source = """reviews r CROSS JOIN annual.origins o
+                        ON o.batch=r.batch_id AND o.version=r.version"""
+        else:
+            source = """annual.origins o CROSS JOIN reviews r
+                        ON r.batch_id=o.batch AND r.version=o.version"""
+        rows = box.execute(f"""SELECT DISTINCT o.batch,o.version,r.rowid
+            FROM {source}
+            CROSS JOIN annual.targets t ON t.id=o.target
+            CROSS JOIN incoming i ON i.batch_id=o.batch
+            WHERE o.literal=1 AND r.rowid>? AND r.rowid<=?
+              AND i.state='PROCESSED' AND r.result=i.result
+              AND json_extract(i.entry,'$.task.format')='periodical'
+              AND json_extract(i.entry,'$.task.edition.year')=t.year
+              AND NOT EXISTS(SELECT 1 FROM ledger.{coverage} s WHERE s.hostname=t.hostname AND s.year=t.year)
+            """, (previous[0] if previous else 0, end)).fetchall()
+    with database(journal, write=True) as db:
+        db.executemany("""INSERT OR IGNORE INTO printed VALUES(?,?,?,'queued',?,0,NULL,NULL)""",
+                       ((b,v,recipe,now) for b,v,_ in rows))
+        db.executemany("""INSERT OR IGNORE INTO printed_hints
+                         SELECT recipe,batch,version,? FROM printed
+                         WHERE recipe=? AND batch=? AND version=? AND status IN ('fresh','queued')""",
+                       ((seq,recipe,b,v) for b,v,seq in rows))
+        db.execute("INSERT OR REPLACE INTO printed_origin_cursor VALUES(?,?,?)", (recipe,end,anchor))
+    result["hint_batches"] = len(rows)
+
+
+def _schedule(inbox, journal, result, followup=None):
     """Advance live arrivals and historical receipts independently.
 
     The first pass starts with the newest page and one page of older work.
@@ -30,6 +90,11 @@ def _schedule(inbox, journal, result):
     """
     recipe = printed_sites.RECIPE
     now = time.time()
+    try:
+        _prioritize(inbox, journal, followup, now, result)
+    except (OSError, ValueError, TypeError, sqlite3.Error) as error:
+        # A missing or incompatible annual projection never closes a receipt.
+        result["hint_error"] = type(error).__name__
     with database(journal, write=True) as db, portal.readonly(inbox.path) as box:
         if not db.execute("SELECT 1 FROM printed_cursor WHERE recipe=?", (recipe,)).fetchone():
             cut = box.execute("""SELECT coalesce(max(rowid),0) FROM reviews
@@ -91,26 +156,37 @@ def _rank(inbox, batch, version, segment):
 
 
 def _offers(inbox, journal, now, deadline, result):
-    """Alternate fresh work with older work and due retries in bounded groups."""
+    """Rotate hints, fresh work, FIFO history and retries, lending unused slots."""
     receipts = edition_awards.paths(inbox)
+    order = (0,1,0,2,0,3)
     with database(journal, write=True) as db:
-        old_first, = db.execute("SELECT turn FROM printed_cursor WHERE recipe=? AND lane='queued'",
+        turn, = db.execute("SELECT turn FROM printed_cursor WHERE recipe=? AND lane='queued'",
                                 (printed_sites.RECIPE,)).fetchone()
-        db.execute("UPDATE printed_cursor SET turn=1-turn WHERE recipe=? AND lane='queued'",
-                   (printed_sites.RECIPE,))
+        db.execute("UPDATE printed_cursor SET turn=? WHERE recipe=? AND lane='queued'",
+                   ((turn+1)%len(order),printed_sites.RECIPE))
+    order = order[turn:] + order[:turn]
     # A read snapshot prevents a just-requeued reservation from looping this turn.
     with portal.readonly(journal) as db:
-        lanes = [db.execute(f"""SELECT batch,version,approval FROM printed
-                  WHERE recipe=? AND next<=? AND status{op}'fresh' ORDER BY next,rowid""",
-                  (printed_sites.RECIPE, now)) for op in ("=", "<>")]
+        args = printed_sites.RECIPE, now
+        direction = "DESC" if turn//2%2 else "ASC"
+        lanes = [db.execute(f"""SELECT p.batch,p.version,p.approval FROM printed_hints h
+                 CROSS JOIN printed p USING(recipe,batch,version) WHERE h.recipe=? AND p.next<=?
+                 AND p.status IN ('fresh','queued') ORDER BY h.seq {direction}""", args)]
+        lanes.extend(db.execute(f"""SELECT p.batch,p.version,p.approval FROM printed p
+                  WHERE recipe=? AND next<=? AND status='{status}'
+                  AND NOT EXISTS (SELECT 1 FROM printed_hints h WHERE h.recipe=p.recipe
+                    AND h.batch=p.batch AND h.version=p.version) ORDER BY next,rowid""", args)
+                  for status in ("fresh", "queued"))
+        lanes.append(db.execute("""SELECT batch,version,approval FROM printed
+                    WHERE recipe=? AND next<=? AND status NOT IN ('fresh','queued') ORDER BY next,rowid""", args))
         while time.monotonic() < deadline:
-            pages = [list(islice(rows, 12)) for rows in lanes]
+            pages = [list(islice(rows, n)) for rows,n in zip(lanes,(12,6,6,6))]
             if not any(pages):
                 break
-            groups = [[], []]
+            groups = [[], [], [], []]
             empty = []
             with portal.readonly(inbox.path) as box:
-                for group, page in zip(groups, pages):
+                for lane, (group, page) in enumerate(zip(groups, pages)):
                     for b, v, key in page:
                         if time.monotonic() >= deadline:
                             break
@@ -125,7 +201,9 @@ def _offers(inbox, journal, now, deadline, result):
                         if not row:
                             result["remaining"] -= 1
                             continue
-                        strength = _rank(inbox, b, v, row[0])
+                        # Hinted packets go straight to the full, authenticated
+                        # reader, avoiding a second decompression just to sort.
+                        strength = 1 if lane == 0 else _rank(inbox, b, v, row[0])
                         if strength:
                             group.append((strength, b, v))
                         else:
@@ -136,19 +214,13 @@ def _offers(inbox, journal, now, deadline, result):
                         WHERE batch=? AND version=? AND recipe=?""", empty)
                 result["checked"] += len(empty)
                 result["no_web"] += len(empty)
-            if old_first:
-                groups.reverse()
-            for group in groups:
-                # Even when only a single approval fits, rotate an oldest
-                # receipt ahead of high-volume packets on alternate turns.
-                oldest = group.pop(0) if old_first and group else None
-                group.sort(key=lambda r: r[0])
-                if oldest:
-                    group.append(oldest)
+            groups[1].sort(key=lambda r: -r[0])
             while any(groups):
-                for group in groups:
+                for lane in order:
+                    group = groups[lane]
                     if group:
-                        _, b, v = group.pop()
+                        _, b, v = group.pop(0)
+                        result["offered"][lane] += 1
                         yield b, v
 
 
@@ -156,9 +228,11 @@ class _Published:
     """Probe A by its primary key instead of loading the whole ledger per turn."""
     def __init__(self, db):
         self.db = db
+        current = db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='discovery_covered'").fetchone()
+        self.source = "discovery_covered" if current else "discovery_seen"
 
     def __contains__(self, key):
-        return self.db.execute("SELECT 1 FROM discovery_seen WHERE year=? AND hostname=?", key).fetchone() is not None
+        return self.db.execute("SELECT 1 FROM " + self.source + " WHERE year=? AND hostname=?", key).fetchone() is not None
 
 
 def submit(inbox, context, frozen, followup, journal, approved, *, limit, seconds):
@@ -166,7 +240,7 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
 
     Processing is per immutable receipt version. Drain an interrupted outbox
     before compiling new plans, including after an updated rule release.
-    Keep the followup parameter for callers using the previous timer API.
+    An optional annual projection changes only the order of original checks.
     """
     from .common import save
     deadline = time.monotonic() + seconds
@@ -181,8 +255,8 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
     for key, raw in waiting:
         flush(key, decode(raw))
     result = dict(more_reviews=False, checked=0, no_web=0, entries=0, approvals=0,
-                  retried=len(waiting), errors={})
-    now = _schedule(inbox, journal, result)
+                  retried=len(waiting), errors={}, hint_batches=0, offered=[0,0,0,0])
+    now = _schedule(inbox, journal, result, followup)
     if not result["remaining"]:
         return result
     pending = list(edition_awards._pending(inbox,approved))
@@ -226,6 +300,8 @@ def submit(inbox, context, frozen, followup, journal, approved, *, limit, second
             with database(journal,write=True) as db:
                 db.execute("INSERT OR REPLACE INTO printed VALUES(?,?,?,?,?,?,?,?)",
                            (b,v,printed_sites.RECIPE,status,due,count,key,wire(plan) if plan else None))
+                db.execute("DELETE FROM printed_hints WHERE recipe=? AND batch=? AND version=?",
+                           (printed_sites.RECIPE,b,v))
             if plan:
                 flush(key,plan)
                 reserved.update((plan["spec"]["edition_year"],e["selector"]["hostname"]) for e in plan["entries"])
@@ -262,7 +338,7 @@ def run(home):
         require(not ctx.diagnostics and ctx.policy_sha256==binding["policy_sha256"]
                 and ctx.binding==binding["authority"] and ctx.rule_version==binding["rule_version"],
                 "unbound review context")
-        result=submit(inbox,ctx,pin,None,home/"flow.sqlite",approved,
+        result=submit(inbox,ctx,pin,root.parent/"annual/followup.sqlite",home/"flow.sqlite",approved,
                       limit=ctl.get("group",24),seconds=40)
         save(home/"printed-status.json",dict(at=time.time(),recipe=printed_sites.RECIPE,**result),replace=True)
         return result

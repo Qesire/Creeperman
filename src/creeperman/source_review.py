@@ -478,6 +478,9 @@ def _integrity(hostname, year, context):
         return None
     suffix = hostname.rsplit(".", 1)[-1]
     if suffix in context.tlds:
+        from .d140.directory_pattern import predates_delegation
+        if predates_delegation(hostname, year):
+            return "predates_tld_delegation"
         return None
     old = context.historical_tlds.get(suffix)
     if old and type(year) is int and old["from_year"] <= year <= old["through_year"]:

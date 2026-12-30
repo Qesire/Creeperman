@@ -90,6 +90,29 @@ CREATE TABLE IF NOT EXISTS discovery_batch_receipts(
 CREATE TABLE IF NOT EXISTS discovery_reviewed_records(
  batch_id TEXT,hostname TEXT,year INTEGER,evidence_id TEXT,record TEXT NOT NULL,
  PRIMARY KEY(batch_id,hostname,year,evidence_id));
+CREATE INDEX IF NOT EXISTS discovery_evidence_key ON discovery_reviewed_records(hostname,year,batch_id);
+CREATE TABLE IF NOT EXISTS discovery_evidence_pending(
+ hostname TEXT,year INTEGER,PRIMARY KEY(hostname,year)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS discovery_evidence_events(
+ hostname TEXT,year INTEGER,revision INTEGER,batch_id TEXT NOT NULL,evidence_id TEXT NOT NULL,
+ previous_batch TEXT NOT NULL,previous_evidence_id TEXT NOT NULL,reason TEXT NOT NULL,
+ policy_sha256 TEXT NOT NULL,PRIMARY KEY(hostname,year,revision)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS discovery_evidence_holds(
+ hostname TEXT,year INTEGER,record_sha256 TEXT,revision INTEGER NOT NULL,batch_id TEXT NOT NULL,
+ evidence_id TEXT NOT NULL,reasons TEXT NOT NULL,report_sha256 TEXT NOT NULL,
+ PRIMARY KEY(hostname,year,record_sha256)) WITHOUT ROWID;
+-- First credit is permanent. A hold applies to the selected proof alone.
+CREATE VIEW IF NOT EXISTS discovery_covered AS
+ SELECT s.hostname,s.year FROM discovery_seen s
+ WHERE NOT EXISTS (
+   SELECT 1 FROM discovery_evidence_holds h
+   LEFT JOIN discovery_evidence_events e
+     ON e.hostname=h.hostname AND e.year=h.year AND e.revision=(
+        SELECT max(t.revision) FROM discovery_evidence_events t
+        WHERE t.hostname=h.hostname AND t.year=h.year)
+   WHERE h.hostname=s.hostname AND h.year=s.year
+     AND h.batch_id=coalesce(e.batch_id,s.first_batch)
+     AND (e.evidence_id IS NULL OR h.evidence_id=e.evidence_id));
 """
 
 
@@ -556,8 +579,17 @@ class LivePolicy:
             raise ValueError("retained settlement receipt changed")
         self.db.execute("INSERT OR IGNORE INTO discovery_batch_receipts VALUES(?,?,?,?)",(batch_id,*retained))
         self.db.execute("UPDATE discovery_batch_receipts SET records_sha256=? WHERE batch_id=? AND records_sha256 IS NULL",(retained[2],batch_id))
-        self.db.execute(f"""INSERT OR IGNORE INTO discovery_reviewed_records
-            SELECT ?,hostname,year,evidence_id,record FROM {stage}.records ORDER BY seq""", (batch_id,))
+        inserted = self.db.execute(f"""INSERT OR IGNORE INTO discovery_reviewed_records
+            SELECT ?,hostname,year,evidence_id,record FROM {stage}.records ORDER BY seq""", (batch_id,)).rowcount
+        # Eligibility can improve without a new key. Only approved settlement
+        # keys (never stray sidecar rows) enter the choice of current evidence.
+        if inserted:
+            self.db.execute(f"""INSERT OR IGNORE INTO discovery_evidence_pending
+                SELECT k.hostname,k.year FROM {stage}.keys k
+                CROSS JOIN discovery_seen s ON s.hostname=k.hostname AND s.year=k.year
+                WHERE s.first_batch<>? OR EXISTS (
+                    SELECT 1 FROM {stage}.records r WHERE r.hostname=k.hostname AND r.year=k.year
+                    LIMIT 1 OFFSET 1)""", (batch_id,))
 
     def summary(self):
         amounts = [Decimal(r[0]) for r in self.db.execute("SELECT net_eed FROM discovery_batches WHERE prior=0")]

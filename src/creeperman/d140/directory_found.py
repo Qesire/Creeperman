@@ -202,7 +202,7 @@ def process(owner,parser,context,candidates):
     node = cli.Node("frontier.json")
     release = sha(Path(patterns.__file__))
     with portal.readonly(owner.ledger) as db:
-        prior = {tuple(r) for r in db.execute("SELECT year,hostname FROM discovery_seen")}
+        prior = flow.coverage(db)
     with closing_context(owner) as access:
         for row in candidates:
             if probes.paused():
@@ -222,8 +222,8 @@ def process(owner,parser,context,candidates):
                 if not rows:
                     probes.update(row,"no_rule",release)
                     continue
-                pairs = [(e["year"],e["selector"]["hostname"]) for e in rows
-                         if patterns.direct_issue(e,e["year"]) is None]
+                pairs = {(e["year"],e["selector"]["hostname"]) for e in rows
+                         if patterns.direct_issue(e,e["year"]) is None}
                 if not pairs:
                     probes.update(row,"filtered",release+":unbound or conflicting dated listing")
                     continue

@@ -38,6 +38,85 @@ CREATE TABLE IF NOT EXISTS source_reviewed_publication_batches(
 """
 
 
+def _has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+
+
+def _selected_records(db, revision=None):
+    """Project one receipt per key as of the specified publication, including pre-upgrade A."""
+    as_of = "" if revision is None else """JOIN source_reviewed_publication_batches p
+        ON p.batch_id=s.first_batch AND p.revision<=:revision"""
+    params = {"revision": revision}
+    choice, batch, evidence = "", "s.first_batch", ""
+    if _has_table(db, "discovery_evidence_events"):
+        choice = """LEFT JOIN discovery_evidence_events e ON e.hostname=s.hostname AND e.year=s.year
+            AND e.revision=(SELECT max(v.revision) FROM discovery_evidence_events v
+                WHERE v.hostname=s.hostname AND v.year=s.year AND (:revision IS NULL OR v.revision<=:revision))"""
+        batch = "coalesce(e.batch_id,s.first_batch)"
+        evidence = "AND (e.batch_id IS NULL OR r.evidence_id=e.evidence_id)"
+    return db.execute(f"""SELECT min(r.record),s.hostname,s.year FROM discovery_seen s
+        {as_of} {choice} JOIN discovery_reviewed_records r
+        ON r.batch_id={batch} AND r.hostname=s.hostname AND r.year=s.year {evidence}
+        GROUP BY s.hostname,s.year ORDER BY s.hostname,s.year""", params)
+
+
+def _evidence_issue(row, context, authority=None):
+    from .competition_export import _classify
+    from .d140.directory_pattern import predates_delegation
+    if not row.get("review_policy_sha256"):
+        return "review_policy_fingerprint_required"
+    # Even an older writer classifier must not treat a manifest ID as
+    # replayed bytes. The independent export verifier owns those assets.
+    if row.get("evidence_type") == "archive_replay":
+        return "archive_replay_assets_required"
+    if context is not None:
+        authority = authority or (context.binding or {}).get("id") or row.get("authority")
+        lane, why = _classify(row, authority, context, policy_sha256=context.policy_sha256)
+        if lane != "main":
+            return why or "outside_core_year"
+        if context.rule_version and row.get("rule_version") != context.rule_version:
+            return "review_rule_version_mismatch"
+    if predates_delegation(row["hostname"], row["year"]):
+        return "predates_tld_delegation"
+    if not (row.get("record_locator") and row.get("date_semantics") and row.get("source_sha256")):
+        return "missing_qualified_evidence_locator"
+    ref = row.get("source_ref")
+    if ref is not None and (not isinstance(ref, dict) or ref.get("sha256") != row["source_sha256"]):
+        return "original_reference_mismatch"
+    if row.get("source_path"):
+        try:
+            path = Path(row["source_path"])
+            if not path.is_absolute() or not path.is_file() or sha(path) != row["source_sha256"]:
+                return "original_material_unverified"
+        except (OSError, ValueError, TypeError):
+            return "original_material_unverified"
+    if not (ref or row.get("source_path") or row.get("source_url") or row.get("original_location")):
+        return "original_reference_required"
+    return None
+
+
+def reviewed_holds(db, *, context=None, revision=None):
+    """Read-only exact host/year repair targets. Does not change A or imply a new award."""
+    if not _has_table(db, "discovery_seen"):
+        return set()
+    if not _has_table(db, "discovery_reviewed_records"):
+        return {tuple(r) for r in db.execute("SELECT hostname,year FROM discovery_seen")}
+    held = set()
+    if _has_table(db, "discovery_evidence_holds"):
+        held = {tuple(r) for r in db.execute(
+            """SELECT hostname,year,record_sha256 FROM discovery_evidence_holds
+                WHERE ? IS NULL OR revision<=?""", (revision, revision))}
+    keys = """SELECT s.hostname,s.year FROM discovery_seen s"""
+    if revision is not None:
+        keys += " JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch AND p.revision<=:revision"
+    pending = {tuple(r) for r in db.execute(keys, {"revision": revision})}
+    for raw, hostname, year in _selected_records(db, revision):
+        if (not _evidence_issue(json.loads(raw), context) and
+                (hostname, year, hashlib.sha256(raw.encode()).hexdigest()) not in held):
+            pending.discard((hostname, year))
+    return pending
+
+
 def _configuration(config):
     if isinstance(config, (str, Path)):
         path = Path(config).resolve()
@@ -408,11 +487,8 @@ class Coordinator:
                 if values is not None:
                     values["b_overlap_keys"] += 1
                 continue
-            if row.get("disposition") == "already_reviewed" and self.f.db.execute(
-                    "SELECT 1 FROM discovery_seen WHERE hostname=? AND year=?", (row["hostname"], row["year"])).fetchone():
-                if values is not None:
-                    intrinsic(row)
-                continue
+            # An already-paid key can still furnish a better proof. Keep its
+            # verified decision; discovery_seen alone decides the first award.
             decision = row.get("decision") or {}
             if (decision.get("hostname") != row.get("hostname") or decision.get("year") != row.get("year")
                     or decision.get("review_policy_sha256") != self.review.policy_sha256
@@ -870,11 +946,173 @@ class Coordinator:
         return {**pending["pointer"], "delta": delta}
 
     def _publication_rows(self, *, revision=None):
-        condition = "" if revision is None else "JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch AND p.revision<=?"
-        return self.f.db.execute(f"""SELECT min(r.record),s.hostname,s.year FROM discovery_seen s JOIN discovery_reviewed_records r
-            ON r.batch_id=s.first_batch AND r.hostname=s.hostname AND r.year=s.year
-            {condition} GROUP BY s.hostname,s.year ORDER BY s.hostname,s.year""",
-            () if revision is None else (revision,))
+        return _selected_records(self.f.db, revision)
+
+    def _incumbent(self, key, revision=None):
+        db = self.f.db
+        event = db.execute("""SELECT batch_id,evidence_id FROM discovery_evidence_events
+            WHERE hostname=? AND year=? AND (? IS NULL OR revision<=?) ORDER BY revision DESC LIMIT 1""",
+            (*key, revision, revision)).fetchone()
+        if event:
+            row = db.execute("""SELECT batch_id,evidence_id,record FROM discovery_reviewed_records
+                WHERE hostname=? AND year=? AND batch_id=? AND evidence_id=?""", (*key, *event)).fetchone()
+        else:
+            row = db.execute("""SELECT r.batch_id,r.evidence_id,r.record FROM discovery_seen s
+                JOIN discovery_reviewed_records r ON r.batch_id=s.first_batch
+                AND r.hostname=s.hostname AND r.year=s.year WHERE s.hostname=? AND s.year=?
+                ORDER BY r.record LIMIT 1""", key).fetchone()
+        if not row:
+            raise ValueError("selected evidence missing from retained records")
+        return row
+
+    def _station_holds(self):
+        """Only the recorded controller's fenced writer consumes its local station report."""
+        root = Path.cwd() / "state/consumer"
+        authority = root / "authority"
+        if (self.data_kind != "recorded" or self.source_db != authority/"ledger.sqlite"
+                or Path(self.assets["reviewed_pointer"]) != authority/"current-reviewed.json"
+                or not (root/"WRITER").is_file() or (root/"WRITER").is_symlink()):
+            return
+        path = Path.cwd() / "private/cloud/search-factory/frozen-audit.json"
+        if not path.is_file() or path.is_symlink():
+            return
+        def identity():
+            info = path.stat()
+            return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, self.review.policy_sha256]
+        stamp = identity()
+        old = self._meta("station_audit") or {}
+        if old.get("stamp") == stamp:
+            return
+        frozen = authority/"frozen.json"
+        pin = json.loads(frozen.read_bytes())
+        if (json.loads((root/"WRITER").read_bytes()).get("freeze") != sha(frozen)
+                or pin.get("authority") != self.binding or pin.get("data_kind") != self.data_kind
+                or pin.get("rule_version") != self.rule_version or pin.get("policy_sha256") != self.review.policy_sha256):
+            raise ValueError("station writer differs from frozen review authority")
+        try:
+            report = json.loads(path.read_bytes())
+            if stamp != identity():
+                return
+            # Only evidence, authority and snapshot identity matter. A new
+            # observation time must not trigger another replay of the same A.
+            basis = fingerprint([report.get(k) for k in ("revision","ledger_sha256","policy_sha256",
+                                                         "station_checked","count","quarantine")])
+            if old.get("basis") == basis:
+                status = dict(old, stamp=stamp)
+            else:
+                inserted = self.reconcile_reviewed(report)
+                status = dict(stamp=stamp, basis=basis, revision=report["revision"], inserted=inserted)
+        except (KeyError, TypeError, AttributeError, ValueError) as error:
+            # An incomplete or foreign observation cannot mutate evidence or
+            # stop independent settlements. A replaced report is retried.
+            status = dict(stamp=stamp, rejected=type(error).__name__, reason=str(error)[:180])
+        with self.f.db:
+            self._meta("station_audit", status)
+
+    def reconcile_reviewed(self, report):
+        """Bind a frozen audit to its own immutable publication, even after pointer turnover."""
+        db = self.f.db
+        pointer = Path(self.assets["reviewed_pointer"])
+        with collector_lock(pointer, wait=True), db:
+            head = json.loads(pointer.read_bytes())
+            revision = report.get("revision")
+            if (self._meta("pending_publication") or self._meta("published_revision") != head["revision"]
+                    or report.get("station_checked") is not True or type(revision) is not int
+                    or revision > head["revision"] or head["sha256"] != self._meta("published_sha256")
+                    or report.get("policy_sha256") != self.review.policy_sha256
+                    or head["authority"] != self.binding["id"] or not isinstance(report.get("quarantine"), list)):
+                raise ValueError("quarantine not bound to current ledger and review policy")
+            history = db.execute("""SELECT sha256,host_years FROM source_reviewed_publications
+                WHERE revision=?""", (revision,)).fetchone()
+            if (not history or history[0] != report.get("ledger_sha256")
+                    or report.get("count", history[1]) != history[1]
+                    or revision == head["revision"] and history[0] != head["sha256"]):
+                raise ValueError("quarantine publication mismatch")
+            # Historical files may have been pruned. Rebuild the exact byte
+            # stream once before binding legacy rows without record_sha256.
+            check, count = hashlib.sha256(), 0
+            for raw, _, _ in self._publication_rows(revision=revision):
+                check.update(raw.encode())
+                count += 1
+            if check.hexdigest() != history[0] or count != history[1]:
+                raise ValueError("quarantine snapshot cannot be reproduced")
+            digest = fingerprint(json.loads(json.dumps(report, default=str)))
+            inserted = 0
+            db.execute("BEGIN IMMEDIATE")
+            for item in report["quarantine"]:
+                key = item["host"], item["year"]
+                reasons = item.get("reasons")
+                if (not isinstance(reasons, list) or not reasons or not all(isinstance(r, str) and r.strip() for r in reasons)
+                        or not db.execute("""SELECT 1 FROM discovery_seen s JOIN source_reviewed_publication_batches p
+                        ON p.batch_id=s.first_batch WHERE s.hostname=? AND s.year=? AND p.revision<=?""",
+                        (*key, revision)).fetchone()):
+                    raise ValueError("invalid quarantine key or reasons")
+                batch, evidence, raw = self._incumbent(key, revision)
+                record_sha = hashlib.sha256(raw.encode()).hexdigest()
+                if (item.get("record_sha256", record_sha) != record_sha or item.get("batch", batch) != batch
+                        or str(item.get("evidence_id", evidence)) != evidence):
+                    raise ValueError("quarantine decision changed")
+                new = db.execute("""INSERT OR IGNORE INTO discovery_evidence_holds VALUES(?,?,?,?,?,?,?,?)""",
+                    (*key, record_sha, revision, batch, evidence, canonical(sorted(set(reasons))).decode(), digest)).rowcount
+                if new:
+                    inserted += new
+                    if self._incumbent(key)[2] == raw:
+                        db.execute("INSERT OR IGNORE INTO discovery_evidence_pending VALUES(?,?)", key)
+        return inserted
+
+    def _refresh_evidence(self):
+        """Apply only qualified repairs. One revision for an atomic set of replacements."""
+        db = self.f.db
+        if self._meta("indexed_evidence") and not db.execute("SELECT 1 FROM discovery_evidence_pending LIMIT 1").fetchone():
+            return
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._meta("indexed_evidence"):
+                db.execute("""INSERT OR IGNORE INTO discovery_evidence_pending
+                    SELECT r.hostname,r.year FROM discovery_reviewed_records r
+                    JOIN discovery_batch_keys k USING(batch_id,hostname,year)
+                    GROUP BY r.hostname,r.year HAVING count(*)>1""")
+                self._meta("indexed_evidence", True)
+            revision = self._revision() + 1
+            changed = False
+            verified = set()
+            for key in db.execute("SELECT hostname,year FROM discovery_evidence_pending"):
+                old_batch, old_id, raw = self._incumbent(key)
+                rejected = {r[0]: json.loads(r[1]) for r in db.execute("""SELECT record_sha256,reasons
+                    FROM discovery_evidence_holds WHERE hostname=? AND year=?""", key)}
+                problems = rejected.get(hashlib.sha256(raw.encode()).hexdigest())
+                why = ", ".join(problems) if problems else _evidence_issue(
+                    json.loads(raw), self.review, self.binding["id"])
+                if not why:
+                    continue
+                for batch, evidence, body, digest in db.execute("""SELECT r.batch_id,r.evidence_id,r.record,b.records_sha256
+                    FROM discovery_reviewed_records r JOIN discovery_batch_keys k USING(batch_id,hostname,year)
+                    JOIN discovery_batch_receipts b USING(batch_id) WHERE r.hostname=? AND r.year=?
+                    ORDER BY r.batch_id,r.evidence_id""", key):
+                    if body == raw or not digest or hashlib.sha256(body.encode()).hexdigest() in rejected:
+                        continue
+                    row = json.loads(body)
+                    if _evidence_issue(row, self.review, self.binding["id"]):
+                        continue
+                    if (row["hostname"], row["year"]) != tuple(key) or str(row["evidence_id"]) != evidence:
+                        raise ValueError("retained proof identity changed")
+                    if batch not in verified:
+                        actual = hashlib.sha256()
+                        for (record,) in db.execute("""SELECT record FROM discovery_reviewed_records
+                            WHERE batch_id=? ORDER BY hostname,year,evidence_id""", (batch,)):
+                            actual.update(record.encode())
+                        if actual.hexdigest() != digest:
+                            raise ValueError("replacement receipt digest changed")
+                        verified.add(batch)
+                    db.execute("INSERT INTO discovery_evidence_events VALUES(?,?,?,?,?,?,?,?,?)",
+                               (*key, revision, batch, evidence, old_batch, old_id, why, self.review.policy_sha256))
+                    changed = True
+                    break
+            if changed:
+                if not self.review.unchanged():
+                    raise ValueError("review policy changed during evidence repair")
+                db.execute("UPDATE discovery_policy_meta SET value=? WHERE key='reviewed_revision'", (str(revision),))
+            db.execute("DELETE FROM discovery_evidence_pending")
 
     def _prune_publications(self, current):
         """Reclaim only generated, exactly reconstructible snapshots, never prior A."""
@@ -922,7 +1160,8 @@ class Coordinator:
                 out.flush(); os.fsync(out.fileno())
             if result.hexdigest() != digest or count != row["host_years"]:
                 raise ValueError("retained receipts cannot reproduce the requested snapshot")
-            os.link(name, output)
+            from .store import publish_new_file
+            publish_new_file(Path(name), output)
             _sync_directory(output.parent)
             return {"sha256": digest, "host_years": count, "path": str(output)}
         finally:
@@ -932,6 +1171,8 @@ class Coordinator:
         """Coalesce publications; the shared SQLite award ledger stays current."""
         if recovered := self._recover_publication():
             return recovered
+        self._station_holds()
+        self._refresh_evidence()
         if self._meta("published_revision") == self._revision():
             return None
         if not force and time.time() - (self._meta("published_at") or 0) < self.publication_seconds:

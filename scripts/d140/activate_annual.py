@@ -45,11 +45,33 @@ def periodical_reader(installed, source):
     return before+"def edition_v3(task):"+split(source)[1]+"def compatible(task):"+after
 
 
+PROOF_MODULES = {"discovery_policy", "source_review", "source_settlement"}
+
+
+def proof_deployment(files, audit):
+    """Only permit the three-module migration after an isolated historical projection."""
+    verify(set(files) == PROOF_MODULES and audit and
+           audit["schema"] == "d141.offline-evidence-precheck.v1" and
+           audit["duplicate_publish"] is False and audit["new_income"] == 0 and
+           audit["membership"] > 0 and audit["controller_revision"] >= audit["audit_revision"] and
+           audit["still_held"] + audit["no_longer_held"] == audit["quarantine_keys"] and
+           audit["simulated_revision"] == audit["controller_revision"] + int(audit["simulated_replacements"] > 0)
+           and re.fullmatch("[0-9a-f]{64}", audit["first_credit_sha256"]),
+           "missing evidence projection")
+    pins = {k:sha(v.encode()) for k,v in files.items()}
+    verify(all(audit["modules"][k] == v for k,v in pins.items()), "different projection build")
+    return dict(audit, hashes=pins, checked=audit["membership"], entries=audit["membership"])
+
+
 def activate(launcher, expected, files, *, audit=None):
     if set(files)=={"annual_fair","annual_service"}:
         role="annual"
-    elif set(files) in ({"annual_queue","corroboration"},{"annual_fair"}):
+    elif set(files) in ({"annual_queue","corroboration"},{"annual_fair"},
+                         {"annual_fair","annual_queue","corroboration"}):
         role="annualplan"
+    elif set(files)==PROOF_MODULES:
+        role="writer"
+        audit=proof_deployment(files,audit)
     elif set(files) in ({"d140/native"}, {"source_review","source_directory_rules","d140/printed_sites",
                       "d140/directory_pattern","d140/publisher_directories","d140/edition_awards"}):
         role="writer"
@@ -74,6 +96,10 @@ def activate(launcher, expected, files, *, audit=None):
     verify(sha(wheel.read_bytes()) == pin.decode() and not wheel.is_symlink(),"base wheel changed")
     with zipfile.ZipFile(wheel) as z:
         members={k:z.read(k) for k in z.namelist() if not k.endswith("/")}
+    if set(files)==PROOF_MODULES:
+        for key in ("competition_export","d140.directory_pattern"):
+            verify(sha(members["creeperman/"+key.replace(".","/")+".py"])==audit["modules"][key],
+                   "wrong projection runtime")
     for module, source in files.items():
         key=("creeperman/" if role=="writer" else "creeperman/d140/")+module+".py"
         verify(key in members or module in {"d140/directory_pattern","d140/printed_sites"}, "unexpected addition")
