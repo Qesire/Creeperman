@@ -44,6 +44,16 @@ def replay(row, queue, network, binding):
     return "exact_cdx_replayed"
 
 
+def _published_rows(path,expected):
+    """Consume the exact ledger bytes once. Only a fully verified pass can return an audit."""
+    digest=hashlib.sha256()
+    with path.open("rb") as stream:
+        for line in stream:
+            digest.update(line)
+            yield json.loads(line)
+    require(digest.hexdigest()==expected,"publication changed")
+
+
 def audit(state=Path("state"), *, station=None, snapshot=None):
     root = state / "consumer/authority"
     pointer = decode((root / "current-reviewed.json").read_bytes()) if snapshot is None else snapshot[0]
@@ -64,15 +74,14 @@ def audit(state=Path("state"), *, station=None, snapshot=None):
                 "different review authority")
         publication = root / pointer["ledger"]
         require(publication.resolve().parent == root.resolve() and not publication.is_symlink(), "unsafe pointer")
-        raw = publication.read_bytes() if snapshot is None else snapshot[1].read_bytes()
-        require(hashlib.sha256(raw).hexdigest() == pointer["sha256"], "publication changed")
+        source = publication if snapshot is None else snapshot[1]
         seen = {(x[0],x[1]):x[2:] for x in ledger.execute(
             """SELECT s.hostname,s.year,s.prior,s.weight,j.revision FROM discovery_seen s
                LEFT JOIN source_reviewed_publication_batches j ON s.first_batch=j.batch_id""")}
         groups = defaultdict(lambda: [0,Decimal(0)])
         annual, holds, chronology = [], [], []
         published = {}
-        for row in map(json.loads, raw.splitlines()):
+        for row in _published_rows(source,pointer["sha256"]):
             host, year = row["hostname"], row["year"]
             prior, weight, revision = seen.pop((host,year))
             published[host,year]=revision

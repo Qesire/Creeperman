@@ -75,3 +75,22 @@ def test_historical_ranking_only_when_both_releases_match(publication):
         db.commit()
         save(home/"frozen.json",{"policy":"different"},replace=True)
         assert not check.verified(home,data,history=True)
+
+
+def test_audit_stream_preserves_exact_bytes(tmp_path,monkeypatch):
+    import hashlib
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"/"d140"))
+    from frozen_reconciliation import _published_rows
+    path=tmp_path/"release"
+    data=b'{"year":1999}\r\n{"year":2000}'
+    path.write_bytes(data)
+    pin=hashlib.sha256(data).hexdigest()
+    def no_copy(*_):
+        raise AssertionError("whole ledger in memory")
+    monkeypatch.setattr(Path,"read_bytes",no_copy)
+    assert list(_published_rows(path,pin))==[{"year":1999},{"year":2000}]
+    for changed in (data.replace(b"\r\n",b"\n"),data+b"\n",data.splitlines(keepends=True)[0]):
+        path.write_bytes(changed)
+        with pytest.raises(ValueError,match="publication changed"):
+            list(_published_rows(path,pin))

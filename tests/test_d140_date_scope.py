@@ -506,3 +506,33 @@ def test_no_title_vocabulary_needed_for_attributed_dated_list(verify):
     assert len(pattern.qualified_entries(URL,body.encode()))==1
     assert not pattern.qualified_entries(URL,items(1).encode())
     assert not pattern.qualified_entries(URL,body.replace("1999","2023").encode())
+
+
+@pytest.mark.parametrize("tag",["li","p","div"])
+@pytest.mark.parametrize("edition,lead",[
+    ("1999 edition — Beacon Web Directory","Website: "),
+    ("1999 edition — Beacon",""),("1999年版 星辰年鉴","网站：")])
+def test_explicit_address_and_publisher_edition_ignore_format(verify,tag,edition,lead):
+    addr="https://alpha.example.org:8080/chapter"
+    body=('<meta name="publisher" content="Beacon Society">'+f'<title>{edition}</title>'
+          f'<{tag}>{lead}<a href="{addr}"><code>{addr}</code></a></{tag}>')
+    row,=verify(body,10)
+    assert row["year"]==1999 and row["selector"]["hostname"]=="alpha.example.org"
+    assert pattern.qualified_entries(URL,body.encode())==[row]
+    assert not verify(body,9)
+    for altered in ("About the 1999 edition","Links to a book 1999 edition","2003 edition",
+                    "1999/2000 edition","© 1999","1999 edition</title><h1>2000 edition</h1><title>"):
+        assert not verify(body.replace(edition,altered),10)
+
+
+def test_edition_identity_does_not_depend_on_duplicating_a_list_tag(verify):
+    addr="https://alpha.example.org/"
+    title="<title>1999 edition — Beacon Web Directory</title>"
+    body=title+f'<p><a href="{addr}">{addr}</a></p>'
+    assert not verify(body,9)[0]["witness"]["publication"]["basis"]
+    row,=verify(body,10)
+    assert row["witness"]["publication"]["basis"]=="named_dated_directory"
+    assert pattern.qualified_entries(URL,body.encode())==[row]
+    assert not verify(body.replace("<p>","<p>In a discussion of "),10)
+    assert not verify(body.replace("<p>","<p>Citation: "),10)
+    assert not verify(body.replace("</p>"," moved to another address</p>"),10)

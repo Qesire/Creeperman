@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date
+from datetime import datetime
 from functools import lru_cache
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -197,6 +197,48 @@ def _descriptor(row, proof, receipt):
             "data_kind": proof["data_kind"], "edition": edition}
 
 
+def _publication_stamp(stamp, year):
+    """Preserve an explicit year or month without inventing the missing day."""
+    if not isinstance(stamp, str) or len(stamp) > 128 or stamp[:4] != str(year):
+        return False
+    if re.fullmatch(r"[0-9]{4}(?:-(?:0[1-9]|1[0-2])(?:-00)?|-00-00)?", stamp):
+        return True
+    if not re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:$|[Tt ])", stamp):
+        return False
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).year == year
+    except ValueError:
+        return False
+
+
+def _catalogue_rows(program, raw, link, docs, scores, stats=None):
+    """One selector for discovery, original receipt verification and continuation.
+
+    D112 expand binds the page and index, validates the item and excludes
+    inaccessible works. A missing format or invalid date is local to one row.
+    """
+    proof = dict(url=link, sha256=program.sha(raw), count=len(docs))
+    rows = []
+    for item, series, meta in program.expand([(raw, proof)], set()):
+        i, stamp, year = meta["doc_index"], meta["date"], meta["year"]
+        doc = docs[i]
+        title = doc.get("title")
+        if (not isinstance(title, str) or not title.strip() or not _SERIES.fullmatch(series)
+                or not isinstance(doc.get("collection", []), list)
+                or str(doc.get("access-restricted-item", False)).lower() not in ("false", "0", "none")
+                or not _publication_stamp(stamp, year) or program.publication_year(stamp) != year
+                or program.date_warnings(item, year, title, "")):
+            continue
+        alias = program.tag((series, stamp[:10], " ".join(title.casefold().split())))
+        row = (item, series, proof["sha256"], i, year, stamp, alias)
+        if _eligible(row, doc):
+            rows.append(row)
+    rows.sort(key=lambda r: (-scores.get(r[1], 0), -r[4], program.tag(r[0])))
+    if stats is not None:
+        stats.update(reserved=0, other_exclusions=len(docs) - len(rows))
+    return rows
+
+
 def _eligible(row, doc):
     # The pinned routine already checks the date, item ID and public access.
     # A malformed format string must not pass via substring membership.
@@ -266,8 +308,8 @@ def _verified(page, receipt, page_stat, receipt_stat):
     docs, found = _page(raw, link)
     require(found == integer(proof["found"]) and len(docs) == integer(proof["count"]),
             "catalogue count mismatch")
-    rows, _, _ = generator().candidates(raw, link, set(), {})
-    return {r[3]: fingerprint(_descriptor(r, proof, receipt_id)) for r in rows if _eligible(r, docs[r[3]])}
+    rows = _catalogue_rows(generator(), raw, link, docs, {})
+    return {r[3]: fingerprint(_descriptor(r, proof, receipt_id)) for r in rows}
 
 
 def validate_source(source, kind, *, pages=None):
@@ -289,9 +331,8 @@ def validate_source(source, kind, *, pages=None):
             and isinstance(edition["topic"], str) and 0 < len(edition["topic"]) <= 512,
             "invalid periodical locator")
     stamp = edition["date"]
-    require(isinstance(stamp, str) and len(stamp) <= 128 and re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", stamp)
-            and date.fromisoformat(stamp[:10]).year == integer(edition["year"], 1996, 2001),
-            "invalid edition date")
+    year = integer(edition["year"], 1996, 2001)
+    require(_publication_stamp(stamp, year), "invalid edition date")
     _query_page(edition["query_url"])
     integer(edition["fetched_at"])
     index = integer(edition["doc_index"], 0, 2499)
@@ -354,17 +395,15 @@ def _ordered(program, db, raw, link, topic, scores, live):
     """Reuse D112 publish ordering. A title alias cannot consume a different item."""
     docs, _ = _page(raw, link)
     stats = Counter(duplicates=0, guide_hits=0, alias_only=0)
-    ranked, _, _ = program.candidates(raw, link, set(), scores, stats)
+    ranked = _catalogue_rows(program, raw, link, docs, scores, stats)
     rows = []
     tags = [program.tag(row[0].casefold()) for row in ranked]
     reserved = _present(db, tags, _RESERVED)
     for row, item in zip(ranked, tags):
         if item in reserved:
             stats["reserved"] += 1
-        elif _eligible(row, docs[row[3]]):
-            rows.append(row)
         else:
-            stats["other_exclusions"] += 1
+            rows.append(row)
 
     if topic.startswith(("wide71-", "guide74-", "yield75-", "program76-", periodical_windows.PREFIX)):
         rows = program.interleave_series(rows)

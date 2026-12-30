@@ -118,15 +118,7 @@ def call(engine, query, page=1):
 
 # These are query families, never source grants. A real receipt and
 # a later publication are required before a family can earn any weight.
-TOPICS = ("library","education","research","astronomy","railway","music","radio","science","physics",
-          "games","genealogy","biology","history","gardening","wildlife","hiking","soccer","sailing",
-          "museum","transport","journalism","medical","tourism","chemistry","literature","art","cinema",
-          "librarians","geography","space","canada","japan","australia","germany","clubs","computing",
-          "societies","botany","geology","ecology","mathematics","economics","architecture","cities",
-          "sports","industry","schools","journal","amateur","newspapers","entertainment","europe",
-          "finland","italy","france","spain","sweden","netherlands","asia","asia pacific","ireland",
-          "guitar","photography","museums","news","aviation","chess","tennis","cycling","poetry",
-          "television","broadcasting","university","travel","graphic design","animation","birds")
+TOPICS = exploration.TOPICS
 PATTERNS = (
     '"bookmarks for" {year}', '+bookmarks +{year}', 'netscape bookmarks {year}',
     'bookmarks {year} {topic}', '"new links in" {year}', '{year} {topic} links page updated',

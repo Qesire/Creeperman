@@ -32,7 +32,7 @@ BLOCK = re.compile(r"(?i)\b(?:advertis\w*|sponsor\w*|archive copy|page not found
 NAV = re.compile(r"(?i)^(?:home|main|about|email|contact|privacy|next|prev\w*|more|here|click here|"
                  r"back\b.*|return\b.*|top|go|link|site|web ?site|this page|more info|banner|download)$")
 ALLOWED = {"com","edu","net","org","gov","int","mil","arpa"}
-VERSION = 9
+VERSION = 10
 _STAMP_V4 = re.compile(STAMP.pattern+r"|(?:最后更新|最後更新|最終更新(?:日)?|更新日期)\s*[:：]?\s*")
 _MOVED = re.compile(r"(?i)\b(?:(?:has |have |now )?(?:moved|relocated|migrated) (?:to|from|here)|"
                     r"new (?:web )?(?:address|url|domain)|(?:address|url|domain) (?:has )?changed)\b"
@@ -584,7 +584,7 @@ def _publication(url,page,title,shapes,version):
             basis="named_directory_masthead"
     if (version>=9 and not basis and kind=="dated_site_directory" and masthead
             and distinctive(title) and (DIRECTORY.search(title) or _LIST_V4.search(title))
-            and any(s in {"li","dt","dd","td","tr"} for s in shapes)):
+            and (version>=10 or any(s in {"li","dt","dd","td","tr"} for s in shapes))):
         # The published name of this dated directory and its actual list
         # identify the work. Repeating the name in a second field adds nothing.
         basis="named_dated_directory"
@@ -618,10 +618,10 @@ def _scoped_rule(url,page,title,choices,date_basis,version):
     return rule,items
 
 
-def _edition_year(text):
+def _edition_year(text,version=VERSION):
     """Only an edition of this directory, never the year of a linked subject."""
     years=re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)",text)
-    if len(years)!=1 or not (DIRECTORY.search(text) or _LIST_V4.search(text)):
+    if len(years)!=1 or version<10 and not (DIRECTORY.search(text) or _LIST_V4.search(text)):
         return None
     # Keep the printed precision. A title is allowed to name either a whole
     # edition or the edition of the current heading only.
@@ -797,7 +797,7 @@ def _scope_map(page,title,section,version):
             if head.tag not in _HEADINGS|{"title"} or page.find("a",head):
                 continue
             text=page.text(head)
-            edition=_edition_year(text)
+            edition=_edition_year(text,version)
             if edition is None:
                 continue
             key=None if head.tag in ("title","h1") else head.start
@@ -882,18 +882,26 @@ def _scoped_entries(url,page,title,section,version):
         i=link.start-1
         while i>=0 and page.tags[i].tag in ("b","i","font","strong","em","span"):
             i-=1
+        literal=version>=10 and label==link.attrs.get("href")
         if rows:
             # Numbering, annotations and a preceding link do not change the
             # target of another exact address in the same dated record.
             parent=rows[-1]
         else:
-            if i<0 or page.tags[i].tag not in ("li","dt","dd","td","p","br","ul","ol","dl"):
+            if i<0:
                 continue
             parent=page.tags[i]
-            if _norm("".join(page.parts[parent.text_start:link.text_start])):
-                continue
-        # A nested image, secondary link or script is not a plain, visible name.
-        if any(child.tag not in ("b","i","font","strong","em","span")
+            lead=_norm("".join(page.parts[parent.text_start:link.text_start]))
+            # A printed address in a website field carries the same evidence
+            # in a paragraph as in a list. Ordinary prose is still a mention.
+            field=version>=10 and re.fullmatch(
+                r"(?i)(?:web\s*site|home\s*page|url|www|网站|網址|网址|網站)\s*[:：]?",lead)
+            if not field and not (literal and not lead):
+                if lead or parent.tag not in ("li","dt","dd","td","p","br","ul","ol","dl"):
+                    continue
+        # The printed URL fully identifies the site even if the publisher
+        # changes its typography. A nested link remains a different record.
+        if any(child.tag=="a" or not literal and child.tag not in ("b","i","font","strong","em","span")
                for child in page.tags[link.start+1:link.end]):
             continue
         value=_entry(page,url,link,RECIPE,year,listing=label,edition=str(year),
@@ -906,7 +914,7 @@ def _scoped_entries(url,page,title,section,version):
 
 
 def derive(url,raw,*,legacy=False,structure_version=VERSION):
-    scoped=not legacy and structure_version in (3,4,5,6,7,8,9)
+    scoped=not legacy and structure_version in range(3,VERSION+1)
     if not raw or len(raw)>(900000 if legacy else 4*2**20) or b"\x00" in raw:
         return None,[]
     text,page = content(raw)

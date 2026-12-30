@@ -573,3 +573,43 @@ def test_dry_width_requires_real_empty_first_pages_on_same_engine(station):
     live.append(dict(engine="wiby",mode="explore",pattern=policy.PREFIX+"en/bookmarks"))
     query,*_=policy.choose(station,"wiby",live,set(),metrics)
     assert len(query.split())==2
+
+
+def test_dated_list_supply_after_old_phrases_and_other_engine(station):
+    policy = engine.exploration
+    new = {"dated/lists","web/lists","en/websites","en/homepages"}
+    prior = {q for k in policy.FAMILIES if k not in new for q in policy.variants(k)}
+    assert policy.identity('+1998 +links +updated') == policy.identity('links updated 1998')
+    for tag in ("websites","homepages"):
+        got = {policy.identity(q) for q in policy.variants("en/"+tag)}
+        assert got == {f"{t} {tag} {y}" for t in engine.TOPICS if " " not in t for y in policy.YEARS}
+    q,key,*_ = policy.choose(station,"wiby",[],prior,{})
+    assert key == policy.PREFIX+"dated/lists"
+    peer = [dict(engine="wiby",effective_query=q)]
+    choice = policy.choose(station,"mwmbl",peer,prior,{})
+    assert key == choice[1] and policy.identity(choice[0]) != policy.identity(q)
+    # A peer's request isn't payment for our own. Keep this variant available.
+    prior.update(v for k in new for v in policy.variants(k) if policy.identity(v)!=policy.identity(q))
+    assert policy.choose(station,"mwmbl",peer,prior,{})[0] == q
+
+
+def test_dated_list_uses_existing_receipt_and_budget(tmp_path,monkeypatch):
+    from creeperman.d140.common import decode
+    station = tmp_path
+    save(station/"initial.json",dict(at=0,revision=17,hosts=[],providers=[]))
+    policy = engine.exploration
+    monkeypatch.setattr(engine,"ENGINES",{"mwmbl":engine.ENGINES["mwmbl"]})
+    old = {q for k in policy.FAMILIES if k!="dated/lists" for q in policy.variants(k)}
+    choose = policy.choose
+    monkeypatch.setattr(policy,"choose",lambda h,e,rows,prior,m:choose(h,e,rows,prior|old,m))
+    save(station/"fresh.json",dict(per_search={}))
+    save(station/"engines.json",dict(mwmbl=dict(month="1970-01",count=898)))
+    engine.intake(station,station,demand(0),serve,clock=lambda:1)
+    engine.intake(station,station,demand(1),serve,clock=lambda:1500000)
+    history = rows(station)
+    assert history[1]["pattern"] == policy.PREFIX+"dated/lists"
+    assert history[1]["effective_query"] in policy.variants("dated/lists")
+    assert engine.deferred(history)==[1]
+    assert decode((station/"engines.json").read_bytes())["mwmbl"]["count"] == 900
+    blocked=engine.intake(station,station,demand(2),lambda *_:pytest.fail("over quota"),clock=lambda:2678399)
+    assert blocked["state"]=="cooldown"

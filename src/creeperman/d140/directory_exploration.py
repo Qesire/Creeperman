@@ -10,6 +10,15 @@ from .common import decode, require
 from .directory_attribution import summarize
 
 
+TOPICS = ("library","education","research","astronomy","railway","music","radio","science","physics",
+          "games","genealogy","biology","history","gardening","wildlife","hiking","soccer","sailing",
+          "museum","transport","journalism","medical","tourism","chemistry","literature","art","cinema",
+          "librarians","geography","space","canada","japan","australia","germany","clubs","computing",
+          "societies","botany","geology","ecology","mathematics","economics","architecture","cities",
+          "sports","industry","schools","journal","amateur","newspapers","entertainment","europe",
+          "finland","italy","france","spain","sweden","netherlands","asia","asia pacific","ireland",
+          "guitar","photography","museums","news","aviation","chess","tennis","cycling","poetry",
+          "television","broadcasting","university","travel","graphic design","animation","birds")
 MONTHS = ("January","March","May","July","September","November",
           "December","February","April","June","August","October")
 
@@ -55,13 +64,20 @@ FAMILIES = {
     "en/monthly-issues": ("serial", tuple(f"webwatch {m}" for m in MONTHS)),
     "en/monthly-awards": ("review", tuple(f"awards {m}" for m in MONTHS)),
     "ja/monthly": ("serial", tuple(f"{m}月 リンク集" for m in range(1,13))),
+    "dated/lists": ("directory", ("links checked", "links verified", "Linkliste Stand", "Linksammlung Stand",
+                                   "リンク集 最終更新", "網站 最後更新", "网站 最后更新", "enlaces actualizado")),
+    "web/lists": ("directory", ("website list", "member websites", "useful URLs", "WWW sites",
+                                 "リンク一覧", "網址列表", "网站列表", "Webverzeichnis")),
+    "en/websites": ("directory", tuple(f"{t} websites" for t in TOPICS if " " not in t)),
+    "en/homepages": ("directory", tuple(f"{t} homepages" for t in TOPICS if " " not in t)),
 }
 YEARS = (1997, 1998, 1999, 1996, 2000, 2001)
 PREFIX = "short-v1/"
 EDITORIAL = frozenset(("en/picks","en/bulletins","de/picks","fr/picks","ja/serial","es/picks",
                        "zh/picks","en/awards","en/monthly","en/daily","en/editions","en/annual",
                        "en/issues","en/calendar","fr/monthly","de/monthly","ja/annual",
-                       "en/monthly-picks","en/monthly-issues","en/monthly-awards","ja/monthly"))
+                       "en/monthly-picks","en/monthly-issues","en/monthly-awards","ja/monthly",
+                       "dated/lists","web/lists"))
 
 
 def variants(family):
@@ -200,8 +216,8 @@ def preferred_width(engine, rows, metrics):
 
 
 def identity(query):
-    """Catch case, quotation and front/back year duplicates for new exploration only."""
-    words = query.casefold().replace('"','').split()
+    """Group legacy +terms, quotes and year reversals for new exploration only."""
+    words = [w.removeprefix("+") for w in query.casefold().replace('"','').split()]
     if words and re.fullmatch(r"199[6-9]|200[01]", words[0]):
         words.append(words.pop(0))
     return " ".join(words)
@@ -239,6 +255,9 @@ def choose(home, engine, rows, prior, metrics):
         return (merit,fit,name in EDITORIAL,-counts[name],historical)
 
     seen = {identity(q) for q in prior if q}
+    # Vary the first sample between engines. A peer receipt never retires this engine's turn.
+    other = {identity(r["effective_query"]) for r in rows if r.get("effective_query")
+             and r["engine"] in ("wiby","mwmbl") and r["engine"] != engine}
     for family in sorted(FAMILIES,key=rank,reverse=True):
         candidates = [q for q in variants(family) if identity(q) not in seen]
         if candidates:
@@ -248,6 +267,8 @@ def choose(home, engine, rows, prior, metrics):
             if not breadth and not dated:
                 continue
             options = candidates if breadth else dated
-            query = next((q for q in options if width and len(q.split())==width),options[0])
+            if width:
+                options = [q for q in options if len(q.split())==width] or options
+            query = next((q for q in options if identity(q) not in other),options[0])
             return query,PREFIX+family,FAMILIES[family][0],digest if cold else None
     return None

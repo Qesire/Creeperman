@@ -97,7 +97,9 @@ print(report['revision'],report['export']['verified'])
                 "published keys absent from reviewed file","station credit missing from publication",
                 "station and publication disagree","publication count mismatch","different review authority",
                 "quarantine leaked to main","quarantine ledger mismatch") if name in proc.stderr), "audit error")
-            if message=="audit error":
+            if proc.returncode<0:
+                message=f"audit worker terminated by signal {-proc.returncode}"
+            elif message=="audit error":
                 import re
                 loc=re.findall(r'/(\w+\.py)", line (\d+), in ',proc.stderr)
                 if loc:

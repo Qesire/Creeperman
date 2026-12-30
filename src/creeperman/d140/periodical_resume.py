@@ -140,7 +140,7 @@ def choose(producer, db, scores, ordinary):
 
 def stage(producer, db, event, features, raw, proof, scores):
     """Bind today's exact identifier, year and edition to yesterday's allocation."""
-    from .periodical import _eligible, _page
+    from .periodical import _catalogue_rows, _page
     selection = features["continuation"]
     keys = selection["rows"]
     require(selection["manifest"] == producer.continuation and producer.continuation
@@ -159,14 +159,14 @@ def stage(producer, db, event, features, raw, proof, scores):
     ids = [doc.get("identifier") for doc in docs]
     require(len(docs) == found == len(set(ids)) and set(ids) <= items.keys(),
             "unexpected continuation response")
-    rows, _, _ = producer.program.candidates(raw, event["url"], set(), scores)
+    rows = _catalogue_rows(producer.program, raw, event["url"], docs, scores)
     by_id = {row[0]:row for row in rows}
     decisions = Counter()
     updates = []
     for name, source in items.items():
         row = by_id.get(name)
         state = "unavailable"
-        if row is not None and _eligible(row, docs[row[3]]):
+        if row is not None:
             if (row[1], row[4], row[5], row[6]) != tuple(source[k] for k in ("series","year","date","alias")):
                 state = "changed"
             elif db.execute("SELECT 1 FROM reserved WHERE tag=?",
