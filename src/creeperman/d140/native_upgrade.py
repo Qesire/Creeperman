@@ -22,10 +22,16 @@ def _replacement(row):
     protocol.validate_task(task)
     require(task["task_id"] == row["task_id"] and task["parser_version"] == row["parser_version"],
             "native reservation changed")
-    if task["format"] == "periodical" and task["parser_version"] in (
-            edition_upgrade.PRIOR, native.EDITION_V1, native.EDITION_V2):
-        return None
-    target = native.versions(task["capabilities"]).get(native.adapter(task))
+    versions = native.versions(task["capabilities"])
+    if task["format"] == "periodical":
+        # Keep executable editions on their existing wire key. An unknown
+        # reservation cannot select its successor through an old adapter.
+        editions = {pin for key, pin in versions.items() if key.startswith("periodical")}
+        if task["parser_version"] == edition_upgrade.PRIOR or task["parser_version"] in editions:
+            return None
+        target = native.version("periodical") if editions else None
+    else:
+        target = versions.get(native.adapter(task))
     if target is None or target == task["parser_version"]:
         return None
     task["parser_version"] = target

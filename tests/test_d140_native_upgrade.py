@@ -121,6 +121,19 @@ def test_periodical_edition_specific_handoff_is_not_bypassed(tmp_path, monkeypat
         assert db.execute("SELECT count(*) FROM parser_replacements").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("pin", [native.EDITION_V1, native.EDITION_V2, native.EDITION_V3])
+def test_executable_previous_edition_keeps_its_own_reservation(tmp_path, monkeypatch, pin):
+    fleet = Documents(tmp_path)
+    task, _ = edition(tmp_path, b"Weekly https://www.news.net/\n" + b" " * 2200)
+    with monkeypatch.context() as ctx:
+        current = native.version
+        ctx.setattr(native, "version", lambda name: pin if name == "periodical" else current(name))
+        original = fleet.submit(task)["created"][0]
+    assert migration.migrate(fleet.central, apply=True)["eligible"] == 0
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT task_id,parser_version FROM tasks").fetchone()[:] == (original, pin)
+
+
 def test_handoff_pages_cover_every_old_reservation(tmp_path, monkeypatch):
     fleet = Documents(tmp_path)
     originals = set()

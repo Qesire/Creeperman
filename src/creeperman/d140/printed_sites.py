@@ -180,118 +180,14 @@ def compile_plan(item, context, frozen, prior):
     edition_awards.decisions(item,plan,context,frozen)
     return plan
 
+
 def submit(inbox, context, frozen, followup, journal, approved, *, limit, seconds):
-    """Use the edition service's existing journal and single-writer outbox.
-
-    Processing is per immutable receipt version. Drain an interrupted outbox
-    before compiling new plans, including after an updated rule release.
-    """
-    from . import edition_awards, portal
-    from .common import database, decode, fingerprint, save, sha, wire
-
-    started = time.monotonic()
-    with database(journal, schema="""
-        CREATE TABLE IF NOT EXISTS printed(
-          batch TEXT, version TEXT, recipe TEXT, status TEXT, next REAL, count INTEGER,
-          approval TEXT, pending BLOB, PRIMARY KEY(batch,version,recipe));
-    """) as db:
-        waiting = db.execute("SELECT approval,pending FROM printed WHERE pending IS NOT NULL").fetchall()
-        now = time.time()
-        receipts = edition_awards.paths(inbox)
-        # A mixed batch can resume only after its own approval has settled.
-        # Missing, interrupted or held approvals must never be reissued.
-        done = {(b,v) for b,v,due,key in db.execute(
-                "SELECT batch,version,next,approval FROM printed WHERE recipe=?", (RECIPE,))
-                if due > now or (key and not (receipts/key/"settled.json").is_file())}
-    def flush(key, plan):
-        require(fingerprint(plan) == key and plan["freeze"] == frozen
-                and sha(inbox.root/"authority/frozen.json") == frozen, "changed edition outbox")
-        save(approved/(key+".json"),plan)
-        with database(journal,write=True) as db:
-            db.execute("UPDATE printed SET pending=NULL WHERE approval=?", (key,))
-    for key, raw in waiting:
-        flush(key, decode(raw))
-    with portal.readonly(followup) as db:
-        todo = [(b,v) for b,v in db.execute("""SELECT batch,version FROM issue_points
-             WHERE role='literal_web_address' GROUP BY batch,version
-             ORDER BY sum(units) DESC, max(processed) DESC, batch,version""") if (b,v) not in done]
-    result = dict(remaining=len(todo), checked=0, entries=0, approvals=0, retried=len(waiting), errors={})
-    if not todo:
-        return result
-    pending = list(edition_awards._pending(inbox,approved))
-    reserved = set()
-    for path in pending:
-        proposal=edition_awards._read_request(path)
-        spec = proposal["spec"]
-        reserved.update((year, e["selector"]["hostname"]) for year in spec.get("issue_years", [spec["edition_year"]])
-                        for e in proposal["entries"])
-    # Observe A after the outbox: a concurrent settlement cannot vanish from both.
-    with portal.readonly(inbox.root/"authority/ledger.sqlite") as db:
-        prior = set(map(tuple,db.execute("SELECT year,hostname FROM discovery_seen")))
-    for b,v in todo[:max(0,limit-len(pending))]:
-        if result["checked"] and time.monotonic()-started >= seconds:
-            break
-        try:
-            item=edition_awards.packet(inbox,b,v)
-            plan=compile_plan(item,context,frozen,prior)
-            status="submitted" if plan else "covered_or_unproven"
-            due=1e30
-            if plan and reserved:
-                year = plan["spec"]["edition_year"]
-                keep = [e for e in plan["entries"] if (year, e["selector"]["hostname"]) not in reserved]
-                if len(keep) != len(plan["entries"]):
-                    # Pending is temporary. Another request may be held rather than credited.
-                    status, due = "awaiting_approval", 0
-                    plan = dict(plan, entries=keep) if keep else None
-                    if plan:
-                        edition_awards.decisions(item, plan, context, frozen)
-        except (ValueError,KeyError,TypeError,OSError,AttributeError,IndexError) as exc:
-            status=type(exc).__name__
-            result["errors"][status]=result["errors"].get(status,0)+1
-            plan=None
-            due=time.time()+3600
-        result["checked"]+=1
-        key=fingerprint(plan) if plan else None
-        count=len(plan["entries"]) if plan else 0
-        with database(journal,write=True) as db:
-            db.execute("INSERT OR REPLACE INTO printed VALUES(?,?,?,?,?,?,?,?)",
-                       (b,v,RECIPE,status,due,count,key,wire(plan) if plan else None))
-        if plan:
-            flush(key,plan)
-            reserved.update((plan["spec"]["edition_year"],e["selector"]["hostname"]) for e in plan["entries"])
-            result["approvals"]+=1
-            result["entries"]+=count
-    result["remaining"]-=result["checked"]
-    return result
+    """Compatibility entry point for the existing edition timer."""
+    from . import printed_schedule
+    return printed_schedule.submit(inbox, context, frozen, followup, journal, approved,
+                                   limit=limit, seconds=seconds)
 
 
 def run(home):
-    """One bounded turn under the regular edition timer. No network or A writes."""
-    from contextlib import closing
-    from pathlib import Path
-    from types import SimpleNamespace
-    from .. import source_review
-    from ..locking import collector_lock
-    from . import cloud, local
-    from .common import decode, save, sha
-
-    cfg=decode(Path("controller.json").read_bytes())
-    ctl=cfg["controller"]
-    root=Path(cfg["state"])
-    approved=Path(ctl["status"]).parent/"edition-approved"
-    freeze=root/"authority/frozen.json"
-    pin=sha(freeze)
-    binding=decode(freeze.read_bytes())
-    inbox=SimpleNamespace(root=root,path=root/"inbox.sqlite",kind=cfg["data_kind"])
-    require(inbox.kind=="recorded" and approved.is_dir() and not approved.is_symlink()
-            and (root/"WRITER").is_file(),"unbound publication service")
-    settings=local._configuration(inbox,cloud.settings(root,Path(ctl["baseline"]),inbox.kind))
-    with collector_lock(home/"automation"), closing(source_review.ReviewContext(
-            settings,Path.cwd(),home/"cache")) as ctx:
-        require(not ctx.diagnostics and ctx.policy_sha256==binding["policy_sha256"]
-                and ctx.binding==binding["authority"] and ctx.rule_version==binding["rule_version"],
-                "unbound review context")
-        result=submit(inbox,ctx,pin,Path(ctl["followup"]),home/"flow.sqlite",approved,
-                      limit=ctl.get("group",24),seconds=40)
-        save(home/"printed-status.json",dict(at=time.time(),recipe=RECIPE,**result),replace=True)
-        return result
+    from . import printed_schedule
+    return printed_schedule.run(home)

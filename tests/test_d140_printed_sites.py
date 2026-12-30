@@ -2,7 +2,9 @@
 from contextlib import closing
 from copy import deepcopy
 from hashlib import sha256
+import os
 from pathlib import Path
+import socket
 
 import pytest
 
@@ -11,7 +13,8 @@ from d140_document_support import Documents, ia_metadata, ref
 from d140_periodical_support import witness
 from test_d140_local import current, start
 
-from creeperman.d140 import annual_queue, common, directory_edition_flow, edition_awards, local, printed_sites, probe
+from creeperman.d140 import (annual_queue, common, directory_edition_flow, edition_awards,
+                             local, printed_schedule, printed_sites, probe, review_store)
 from creeperman.d140.common import database, decode, fingerprint, save, sha
 from creeperman.source_review import ReviewContext
 
@@ -59,6 +62,125 @@ def _records(item):
 
 def _context(settings, inbox):
     return closing(ReviewContext(local._configuration(inbox, settings), Path.cwd(), inbox.root / "cache"))
+
+
+def _submit(tmp_path, settings, inbox, *, limit=2):
+    with _context(settings, inbox) as ctx:
+        return printed_sites.submit(inbox, ctx, sha(inbox.root / "authority/frozen.json"),
+                                    None, tmp_path / "flow.sqlite", tmp_path / "edition-approved",
+                                    limit=limit, seconds=10)
+
+
+def test_printed_site_does_not_need_annual_projection_or_network(tmp_path, monkeypatch):
+    settings, inbox, item, body, _ = _packet(tmp_path, (
+        b"Mail editor@early.org\nSee https://early.org/site\n"
+        b"See https://late.org/site\nMail editor@late.org\nMail only@absent.org\n"))
+    monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("unexpected network"))
+    result = _submit(tmp_path, settings, inbox)
+    assert result["entries"] == 2 and result["approvals"] == 1 and not result["errors"]
+    request, = edition_awards._pending(inbox, tmp_path / "edition-approved")
+    plan = decode(request.read_bytes())
+    assert plan["batch"] == item["job"] and not plan["review_cost"]["requests"]
+    for entry in plan["entries"]:
+        field = entry["witness"]
+        assert field["byte_offset"] == body.index(("https://" + field["hostname"]).encode())
+    assert edition_awards.settle(inbox, settings, request, fence=lambda: None)["net"] == 2
+    assert set(current(inbox.root)) == {("early.org", 1999), ("late.org", 1999)}
+    assert not _submit(tmp_path, settings, inbox)["checked"]
+
+
+def test_later_issue_survives_first_mention_migration_and_restart(tmp_path, monkeypatch):
+    settings, inbox, old, _, _ = _packet(tmp_path, b"Mail editor@later.org\nName another.com\n")
+    queue = annual_queue.Queue(inbox.root, tmp_path / "followup.sqlite")
+    with _context(settings, inbox) as ctx:
+        assert not queue.project(probe.Frozen(ctx.index, ctx.binding["id"], ctx.data_kind))["blocked"]
+    fleet = Documents(tmp_path / "fixture", limits=inbox.limits)
+    fleet.now += 86400
+    body = b"See https://later.org/ and https://another.com/\n" + b" " * 2200
+    fleet.submit(witness(fleet.root, "later-1999"))
+    assert fleet.collect(ia_metadata("later-1999", "Weekly news", body), body)["state"] == "complete"
+    inbox.pull(fleet.central, {"w": fleet.box})
+    later, = local.consume(inbox, settings, processes=1)["batches"]
+    with _context(settings, inbox) as ctx:
+        assert not queue.project(probe.Frozen(ctx.index, ctx.binding["id"], ctx.data_kind))["blocked"]
+    with database(queue.path) as db:
+        assert set(map(tuple, db.execute("SELECT batch,role FROM issue_points"))) == {
+            (old["job"], "literal_name"), (old["job"], "address_domain_only")}
+    # A pre-upgrade journal has no cursor. Preserve its earlier terminal decision.
+    journal = tmp_path / "flow.sqlite"
+    with database(journal, schema="""CREATE TABLE printed(
+        batch TEXT, version TEXT, recipe TEXT, status TEXT, next REAL, count INTEGER,
+        approval TEXT, pending BLOB, PRIMARY KEY(batch,version,recipe));""") as db:
+        db.execute("INSERT INTO printed VALUES(?,?,?,'covered_or_unproven',1e30,0,NULL,NULL)",
+                   (old["job"], old["version"], printed_sites.RECIPE))
+    monkeypatch.setattr(printed_schedule, "REVIEW_PAGE", 1)
+    monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("unexpected network"))
+    with monkeypatch.context() as patch:
+        def interrupted(*args):
+            raise RuntimeError("after scheduling")
+        patch.setattr(edition_awards, "packet", interrupted)
+        with pytest.raises(RuntimeError, match="after scheduling"):
+            _submit(tmp_path, settings, inbox)
+    resumed = _submit(tmp_path, settings, inbox)
+    assert not resumed["more_reviews"] and not resumed["remaining"] and not resumed["errors"]
+    assert resumed["entries"] == 2 and resumed["checked"] == resumed["approvals"] == 1
+    request, = edition_awards._pending(inbox, tmp_path / "edition-approved")
+    assert decode(request.read_bytes())["batch"] == later["batch_id"]
+    assert edition_awards.settle(inbox, settings, request, fence=lambda: None)["net"] == 2
+    assert set(current(inbox.root)) == {("later.org", 1999), ("another.com", 1999)}
+    assert not _submit(tmp_path, settings, inbox)["checked"]
+    with database(journal) as db:
+        assert db.execute("SELECT count(*) FROM printed").fetchone()[0] == 2
+        db.execute("UPDATE printed_cursor SET anchor='changed'")
+    with pytest.raises(ValueError, match="review history"):
+        _submit(tmp_path, settings, inbox)
+
+
+def test_queued_review_must_still_be_current_at_submission(tmp_path):
+    settings, inbox, old, _, _ = _packet(tmp_path, b"See https://single.org/\n")
+    inbox.rereview(old["job"])
+    assert not _submit(tmp_path, settings, inbox)["checked"]
+    settings["source_review"]["rules"] = []
+    new, = local.consume(inbox, settings, processes=1)["batches"]
+    assert new["review_version"] != old["version"]
+    result = _submit(tmp_path, settings, inbox, limit=1)
+    assert result["checked"] == result["entries"] == 1 and not result["errors"]
+    request, = edition_awards._pending(inbox, tmp_path / "edition-approved")
+    assert decode(request.read_bytes())["version"] == new["review_version"]
+    assert edition_awards.settle(inbox, settings, request, fence=lambda: None)["net"] == 1
+    assert set(current(inbox.root)) == {("single.org", 1999)}
+    assert not _submit(tmp_path, settings, inbox)["checked"]
+
+
+def test_only_approvals_consume_slots_and_cold_empty_issues_stay_cold(tmp_path, monkeypatch):
+    settings, inbox, old, _, _ = _packet(tmp_path, b"Mail editor@later.org\n")
+    folder = inbox.root / "reviews" / old["job"] / old["version"]
+    assert review_store.ingest(inbox.root, floor=0)["inserted"] == 1
+    os.utime(folder, (1, 1))
+    assert review_store.cool(inbox.root) == 1 and not folder.exists()
+    fleet = Documents(tmp_path / "fixture", limits=inbox.limits)
+    for n, text in enumerate((b"https://later.org/", b"https://next.org/\nhttps://two.org/")):
+        fleet.now += 86400
+        issue = f"issue-{n}-1999"
+        body = text + b"\n" + b" " * 2200
+        fleet.submit(witness(fleet.root, issue))
+        assert fleet.collect(ia_metadata(issue, "Weekly news", body), body)["state"] == "complete"
+        inbox.pull(fleet.central, {"w": fleet.box})
+        assert len(local.consume(inbox, settings, processes=1)["batches"]) == 1
+    monkeypatch.setattr(printed_schedule, "REVIEW_PAGE", 1)
+    first = _submit(tmp_path, settings, inbox, limit=1)
+    assert first["more_reviews"] and first["no_web"] == 1 and not folder.exists()
+    assert first["checked"] == first["entries"] == 2 and first["approvals"] == 1
+    approved = tmp_path / "edition-approved"
+    assert not _submit(tmp_path, settings, inbox, limit=1)["approvals"]
+    request, = edition_awards._pending(inbox, approved)
+    assert edition_awards.settle(inbox, settings, request, fence=lambda: None)["net"] == 2
+    second = _submit(tmp_path, settings, inbox, limit=1)
+    assert second["entries"] == second["approvals"] == 1 and not second["more_reviews"]
+    request, = edition_awards._pending(inbox, approved)
+    assert edition_awards.settle(inbox, settings, request, fence=lambda: None)["net"] == 1
+    assert set(current(inbox.root)) == {(h, 1999) for h in ("later.org", "next.org", "two.org")}
+    assert not _submit(tmp_path, settings, inbox)["remaining"] and not folder.exists()
 
 
 def test_printed_sites_from_ordinary_issue_reach_the_single_writer(tmp_path):
