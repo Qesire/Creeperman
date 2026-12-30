@@ -27,7 +27,11 @@ def reference(record):
             if url_host(raw) != name:
                 return None
         elif not (re.match(r"www[0-9]*\.", token) and token == name and host(token) == name):
-            return None
+            if o.get("entry_relation") != "printed_website_address":
+                return None
+            from .periodical_v3 import labelled
+            if not (token == name and host(token) == name and labelled(o)):
+                return None
         url = o.get("literal_url")
         if url is not None and (not isinstance(url, str) or not url.startswith(raw) or url_host(url) != name):
             return None
@@ -70,11 +74,17 @@ def witness(task, record):
     if not (periodical_v2.verify_date(edition, o) if native.edition_v2(source)
             else ocr.edition_date(edition, stamp)):
         return None
+    label = {}
+    if o.get("entry_relation") == "printed_website_address":
+        from .periodical_v3 import labelled
+        if not native.edition_v4(source) or not labelled(o):
+            return None
+        label = {k: o[k] for k in ("entry_context", "entry_context_locator")}
     return dict(recipe=RECIPE, issue_id=edition["id"], publication_date=stamp, year=year,
                 date_basis=f"{o['date_url']} metadata.date = {stamp}", metadata_sha256=o["date_sha256"],
                 source_url=task["source_url"], input_sha256=o["sha256"], hostname=name,
                 entry_location=o["locator"], byte_offset=pos, listing=ref, original_url=o.get("literal_url"),
-                entry_relation="printed_website_address", raw_token=o["raw_token"])
+                entry_relation="printed_website_address", raw_token=o["raw_token"], **label)
 
 
 # Only search for conflicting byte ranges in retained text. The original

@@ -115,6 +115,89 @@ def _compare_ocr_v3(old, new, body, labels):
                 independent_literals=restored)
 
 
+def _compare_ocr_v4(old, new, source, inputs, labels):
+    """Rebuild the old sequence first, then independently rank the V4 mentions."""
+    import re
+    from heapq import merge
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from . import periodical_v3 as rules, printed_sites
+
+    require(native.edition_v4(source) and source["transport"] == "retained", "expected retained V4 packet")
+    packet, _, _ = ocr.fetch(dict(source, parser_version=native.EDITION_V3), inputs,
+                             None, (source["labels_sha256"], labels))
+    require(type(packet) is rules.Packet, "wrong historical edition adapter")
+    body, meta, _, _ = packet
+    task = native.execution_task(source, source["input"], meta["source_url"])
+    binding = {k: task[k] for k in ("source_document_id", "source_locator", "record_locator") if k in task}
+    encode = execution._result_encoder(task["input"], task["source_url"], binding)
+
+    def line(i, row):
+        return encode("observation", i, dict(ocr.record(row), source_id=task["source_id"],
+                                              origin_family=task["origin_family"]))
+
+    # Mark interiors from the retained bytes, independently of V4's streaming
+    # match selector. A second occurrence of the same host has its own offset.
+    interior = bytearray(len(body))
+    for uri in printed_sites._URI.finditer(body):
+        interior[uri.start()+1:uri.end()] = b"\1" * (uri.end() - uri.start() - 1)
+    fields = {}
+    path = re.compile(rb"""[/#?:][^\s<>"'\x80-\xff]*""")
+    for field in rules._FIELD.finditer(body):
+        if re.match(rb"www[0-9]*\.", field[1], re.I):
+            continue
+        fields[field.start(1)] = field
+        if tail := path.match(body, field.end()):
+            interior[tail.start():tail.end()] = b"\1" * len(tail[0])
+    release = ocr.core()
+    ranges = rules.spans(body, labels)
+    reviewed = {}
+    for row in rules._reviewed(body, meta, release):
+        reviewed.setdefault(row["hostname"], []).append(row)
+
+    def web_matches(raw):
+        tokens = (m for m in release.WEB.finditer(raw) if not interior[m.start()])
+        bare = (rules._BARE.match(raw, pos, f.end(1)) for pos, f in fields.items())
+        return merge(tokens, bare, key=lambda m: m.start())
+
+    def expected(*, v4=False, columns=True):
+        web = SimpleNamespace(finditer=web_matches) if v4 else release.WEB
+        raw_rows = release.issue_rows(body, meta, set(), lambda *_: False, rules._Outside(web, ranges),
+                                      rules._Outside(release.BROAD, ranges), labels, release.HOST)
+        for row in raw_rows:
+            if columns and row["hostname"] in reviewed:
+                yield from reviewed[row["hostname"]]
+                continue
+            if v4 and row["role"] == "literal_web_address" and (field := fields.get(row["byte_offset"])):
+                row.update(entry_relation="printed_website_address", entry_context=field[0].decode(),
+                           entry_context_locator=f"{meta['source_file']}:byte:{field.start()}-{field.end()}")
+            yield row
+        yield from rules.repairs(body, meta, labels, ranges=ranges)
+
+    # Retain D139's exact checks on the pre-editorial sequence. The V3
+    # substitutions and repairs are then checked in their actual wire order.
+    with TemporaryDirectory(dir=old.parent) as temp:
+        base = Path(temp) / "base.jsonl"
+        with base.open("xb") as stream:
+            for i, row in enumerate(expected(columns=False), 1):
+                stream.write(line(i, row))
+        report = _compare_ocr_v3(old, base, body, labels)
+    previous, nested = hashlib.sha256(), set()
+    for i, (actual, row) in enumerate(zip_longest(rules.rows(packet), expected()), 1):
+        require(row is not None and actual == row, "historical V3 sequence changed")
+        previous.update(line(i, actual))
+        if row.get("role") == "literal_web_address" and interior[row["byte_offset"]]:
+            nested.add(row["hostname"])
+    labelled = restored = 0
+    with new.open("rb") as stream:
+        for i, (raw, row) in enumerate(zip_longest(stream, expected(v4=True)), 1):
+            require(row is not None and raw == line(i, row), "V4 differs from original byte ranges or ordering")
+            labelled += int(row.get("entry_relation") == "printed_website_address")
+            restored += int(row.get("role") == "literal_web_address" and row["hostname"] in nested)
+    return dict(report, v3_result_sha256=previous.hexdigest(), labelled_addresses=labelled,
+                nested_web_hosts=len(nested), independently_printed=restored)
+
+
 def _legacy(root, config, source, original, prior, *, metadata=None, labels=None):
     """Use the actual D139 parser, reviewer and settle --reviewed."""
     parsed, sidecar = root / "parser.jsonl", root / "review.jsonl"
@@ -320,7 +403,10 @@ def compare(output, config, admission, original, *, limits=DEFAULT_LIMITS, sourc
         expected = decode((root / "reference.json").read_bytes())["parser"]
         if descriptor["format"] == "periodical" and native.edition_v3(descriptor):
             new = root / "reconstructed" / (manifest["result"]["sha256"] + ".jsonl")
-            evidence.update(_compare_ocr_v3(root / "parser.jsonl", new, copy.read_bytes(), labels))
+            if native.edition_v4(descriptor):
+                evidence.update(_compare_ocr_v4(root / "parser.jsonl", new, descriptor, copy.parent, labels))
+            else:
+                evidence.update(_compare_ocr_v3(root / "parser.jsonl", new, copy.read_bytes(), labels))
             if (root / "selection.json").is_file():
                 evidence["selection"] = decode((root / "selection.json").read_bytes())
         elif descriptor["format"] == "periodical" and expected["result"] != manifest["result"]:

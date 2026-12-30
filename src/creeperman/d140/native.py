@@ -29,6 +29,8 @@ LABELS = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # Existing D112 tasks and receipts still use the public D139 selection rules.
 EDITION_V1 = "84e1eb73cd7e6d2fdbe62616e63a78e0807ff8ecc7c489f5bd683ddd6a6d8bf0"
 EDITION_V2 = "a799c786f97216e3edb13d59a5fc9ebde990070104710c5f2155ac0e9e7280e4"
+EDITION_V3 = "9891bcc89781ba7e0153b8bceb749329e753aec5cd9a50dbe1c625affc8066f2"
+EDITION_V4 = "60bc56d78de8abcc299257ff02ab0a8ba52539a2999ae3e645f274f6194686a0"
 
 
 def is_native(task):
@@ -70,6 +72,8 @@ def text_adapter():
 
 def adapter(task):
     if task["format"] == "periodical":
+        if edition_v4(task):
+            return "periodical-v4"
         return {EDITION_V1: "periodical", EDITION_V2: "periodical-v2"}.get(task["parser_version"], "periodical-v3")
     return "text-re2" if task.get("options", {}).get("text_rule") else task["format"]
 
@@ -79,7 +83,11 @@ def versions(caps):
     values = {fmt: version(fmt) for fmt in sorted(set(caps) & set(FORMATS))}
     if "periodical" in values:
         # Keep the old wire key so old workers can drain their own queue.
-        values["periodical-v3"] = values["periodical"]
+        if values["periodical"] == EDITION_V4:
+            values["periodical-v4"] = EDITION_V4
+            values["periodical-v3"] = EDITION_V3
+        else:
+            values["periodical-v3"] = values["periodical"]
         values["periodical-v2"] = EDITION_V2
         values["periodical"] = EDITION_V1
     if "text" in caps and text_adapter():
@@ -94,17 +102,21 @@ def edition_v2(task):
     return task.get("parser_version") == EDITION_V2 or edition_v3(task)
 
 
+def edition_v4(task):
+    return task.get("parser_version") == EDITION_V4 == version("periodical")
+
+
 def edition_v3(task):
     from .edition_upgrade import PRIOR
     pin = task.get("parser_version")
     if pin in (PRIOR, EDITION_V1, EDITION_V2):
         return False
     current = version("periodical")
-    # The older settlement package reads V3 records from the fleet. Only
-    # select the wire grammar. compatible() still requires an exact pin,
-    # so the cross-version reader must validate every individual record.
+    # activate_annual.periodical_reader transplants just this function into
+    # a pinned prior writer, so its grammar must not require new globals.
     return pin == current or (
-        current == "313671c7fee7ddcb60a9501406b75c5fa0dbd7eb9b1f04ad2bc4e05b2c8bc1f4"
+        current in ("313671c7fee7ddcb60a9501406b75c5fa0dbd7eb9b1f04ad2bc4e05b2c8bc1f4",
+                    "60bc56d78de8abcc299257ff02ab0a8ba52539a2999ae3e645f274f6194686a0")
         and pin == "9891bcc89781ba7e0153b8bceb749329e753aec5cd9a50dbe1c625affc8066f2")
 
 

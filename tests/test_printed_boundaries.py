@@ -3,11 +3,25 @@ from copy import deepcopy
 import pytest
 
 pytest.importorskip("zstandard")
+from d140_document_support import Documents
 from test_d140_periodical_lists import FIELD
 from test_d140_printed_sites import _context, _packet, _records
 from creeperman import source_review
-from creeperman.d140 import edition_awards, printed_sites
+from creeperman.d140 import edition_awards, native, printed_sites
 from creeperman.d140.common import sha
+
+
+@pytest.fixture(autouse=True)
+def submit_original_v3(monkeypatch):
+    """Keep the historical nested tokens that V4 filters at extraction time."""
+    submit, version = Documents.submit, native.version
+
+    def original(fleet, *args, **kwargs):
+        with monkeypatch.context() as ctx:
+            ctx.setattr(native, "version", lambda fmt: native.EDITION_V3 if fmt == "periodical" else version(fmt))
+            return submit(fleet, *args, **kwargs)
+
+    monkeypatch.setattr(Documents, "submit", original)
 
 
 def test_printed_approval_checks_the_enclosing_uri_even_if_not_selected(tmp_path):

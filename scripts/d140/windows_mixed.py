@@ -113,8 +113,9 @@ def verified_worker(args):
     require(staged["sha256"] == pin and deployment.check_wheel(args.wheel, pin) == staged["modules"],
             "release mismatch")
     for kind in cfg["capabilities"]:
-        adapter = "periodical-v3" if kind == "periodical" else kind
-        require(native.version(kind) == staged["adapters"][adapter], "adapter mismatch")
+        parser = native.version(kind)
+        adapter = native.adapter({"format": kind, "parser_version": parser})
+        require(parser == staged["adapters"][adapter], "adapter mismatch")
     require(ocr.load_labels()[0] == native.LABELS, "different OCR labels")
     node = Node(args.config)
     require(node.values == cfg and node.release in (None, pin), "changed worker binding")

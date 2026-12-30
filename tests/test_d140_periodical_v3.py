@@ -118,7 +118,7 @@ def submit_version(fleet, hit, monkeypatch, pin):
 
 
 @pytest.mark.parametrize("pin,expected", [(native.EDITION_V1, "periodical"), (native.EDITION_V2, "periodical-v2"),
-                                          (native.version("periodical"), "periodical-v3")])
+                                          (native.EDITION_V3, "periodical-v3")])
 def test_three_versions_keep_their_original_proof_and_match_semantics(tmp_path, monkeypatch, pin, expected):
     body = DEEP + b"/post\n" + b" " * 2100
     fleet = Documents(tmp_path)

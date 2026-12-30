@@ -26,6 +26,56 @@ class Packet(tuple):
     """Carry the adapter choice through the common parser without rewriting the source proof."""
 
 
+class PrintedPacket(Packet):
+    """Only V4 may select labelled addresses or change the order of Web mentions."""
+
+
+_URI = re.compile(rb"""(?i)(?<![a-z0-9_.@-])(?:[a-z][a-z0-9+.-]*://|www[0-9]*\.[a-z0-9.-]+(?=[/:?#]))[^\s<>"'\x80-\xff]+""")
+_TAIL = re.compile(rb"""[^\s<>"'\x80-\xff]*""")
+_FIELD = re.compile((r"(?im)^[ \t]*(?:web(?:[ \t]*site)?|home[ \t]*page|url|网址|網址|网站|網站|ホームページ)"
+                     r"[ \t]*(?::|：)[ \t]*([a-z0-9-]+(?:\.[a-z0-9-]+)+)"
+                     r"(?![ \t]+[.@])(?=$|[\s/#?;,)]|\.[ \t]*\r?$|:[0-9]{1,5}(?:[/\s?#]|$))").encode())
+_BARE = re.compile(rb"([a-z0-9.-]+)", re.I)
+
+
+def labelled(row):
+    """Bind a precise field to the actual host bytes, without inventing a URL."""
+    if (row.get("entry_relation") != "printed_website_address" or row.get("role") != "literal_web_address"
+            or "repair" in row or "literal_url" in row or not isinstance(row.get("entry_context"), str)
+            or type(row.get("byte_offset")) is not int or not isinstance(row.get("source_file"), str)):
+        return False
+    raw = row["entry_context"].encode("utf-8")
+    match = _FIELD.fullmatch(raw)
+    if not match or match[1].decode("ascii") != row.get("raw_token"):
+        return False
+    start = row["byte_offset"] - match.start(1)
+    return (start >= 0 and match[1].decode("ascii").lower() == row.get("hostname")
+            and row.get("entry_context_locator") == f"{row['source_file']}:byte:{start}-{start+len(raw)}")
+
+
+class _Web:
+    """Skip an inner URI before D139 ranks occurrences, so a later standalone hit can win."""
+    def __init__(self, web, labels):
+        self.web, self.labels = web, labels
+
+    def finditer(self, body):
+        from heapq import merge
+        outer = _URI.finditer(body)
+        current = next(outer, None)
+        end = 0
+        bare = (_BARE.match(body, m.start(1), m.end(1)) for m in self.labels.values())
+        for match in merge(self.web.finditer(body), bare, key=lambda m: m.start()):
+            if match.start() < end:
+                continue
+            while current and current.end() <= match.start():
+                current = next(outer, None)
+            if current and current.start() < match.start() and match.end() <= current.end():
+                continue
+            if match.start() in self.labels and body[match.end():match.end()+1] in (b"/", b"?", b":", b"#"):
+                end = _TAIL.match(body, match.end()).end()
+            yield match
+
+
 def clean(token):
     require(isinstance(token, str) and token.isascii(), "not an ASCII OCR token")
     raw = token.encode("ascii")
@@ -136,6 +186,10 @@ def rows(fetched):
     release = core()
     ranges = spans(body, labels)
     web, broad = release.WEB, release.BROAD
+    fields = {}
+    if isinstance(fetched, PrintedPacket):
+        fields = {m.start(1): m for m in _FIELD.finditer(body) if not re.match(rb"www[0-9]*\.", m[1], re.I)}
+        web = _Web(web, fields)
     if ranges:
         web, broad = _Outside(web, ranges), _Outside(broad, ranges)
     reviewed = {}
@@ -146,6 +200,11 @@ def rows(fetched):
         candidates = reviewed.pop(row["hostname"], None)
         for candidate in [row] if candidates is None else candidates:
             pos = candidate["byte_offset"]
+            if pos in fields and candidate["role"] == "literal_web_address":
+                field = fields[pos]
+                candidate.update(entry_relation="printed_website_address", entry_context=field[0].decode("utf-8"),
+                                 entry_context_locator=f"{meta['source_file']}:byte:{field.start()}-{field.end()}")
+                require(labelled(candidate), "inconsistent website label")
             require(body.startswith(candidate["raw_token"].encode("ascii"), pos)
                     and (not candidate.get("literal_url")
                          or candidate["literal_url"] == release.url_at(body, pos, candidate["hostname"])),

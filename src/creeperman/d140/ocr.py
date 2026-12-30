@@ -190,8 +190,8 @@ def fetch(task, inputs, transfer, labels):
         from .periodical_diagnostics import reason
         raise Stop(reason(task, exc, metadata), "blocked") from exc
     if native.edition_v3(task):
-        from .periodical_v3 import Packet
-        result = Packet(result)
+        from .periodical_v3 import Packet, PrintedPacket
+        result = (PrintedPacket if native.edition_v4(task) else Packet)(result)
     return result, checksums, {"metadata": {"sha256": meta["date_sha256"], "bytes": length},
                                "file": meta, "hosts": [urlsplit(u).hostname for u in fetched]}
 
@@ -287,6 +287,9 @@ def verify_record(task, binding, proof, value):
     start = integer(row["byte_offset"])
     token, hostname = row["raw_token"], row["hostname"]
     literal = row.get("literal_url", "")
+    if row.get("entry_relation") == "printed_website_address":
+        from .periodical_v3 import labelled
+        require(native.edition_v4(task) and labelled(row), "unbound website label")
     if "repair" in row:
         from . import periodical_v3
         rule, clean = ((periodical_v3.RULE, periodical_v3.clean) if native.edition_v3(task)
