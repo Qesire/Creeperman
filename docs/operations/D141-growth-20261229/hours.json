@@ -1,28 +1,28 @@
 {
-  "at": 1798612006.167767,
+  "at": 1798613052.315385,
   "baseline": 1798530181.0621235,
-  "revision": 11603,
-  "searches": 3232,
-  "outstanding_plans": 125,
+  "revision": 11608,
+  "searches": 3270,
+  "outstanding_plans": 124,
   "deferred_plans": 1,
   "automatic_streak": 0,
   "superseded_at_completion": true,
   "export": {
-    "main": 29578,
+    "main": 29583,
     "held": 555,
-    "verified": 84
+    "verified": 85
   },
   "net": {
-    "host_years": 84,
-    "net_eed": "50.3989",
-    "publishers": 16
+    "host_years": 85,
+    "net_eed": "50.7947",
+    "publishers": 17
   },
   "hours": [
     {
       "start": 1798530181.0621235,
       "end": 1798533781.0621235,
       "closed": true,
-      "transferred_out_eed": "3.4681",
+      "transferred_out_eed": "3.8639",
       "approved_rules": 3,
       "channels": {
         "wiby": {
@@ -84,14 +84,15 @@
         "other_eed": "0.453"
       },
       "cohort": {
-        "admitted": 8,
+        "admitted": 9,
+        "paid": 1,
         "blocked": 102,
-        "covered": 16,
-        "no_rule": 223,
+        "covered": 15,
+        "no_rule": 229,
         "previous": 1,
-        "retry": 27,
+        "retry": 34,
         "shared": 1,
-        "new": 441
+        "new": 426
       },
       "adopted_by_type": {
         "list": 2,
@@ -251,9 +252,10 @@
         "other_eed": "0.9717"
       },
       "cohort": {
+        "paid": 1,
         "blocked": 16,
-        "no_rule": 71,
-        "new": 371
+        "no_rule": 74,
+        "new": 367
       },
       "adopted_by_type": {
         "bookmark": 5
@@ -326,7 +328,7 @@
       "cohort": {
         "blocked": 8,
         "no_rule": 9,
-        "new": 188
+        "new": 187
       },
       "adopted_by_type": {
         "list": 1
@@ -612,7 +614,7 @@
       "cohort": {
         "blocked": 21,
         "no_rule": 50,
-        "new": 166
+        "new": 165
       },
       "adopted_by_type": {
         "bookmark": 1,
@@ -687,8 +689,8 @@
       },
       "cohort": {
         "blocked": 44,
-        "no_rule": 80,
-        "new": 255
+        "no_rule": 81,
+        "new": 254
       },
       "adopted_by_type": {
         "bookmark": 1
@@ -833,10 +835,11 @@
         "printed_eed": "2087.0923"
       },
       "cohort": {
+        "paid": 2,
         "blocked": 31,
-        "no_rule": 46,
-        "retry": 2,
-        "new": 199
+        "no_rule": 55,
+        "retry": 6,
+        "new": 184
       },
       "adopted_by_type": {},
       "probes": {
@@ -905,10 +908,10 @@
         "printed_eed": "1333.9806"
       },
       "cohort": {
-        "blocked": 17,
-        "no_rule": 74,
-        "retry": 7,
-        "new": 352
+        "blocked": 18,
+        "no_rule": 81,
+        "retry": 8,
+        "new": 343
       },
       "adopted_by_type": {},
       "probes": {
@@ -978,9 +981,9 @@
       },
       "cohort": {
         "blocked": 25,
-        "no_rule": 33,
+        "no_rule": 34,
         "retry": 8,
-        "new": 112
+        "new": 111
       },
       "adopted_by_type": {},
       "probes": {
@@ -1052,7 +1055,7 @@
         "blocked": 11,
         "no_rule": 34,
         "retry": 10,
-        "new": 175
+        "new": 174
       },
       "adopted_by_type": {},
       "probes": {
@@ -1636,24 +1639,94 @@
     {
       "start": 1798609381.0621235,
       "end": 1798612981.0621235,
+      "closed": true,
+      "transferred_out_eed": "0",
+      "approved_rules": 1,
+      "channels": {
+        "wiby": {
+          "receipts": 122,
+          "results": 192,
+          "duplicate_urls": 160,
+          "new_domains": 19,
+          "duplicate_rate": 0.8333333333333334
+        },
+        "mwmbl": {
+          "receipts": 12,
+          "results": 95,
+          "duplicate_urls": 24,
+          "new_domains": 51,
+          "duplicate_rate": 0.25263157894736843
+        },
+        "connected": {}
+      },
+      "all_new": {
+        "host_years": 1,
+        "net_eed": "0.3958",
+        "publishers": 1
+      },
+      "unattended_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
+      "delayed": {
+        "host_years": 1,
+        "net_eed": "0.3958",
+        "publishers": 1
+      },
+      "assisted_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
+      "peers_in_hour": {
+        "host_years": 0,
+        "net_eed": "0",
+        "publishers": 0
+      },
+      "tasks": {
+        "registered": 1,
+        "claimed": 1,
+        "delivered": 1,
+        "physical_requests": 2,
+        "physical_bytes": 6054
+      },
+      "other": {
+        "exact_cdx_keys": 2,
+        "exact_cdx_eed": "1.2642",
+        "printed_keys": 12,
+        "printed_eed": "1.4780"
+      },
+      "cohort": {
+        "blocked": 6,
+        "no_rule": 19,
+        "retry": 3,
+        "new": 65
+      },
+      "adopted_by_type": {
+        "list": 1
+      },
+      "probes": {
+        "probe_reports": 121,
+        "probe_requests": 206,
+        "unknown": 24
+      }
+    },
+    {
+      "start": 1798612981.0621235,
+      "end": 1798616581.0621235,
       "closed": false,
       "transferred_out_eed": "0",
       "approved_rules": 0,
       "channels": {
         "wiby": {
-          "receipts": 89,
-          "results": 96,
-          "duplicate_urls": 78,
-          "new_domains": 14,
-          "duplicate_rate": 0.8125
+          "receipts": 2,
+          "results": 12,
+          "duplicate_urls": 9,
+          "new_domains": 1,
+          "duplicate_rate": 0.75
         },
-        "mwmbl": {
-          "receipts": 9,
-          "results": 90,
-          "duplicate_urls": 24,
-          "new_domains": 48,
-          "duplicate_rate": 0.26666666666666666
-        },
+        "mwmbl": {},
         "connected": {}
       },
       "all_new": {
@@ -1689,22 +1762,18 @@
         "physical_bytes": 0
       },
       "other": {
-        "exact_cdx_keys": 2,
-        "exact_cdx_eed": "1.2642",
-        "printed_keys": 9,
-        "printed_eed": "1.0153"
+        "printed_keys": 1,
+        "printed_eed": "0.1338"
       },
       "cohort": {
-        "blocked": 5,
-        "no_rule": 13,
-        "retry": 2,
-        "new": 39
+        "retry": 1,
+        "new": 3
       },
       "adopted_by_type": {},
       "probes": {
-        "probe_reports": 83,
-        "probe_requests": 140,
-        "unknown": 17
+        "probe_reports": 8,
+        "probe_requests": 15,
+        "unknown": 1
       }
     }
   ]
