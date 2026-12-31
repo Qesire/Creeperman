@@ -1,0 +1,28 @@
+[
+  {
+    "host": "alpha.org",
+    "year": 1999,
+    "ledger": "B",
+    "weight": "0.7101",
+    "eed": "0",
+    "published_at": "frozen-B",
+    "revision": 0,
+    "source_id": "frozen-B",
+    "source_file": "examples/magazine-baseline.json",
+    "location": {"reference": "magazine-example/B/alpha.org/1999"},
+    "attribution": "frozen-B"
+  },
+  {
+    "host": "www.alpha.org",
+    "year": 1999,
+    "ledger": "A",
+    "weight": "0.7101",
+    "eed": "0.7101",
+    "published_at": "1999-07-01T00:00:00+00:00",
+    "revision": 0,
+    "source_id": "historic-A",
+    "source_file": "examples/magazine-baseline.json",
+    "location": {"reference": "magazine-example/A/www.alpha.org/1999"},
+    "attribution": "historic-A"
+  }
+]

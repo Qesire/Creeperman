@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "creeperman"
+version = "1.0.0"
+description = "Offline evidence-first historical hostname processing"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+creeperman = "creeperman.__main__:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+creeperman = ["data/*.txt", "data/*.json"]

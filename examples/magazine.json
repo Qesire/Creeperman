@@ -1,0 +1,146 @@
+{
+  "schema": "creeperman.material.v1",
+  "material": {
+    "id": "magazine-1999-07",
+    "sha256": "",
+    "version": "offline-fixture-1",
+    "kind": "magazine",
+    "channel": "ordinary",
+    "origin_url": "https://library.invalid/creeperman/magazine-1999-07",
+    "custodian": "offline prototype fixture",
+    "license": "fixture only",
+    "extraction_method": "manual transcription with checked character offsets",
+    "metadata": {
+      "issue": "1999-07",
+      "scanned_at": "2025"
+    }
+  },
+  "parts": [
+    {
+      "id": "page-6-contact",
+      "locator": {"page": 6, "column": "contact"},
+      "text": "editor@alpha.org"
+    },
+    {
+      "id": "page-9-alpha",
+      "locator": {"page": 9, "column": "current-websites"},
+      "text": "alpha.org"
+    },
+    {
+      "id": "page-10-alpha-url",
+      "locator": {"page": 10, "column": "current-websites", "entry": 1},
+      "text": "https://ALPHA.org/archive/1997"
+    },
+    {
+      "id": "page-10-www-alpha",
+      "locator": {"page": 10, "column": "current-websites", "entry": 2},
+      "text": "www.alpha.org"
+    },
+    {
+      "id": "page-11-retired",
+      "locator": {"page": 11, "column": "retirement-note"},
+      "text": "legacy.org"
+    },
+    {
+      "id": "page-12-beta",
+      "locator": {"page": 12, "column": "verified-postnote"},
+      "text": "beta.org"
+    }
+  ],
+  "contexts": [
+    {
+      "id": "issue-1999",
+      "at": {"edition": "1999-07", "pages": [9, 10]},
+      "years": [1999],
+      "meaning": "publication year of this issue, applicable to its current website column",
+      "basis_ref": "issue masthead and same-edition bibliography"
+    },
+    {
+      "id": "postnote-2000",
+      "at": {"page": 12, "note": "verified-postnote"},
+      "years": [2000],
+      "meaning": "the postnote explicitly records the beta.org website launch year",
+      "basis_ref": "verified postnote at page 12"
+    }
+  ],
+  "mentions": [
+    {
+      "id": "contact-alpha",
+      "part": "page-6-contact",
+      "start": 0,
+      "end": 16,
+      "raw": "editor@alpha.org",
+      "form": "email",
+      "website": false,
+      "website_at": {"page": 6, "relation": "contact-only"},
+      "evidence_type": "contact_email",
+      "context_ids": [],
+      "tld_basis": null
+    },
+    {
+      "id": "alpha-page-9",
+      "part": "page-9-alpha",
+      "start": 0,
+      "end": 9,
+      "raw": "alpha.org",
+      "form": "bare",
+      "website": true,
+      "website_at": {"page": 9, "column": "current-websites"},
+      "evidence_type": "current_website_column",
+      "context_ids": ["issue-1999"],
+      "tld_basis": null
+    },
+    {
+      "id": "alpha-page-10",
+      "part": "page-10-alpha-url",
+      "start": 0,
+      "end": 30,
+      "raw": "https://ALPHA.org/archive/1997",
+      "form": "url",
+      "website": true,
+      "website_at": {"page": 10, "column": "current-websites"},
+      "evidence_type": "current_website_column_url",
+      "context_ids": ["issue-1999"],
+      "tld_basis": null
+    },
+    {
+      "id": "www-alpha-page-10",
+      "part": "page-10-www-alpha",
+      "start": 0,
+      "end": 13,
+      "raw": "www.alpha.org",
+      "form": "bare",
+      "website": true,
+      "website_at": {"page": 10, "column": "current-websites"},
+      "evidence_type": "current_website_column",
+      "context_ids": ["issue-1999"],
+      "tld_basis": null
+    },
+    {
+      "id": "legacy-retirement",
+      "part": "page-11-retired",
+      "start": 0,
+      "end": 10,
+      "raw": "legacy.org",
+      "form": "bare",
+      "website": null,
+      "website_at": {"page": 11, "relation": "retired-before-1998"},
+      "evidence_type": "retirement_clue",
+      "context_ids": [],
+      "tld_basis": null
+    },
+    {
+      "id": "beta-postnote",
+      "part": "page-12-beta",
+      "start": 0,
+      "end": 8,
+      "raw": "beta.org",
+      "form": "bare",
+      "website": true,
+      "website_at": {"page": 12, "note": "verified-postnote"},
+      "evidence_type": "verified_website_postnote",
+      "context_ids": ["postnote-2000"],
+      "tld_basis": null
+    }
+  ]
+}

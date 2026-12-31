@@ -3,6 +3,10 @@
 /state/
 /data/
 /outputs/
+/runtime/
+/build/
+/dist/
+*.egg-info
 .env
 .env.*
 *.key
